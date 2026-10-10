@@ -51,6 +51,7 @@ dev = [
   "ruff>=0.9",
   "mypy>=1.14",
   "types-PyYAML>=6.0",
+  "import-linter>=2.1",
 ]
 
 [project.scripts]
@@ -91,6 +92,191 @@ module = [
   "livekit.*",
 ]
 ignore_missing_imports = true
+
+[tool.importlinter]
+# Layer contracts: contracts → semantic → L2 domain → adapters → pipeline → api
+[[tool.importlinter.contracts]]
+name = "layers"
+type = "layers"
+layers = [
+  "seleric_swarm.contracts",
+  "seleric_swarm.semantic",
+  "seleric_swarm.understand",
+  "seleric_swarm.spec",
+  "seleric_swarm.plan",
+  "seleric_swarm.derive",
+  "seleric_swarm.answer",
+  "seleric_swarm.investigate",
+  "seleric_swarm.context",
+  "seleric_swarm.graph",
+  "seleric_swarm.adapters",
+  "seleric_swarm.pipeline",
+  "seleric_swarm.api",
+  "seleric_swarm.voice",
+]
+
+# Forbidden imports: L2 packages must not import re, httpx, openai, pydantic_ai, or adapters
+[[tool.importlinter.contracts]]
+name = "forbidden_l2_imports"
+type = "forbidden"
+source = "seleric_swarm.understand"
+forbidden = [
+  "re",
+  "httpx",
+  "openai",
+  "pydantic_ai",
+  "seleric_swarm.adapters",
+]
+[[tool.importlinter.contracts]]
+name = "forbidden_spec_imports"
+type = "forbidden"
+source = "seleric_swarm.spec"
+forbidden = [
+  "re",
+  "httpx",
+  "openai",
+  "pydantic_ai",
+  "seleric_swarm.adapters",
+]
+[[tool.importlinter.contracts]]
+name = "forbidden_plan_imports"
+type = "forbidden"
+source = "seleric_swarm.plan"
+forbidden = [
+  "re",
+  "httpx",
+  "openai",
+  "pydantic_ai",
+  "seleric_swarm.adapters",
+]
+[[tool.importlinter.contracts]]
+name = "forbidden_derive_imports"
+type = "forbidden"
+source = "seleric_swarm.derive"
+forbidden = [
+  "re",
+  "httpx",
+  "openai",
+  "pydantic_ai",
+  "seleric_swarm.adapters",
+]
+[[tool.importlinter.contracts]]
+name = "forbidden_answer_imports"
+type = "forbidden"
+source = "seleric_swarm.answer"
+forbidden = [
+  "re",
+  "httpx",
+  "openai",
+  "pydantic_ai",
+  "seleric_swarm.adapters",
+]
+[[tool.importlinter.contracts]]
+name = "forbidden_investigate_imports"
+type = "forbidden"
+source = "seleric_swarm.investigate"
+forbidden = [
+  "re",
+  "httpx",
+  "openai",
+  "pydantic_ai",
+  "seleric_swarm.adapters",
+]
+[[tool.importlinter.contracts]]
+name = "forbidden_context_imports"
+type = "forbidden"
+source = "seleric_swarm.context"
+forbidden = [
+  "re",
+  "httpx",
+  "openai",
+  "pydantic_ai",
+  "seleric_swarm.adapters",
+]
+[[tool.importlinter.contracts]]
+name = "forbidden_graph_imports"
+type = "forbidden"
+source = "seleric_swarm.graph"
+forbidden = [
+  "re",
+  "httpx",
+  "openai",
+  "pydantic_ai",
+  "seleric_swarm.adapters",
+]
+
+# Independence contracts: derive, answer, context, graph are independent
+[[tool.importlinter.contracts]]
+name = "independence_derive"
+type = "independence"
+modules = [
+  "seleric_swarm.derive",
+  "seleric_swarm.answer",
+  "seleric_swarm.context",
+  "seleric_swarm.graph",
+]
+
+# Protected contracts: each package's _-prefixed submodules may only be imported from inside that package
+[[tool.importlinter.contracts]]
+name = "protected_contracts"
+type = "protected"
+source = "seleric_swarm.contracts"
+protected = ["seleric_swarm.contracts._*"]
+[[tool.importlinter.contracts]]
+name = "protected_semantic"
+type = "protected"
+source = "seleric_swarm.semantic"
+protected = ["seleric_swarm.semantic._*"]
+[[tool.importlinter.contracts]]
+name = "protected_understand"
+type = "protected"
+source = "seleric_swarm.understand"
+protected = ["seleric_swarm.understand._*"]
+[[tool.importlinter.contracts]]
+name = "protected_spec"
+type = "protected"
+source = "seleric_swarm.spec"
+protected = ["seleric_swarm.spec._*"]
+[[tool.importlinter.contracts]]
+name = "protected_plan"
+type = "protected"
+source = "seleric_swarm.plan"
+protected = ["seleric_swarm.plan._*"]
+[[tool.importlinter.contracts]]
+name = "protected_derive"
+type = "protected"
+source = "seleric_swarm.derive"
+protected = ["seleric_swarm.derive._*"]
+[[tool.importlinter.contracts]]
+name = "protected_answer"
+type = "protected"
+source = "seleric_swarm.answer"
+protected = ["seleric_swarm.answer._*"]
+[[tool.importlinter.contracts]]
+name = "protected_investigate"
+type = "protected"
+source = "seleric_swarm.investigate"
+protected = ["seleric_swarm.investigate._*"]
+[[tool.importlinter.contracts]]
+name = "protected_context"
+type = "protected"
+source = "seleric_swarm.context"
+protected = ["seleric_swarm.context._*"]
+[[tool.importlinter.contracts]]
+name = "protected_graph"
+type = "protected"
+source = "seleric_swarm.graph"
+protected = ["seleric_swarm.graph._*"]
+[[tool.importlinter.contracts]]
+name = "protected_adapters"
+type = "protected"
+source = "seleric_swarm.adapters"
+protected = ["seleric_swarm.adapters._*"]
+[[tool.importlinter.contracts]]
+name = "protected_pipeline"
+type = "protected"
+source = "seleric_swarm.pipeline"
+protected = ["seleric_swarm.pipeline._*"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src", "."]
