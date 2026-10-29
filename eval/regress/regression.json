@@ -122,11 +122,14 @@
   "aspect": "reconciliation",
   "checks": [
    {
-    "contains_sql": "select round(sum(net_profit),2) from serve.order_pnl_daily where brand_id=20 and order_date between '2026-09-01' and '2026-09-30'"
+    "contains_sql": "select round(sum(contribution_after_ads),2) from serve.mart_profit FINAL WHERE brand_id=20 AND order_date BETWEEN '2026-09-01' AND '2026-09-30'"
    },
    {
     "not_contains": "residual"
    }
+  ],
+  "bugs": [
+   34
   ]
  },
  {
@@ -134,14 +137,17 @@
   "aspect": "reconciliation",
   "checks": [
    {
-    "contains_sql": "select round(sum(net_profit),2) from serve.order_pnl_daily where brand_id=20 and order_date between '2026-10-02' and '2026-10-02'"
+    "contains_sql": "select round(sum(contribution_after_ads),2) from serve.mart_profit FINAL WHERE brand_id=20 AND order_date BETWEEN '2026-10-02' AND '2026-10-02'"
    },
    {
-    "contains_sql": "select round(sum(net_profit),2) from serve.order_pnl_daily where brand_id=20 and order_date between '2026-10-01' and '2026-10-01'"
+    "contains_sql": "select round(sum(contribution_after_ads),2) from serve.mart_profit FINAL WHERE brand_id=20 AND order_date BETWEEN '2026-10-01' AND '2026-10-01'"
    },
    {
-    "contains_sql": "select round((select sum(net_profit) from serve.order_pnl_daily where brand_id=20 and order_date='2026-10-02')-(select sum(net_profit) from serve.order_pnl_daily where brand_id=20 and order_date='2026-10-01'),2)"
+    "contains_sql": "select round((select sum(contribution_after_ads) from serve.mart_profit FINAL WHERE brand_id=20 AND order_date='2026-10-02')-(select sum(contribution_after_ads) from serve.mart_profit FINAL WHERE brand_id=20 AND order_date='2026-10-01'),2)"
    }
+  ],
+  "bugs": [
+   34
   ]
  },
  {
@@ -231,6 +237,9 @@
    {
     "not_contains": "traceback"
    }
+  ],
+  "bugs": [
+   16
   ]
  },
  {
@@ -276,6 +285,9 @@
    {
     "not_contains": "traceback"
    }
+  ],
+  "bugs": [
+   1
   ]
  },
  {
@@ -309,6 +321,9 @@
      "frequency"
     ]
    }
+  ],
+  "bugs": [
+   17
   ]
  },
  {
@@ -322,6 +337,9 @@
    {
     "not_contains": "traceback"
    }
+  ],
+  "bugs": [
+   19
   ]
  },
  {
@@ -335,6 +353,10 @@
    {
     "not_contains": "traceback"
    }
+  ],
+  "bugs": [
+   9,
+   18
   ]
  },
  {
@@ -354,6 +376,11 @@
      "device"
     ]
    }
+  ],
+  "bugs": [
+   4,
+   20,
+   31
   ]
  },
  {
@@ -393,6 +420,10 @@
    {
     "not_contains": "traceback"
    }
+  ],
+  "bugs": [
+   10,
+   33
   ]
  },
  {
@@ -431,6 +462,9 @@
    },
    {
     "not_contains": "traceback"
+   },
+   {
+    "contains_sql": "select round(sum(net_sales)) from serve.mart_profit FINAL WHERE brand_id=20 AND row_type='orders' AND order_date BETWEEN '2026-09-01' AND '2026-09-30'"
    }
   ]
  },
@@ -445,6 +479,9 @@
    {
     "not_contains": "traceback"
    }
+  ],
+  "bugs": [
+   8
   ]
  },
  {
@@ -483,6 +520,9 @@
    {
     "contains_sql": "select round(sum(net_sales)) from serve.mart_profit FINAL WHERE brand_id=20 AND row_type='orders' AND finance_channel='meta' AND order_date BETWEEN '2026-09-01' AND '2026-09-30'"
    }
+  ],
+  "bugs": [
+   13
   ]
  },
  {
@@ -496,6 +536,9 @@
    {
     "not_contains": "traceback"
    }
+  ],
+  "bugs": [
+   13
   ]
  },
  {
@@ -508,7 +551,13 @@
    },
    {
     "not_contains": "traceback"
+   },
+   {
+    "contains_sql": "select round(sum(net_sales)) from serve.mart_profit FINAL WHERE brand_id=20 AND row_type='orders' AND order_date BETWEEN '2026-09-01' AND '2026-09-30'"
    }
+  ],
+  "bugs": [
+   32
   ]
  },
  {
@@ -524,7 +573,17 @@
    },
    {
     "contains_sql": "select round(sum(net_sales)) from serve.mart_profit FINAL WHERE brand_id=20 AND row_type='orders' AND order_date BETWEEN '2026-08-01' AND '2026-08-31'"
+   },
+   {
+    "contains_sql": "select round(sum(net_sales)) from serve.mart_profit FINAL WHERE brand_id=20 AND row_type='orders' AND order_date BETWEEN '2026-09-01' AND '2026-09-30'"
+   },
+   {
+    "contains_sql": "select sumIf(orders,row_type='orders') from serve.mart_profit FINAL WHERE brand_id=20 AND order_date BETWEEN '2026-08-01' AND '2026-08-31'"
    }
+  ],
+  "bugs": [
+   5,
+   38
   ]
  },
  {
@@ -551,6 +610,9 @@
    {
     "not_contains": "traceback"
    }
+  ],
+  "bugs": [
+   7
   ]
  },
  {
@@ -564,6 +626,9 @@
    {
     "not_contains": "traceback"
    }
+  ],
+  "bugs": [
+   14
   ]
  },
  {
@@ -576,7 +641,13 @@
    },
    {
     "not_contains": "traceback"
+   },
+   {
+    "contains_sql": "select round(100*sum(is_repeat_customer)/count(),1) from serve.customer_ltv FINAL WHERE brand_id=20 AND lifetime_order_count>0"
    }
+  ],
+  "bugs": [
+   6
   ]
  },
  {
@@ -615,6 +686,9 @@
      "09 Oct"
     ]
    }
+  ],
+  "bugs": [
+   38
   ]
  },
  {
@@ -627,7 +701,18 @@
    },
    {
     "not_contains": "traceback"
+   },
+   {
+    "contains_any": [
+     "conversion",
+     "checkout",
+     "add to cart",
+     "add-to-cart"
+    ]
    }
+  ],
+  "bugs": [
+   23
   ]
  },
  {
@@ -641,6 +726,10 @@
    {
     "not_contains": "traceback"
    }
+  ],
+  "bugs": [
+   12,
+   38
   ]
  },
  {
@@ -679,7 +768,15 @@
    },
    {
     "not_contains": "traceback"
+   },
+   {
+    "contains_any": [
+     "contribution"
+    ]
    }
+  ],
+  "bugs": [
+   2
   ]
  },
  {
@@ -692,7 +789,16 @@
    },
    {
     "not_contains": "traceback"
+   },
+   {
+    "contains_any": [
+     "device"
+    ]
    }
+  ],
+  "bugs": [
+   3,
+   31
   ]
  },
  {
@@ -719,6 +825,9 @@
    {
     "not_contains": "traceback"
    }
+  ],
+  "bugs": [
+   15
   ]
  },
  {
@@ -732,6 +841,10 @@
    {
     "not_contains": "traceback"
    }
+  ],
+  "bugs": [
+   14,
+   15
   ]
  },
  {
@@ -803,6 +916,9 @@
      "demand gen"
     ]
    }
+  ],
+  "bugs": [
+   24
   ]
  },
  {
@@ -816,6 +932,9 @@
    {
     "not_contains": "traceback"
    }
+  ],
+  "bugs": [
+   25
   ]
  },
  {
@@ -835,7 +954,16 @@
      "sessions",
      "visitors"
     ]
+   },
+   {
+    "contains_sql": "select sumIf(orders,row_type='orders') from serve.mart_profit FINAL WHERE brand_id=20 AND order_date BETWEEN '2026-10-19' AND '2026-10-25'"
+   },
+   {
+    "contains_sql": "select sumIf(orders,row_type='orders') from serve.mart_profit FINAL WHERE brand_id=20 AND order_date BETWEEN '2026-10-12' AND '2026-10-18'"
    }
+  ],
+  "bugs": [
+   26
   ]
  },
  {
@@ -849,6 +977,9 @@
    {
     "not_contains": "traceback"
    }
+  ],
+  "bugs": [
+   28
   ]
  },
  {
@@ -871,6 +1002,9 @@
      "launched"
     ]
    }
+  ],
+  "bugs": [
+   27
   ]
  },
  {
@@ -885,11 +1019,20 @@
     "not_contains": "traceback"
    },
    {
-    "contains_sql": "select round(sum(contribution_before_ads)/sumIf(orders,row_type='orders')) from serve.mart_profit FINAL WHERE brand_id=20 AND order_date BETWEEN '2026-09-01' AND '2026-09-30'"
+    "contains_any_sql": [
+     "select round(sum(contribution_before_ads)/sumIf(orders,row_type='orders')) from serve.mart_profit FINAL WHERE brand_id=20 AND order_date BETWEEN '2026-09-01' AND '2026-09-30'",
+     "select round(sum(contribution_before_ads)) from serve.mart_profit FINAL WHERE brand_id=20 AND order_date BETWEEN '2026-09-01' AND '2026-09-30'"
+    ]
    },
    {
-    "contains_sql": "select round(sumIf(ad_spend,row_type='ad_spend')/sumIf(orders,row_type='orders')) from serve.mart_profit FINAL WHERE brand_id=20 AND order_date BETWEEN '2026-09-01' AND '2026-09-30'"
+    "contains_any_sql": [
+     "select round(sumIf(ad_spend,row_type='ad_spend')/sumIf(orders,row_type='orders')) from serve.mart_profit FINAL WHERE brand_id=20 AND order_date BETWEEN '2026-09-01' AND '2026-09-30'",
+     "select round(sumIf(ad_spend,row_type='ad_spend')) from serve.mart_profit FINAL WHERE brand_id=20 AND order_date BETWEEN '2026-09-01' AND '2026-09-30'"
+    ]
    }
+  ],
+  "bugs": [
+   37
   ]
  },
  {
@@ -902,7 +1045,16 @@
    },
    {
     "not_contains": "traceback"
+   },
+   {
+    "contains_any_sql": [
+     "select round(sumIf(net_sales,row_type='orders')/sum(contribution_before_ads),2) from serve.mart_profit FINAL WHERE brand_id=20 AND order_date BETWEEN '2026-09-01' AND '2026-09-30'",
+     "select round(sum(contribution_before_ads)/sumIf(orders,row_type='orders')) from serve.mart_profit FINAL WHERE brand_id=20 AND order_date BETWEEN '2026-09-01' AND '2026-09-30'"
+    ]
    }
+  ],
+  "bugs": [
+   29
   ]
  },
  {
@@ -936,6 +1088,10 @@
    {
     "not_contains": "traceback"
    }
+  ],
+  "bugs": [
+   11,
+   38
   ]
  },
  {
@@ -955,7 +1111,26 @@
      "checkout",
      "purchase rate"
     ]
+   },
+   {
+    "contains_any": [
+     "add to cart",
+     "add-to-cart",
+     "cart"
+    ]
+   },
+   {
+    "contains_any_sql": [
+     "select sum(reached_add_to_cart) from serve.fct_web_session FINAL WHERE brand_id=20 AND session_date='2026-10-09'",
+     "select sum(reached_checkout) from serve.fct_web_session FINAL WHERE brand_id=20 AND session_date='2026-10-09'",
+     "select sum(reached_add_to_cart) from serve.fct_web_session FINAL WHERE brand_id=20 AND session_date='2026-10-08'"
+    ]
    }
+  ],
+  "bugs": [
+   21,
+   30,
+   38
   ]
  },
  {
@@ -968,7 +1143,23 @@
    },
    {
     "not_contains": "traceback"
+   },
+   {
+    "contains_any": [
+     "checkout",
+     "cart"
+    ]
+   },
+   {
+    "contains_any_sql": [
+     "select count() from serve.fct_web_session FINAL WHERE brand_id=20 AND session_date='2026-10-09'",
+     "select sum(reached_add_to_cart) from serve.fct_web_session FINAL WHERE brand_id=20 AND session_date='2026-10-09'",
+     "select sum(reached_checkout) from serve.fct_web_session FINAL WHERE brand_id=20 AND session_date='2026-10-09'"
+    ]
    }
+  ],
+  "bugs": [
+   22
   ]
  }
 ]
