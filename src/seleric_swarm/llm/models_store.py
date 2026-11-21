@@ -214,12 +214,22 @@ def save_roles(roles: dict[str, list[dict[str, Any]]], expected_version: int | N
 
 
 def role_chain(settings: Settings, role: str) -> list[tuple[str, str, str | None]]:
-    """(connection id, model, thinking) for a role: the saved list, else the server env chain."""
-    saved = load()[role]
-    if saved:
-        return [(m["connection"], m["model"], m.get("thinking")) for m in saved]
+    """(connection id, model, thinking) for a role: the saved list, else the server env chain.
+
+    Entries whose connection is unknown here are dropped; if none is left (this container lacks SELERIC_MODELS_KEY,
+    or the key was rotated) the env chain runs and the error is logged, so a mission never gets the stub model.
+    """
+    known = connections(settings)
+    saved = [(m["connection"], m["model"], m.get("thinking")) for m in load()[role]]
+    usable = [row for row in saved if row[0] in known]
+    if saved and not usable:
+        import logging
+
+        logging.getLogger("seleric.models").error("saved %s models have no usable connection here; using server defaults", role)
+    if usable:
+        return usable
     env = settings.loop_chain() if role == "main" else settings.helper_chain()
-    return [(conn, model, None) for conn, model in env]
+    return [(conn, model, None) for conn, model in env if conn in known]
 
 
 def view(settings: Settings) -> dict[str, Any]:

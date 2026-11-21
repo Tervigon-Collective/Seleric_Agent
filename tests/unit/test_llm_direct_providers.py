@@ -135,7 +135,8 @@ def test_build_llm_uses_the_helper_chain_and_skips_keyless_providers():
     llm = build_llm(_settings(llm_helper_models='["openai:gpt-5-nano","azure:gpt-5-mini"]'))
     assert isinstance(llm, LLMGateway)
     assert [spec.id for spec in llm._models] == ["azure:gpt-5-mini"]
-    with pytest.raises(ValueError):
+    # Nothing usable in the helper list: the legacy single-adapter path, which needs the Azure key as before.
+    with pytest.raises(LLMError):
         build_llm(Settings(llm_provider="azure_openai_compatible", llm_helper_models="openai:gpt-5-nano"))
 
 
@@ -247,7 +248,15 @@ def test_api_connects_with_a_checked_key_and_never_returns_it(public_dns, monkey
     monkeypatch.setattr(api, "_list_models", fake_list)
     monkeypatch.setattr(api, "_calls_tools", no_test)
     monkeypatch.setattr(api, "_settings", lambda request: _settings())
+    from seleric_swarm.conversations.contracts import Principal
+
     app = FastAPI()
+
+    @app.middleware("http")
+    async def _signed_in(request, call_next):
+        request.state.principal = Principal(principal_id="p", workspace_id="default", user_id="default", authenticated=True)
+        return await call_next(request)
+
     app.include_router(api.router)
     client = TestClient(app)
     assert client.post("/v1/model-settings/connections", json={"provider": "openai", "api_key": "bad"}).status_code == 400
@@ -258,3 +267,29 @@ def test_api_connects_with_a_checked_key_and_never_returns_it(public_dns, monkey
     assert saved.status_code == 200 and saved.json()["main"] == [{"connection": conn, "model": "gpt-5-mini"}]
     assert client.put("/v1/model-settings/roles", json={"version": 1, "main": []}).status_code == 409
     assert "sk-good" not in client.get("/v1/model-settings").text
+
+
+def test_saved_models_this_container_cannot_decrypt_fall_back_to_the_server_chain(public_dns, monkeypatch):
+    settings = _settings(azure_openai_models='["gpt-5-mini"]')
+    row = store.add_connection("openrouter", "sk-or-1")
+    store.save_roles({"main": [{"connection": row["id"], "model": "x"}], "helper": []}, None)
+    monkeypatch.delenv("SELERIC_MODELS_KEY")
+    models = asyncio.run(_resolve(settings))
+    assert [m.model_name for m in models] == ["gpt-5-mini"]
+
+
+def test_the_real_app_guards_model_settings_with_the_api_key(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from seleric_swarm import main
+    from seleric_swarm.config.settings import get_settings
+
+    monkeypatch.setenv("API_KEY", "real-key")
+    get_settings.cache_clear()
+    try:
+        client = TestClient(main.app)
+        assert client.get("/v1/model-settings").status_code == 401
+        assert client.put("/v1/model-settings/roles", json={"main": []}).status_code == 401
+        assert client.get("/v1/model-settings", headers={"x-api-key": "real-key"}).status_code == 200
+    finally:
+        get_settings.cache_clear()

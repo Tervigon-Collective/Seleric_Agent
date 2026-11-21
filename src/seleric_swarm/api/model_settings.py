@@ -6,7 +6,7 @@
 ``GET    /v1/model-settings/connections/{id}/models``  the models that connection offers
 ``PUT    /v1/model-settings/roles``                    save Main + fallbacks and Helper; the first Main model must call a tool
 
-Under ``/v1`` so the API-key middleware applies.
+Under ``/v1`` so the API-key middleware applies; every route needs an authenticated principal (as Monitoring).
 """
 
 from __future__ import annotations
@@ -15,12 +15,13 @@ import asyncio
 from typing import Any
 
 import httpx
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 
+from seleric_swarm.api.mission_access import request_principal
 from seleric_swarm.config.settings import Settings
 from seleric_swarm.llm import models_store as store
 
-router = APIRouter(prefix="/v1/model-settings")
+router = APIRouter(prefix="/v1/model-settings", dependencies=[Depends(request_principal)])
 
 
 def _settings(request: Request) -> Settings:
