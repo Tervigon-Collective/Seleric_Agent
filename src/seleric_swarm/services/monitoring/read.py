@@ -39,3 +39,22 @@ def read_state(conn: Connection, brand_id: int) -> dict[str, Any]:
         text("SELECT start_day, end_day, kind, reason FROM monitor.known_periods WHERE brand_id = :b ORDER BY start_day DESC"),
         {"b": brand_id}).mappings()]
     return shape_state(findings, latest, known)
+
+
+def compact_open_findings(state: dict[str, Any]) -> list[dict[str, Any]]:
+    """Agent-facing rows: metric, severity, summary, ages — no diagnosis blobs."""
+    rows: list[dict[str, Any]] = []
+    for f in state.get("findings") or []:
+        opened, updated = f.get("opened_at"), f.get("updated_at")
+        rows.append({
+            "finding_id": f.get("finding_id"),
+            "metric_id": f.get("metric_id"),
+            "label": f.get("label") or f.get("metric_id") or f.get("detector"),
+            "detector": f.get("detector"),
+            "severity": f.get("severity"),
+            "state": f.get("state"),
+            "summary": f.get("summary"),
+            "opened_at": opened.isoformat() if hasattr(opened, "isoformat") else opened,
+            "updated_at": updated.isoformat() if hasattr(updated, "isoformat") else updated,
+        })
+    return rows

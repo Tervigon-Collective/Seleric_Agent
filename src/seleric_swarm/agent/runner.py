@@ -10,6 +10,7 @@ Flow: context (history, memories, the thread's earlier queries and figures) -> `
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import logging
 import time
@@ -71,7 +72,9 @@ def _flatten_exceptions(exc: BaseException) -> list[BaseException]:
 
 
 def _user_facing_agent_failure(exc: BaseException) -> tuple[str, str]:
-    """Chat-safe failure text — never dump provider HTTP bodies to the UI. Classifies by exception type/attributes."""
+    """Chat-safe failure text — never dump provider HTTP bodies to the UI. Classifies via llm.service."""
+    from seleric_swarm.llm.service import is_overload_error, is_transient
+
     causes = _flatten_exceptions(exc)
     if any(
         (isinstance(c, ModelHTTPError) and c.status_code == 429) or getattr(c, "status_code", None) == 429
@@ -79,8 +82,12 @@ def _user_facing_agent_failure(exc: BaseException) -> tuple[str, str]:
         for c in causes
     ):
         return ("The language model is rate-limited right now. Please retry in a moment.", "LLM_RATE_LIMITED")
+    if any(is_overload_error(c) for c in causes):
+        return ("The language model is temporarily overloaded. Please retry in a moment.", "LLM_UNAVAILABLE")
     if any(isinstance(c, (OpenAIAPITimeoutError, TimeoutError)) or "timeout" in type(c).__name__.lower() for c in causes):
         return ("The agent timed out. Please retry.", "V3_AGENT_TIMEOUT")
+    if is_transient(exc):
+        return ("The language model is temporarily unavailable. Please retry in a moment.", "LLM_UNAVAILABLE")
     return ("The agent could not complete this question. Please retry.", "V3_AGENT_FAILED")
 
 
@@ -132,6 +139,21 @@ def _lookup_status(status: str) -> str:
     if not is_terminal_status(status):
         return "partial"
     return status if status in _LOOKUP_STATUSES else "partial"
+
+
+def _pack_attachments(loop_result: LoopResult | None) -> list[dict[str, str]]:
+    """Turn-state mail.Attachment objects → JSON-safe dicts for bots/delivery (name, mime, content_b64)."""
+    if loop_result is None:
+        return []
+    out: list[dict[str, str]] = []
+    for att in getattr(loop_result.state, "attachments", None) or []:
+        name = str(getattr(att, "name", "") or "")
+        content = getattr(att, "content", b"") or b""
+        mime = str(getattr(att, "mime", "") or "application/octet-stream")
+        if not name or not content:
+            continue
+        out.append({"name": name, "mime": mime, "content_b64": base64.b64encode(content).decode("ascii")})
+    return out
 
 
 def _to_lookup(
@@ -616,6 +638,7 @@ async def run_v3_mission(
     # Prefer the loop's full trace (stats / steps / grounding) over the stub
     # v3_raw_snapshot leaves — the Debug console and /trace endpoint read this.
     full_trace = dict(result.trace or {}) if isinstance(result.trace, dict) else {}
+    attachments = _pack_attachments(loop_result)
     runtime.store.put(
         lookup,
         {
@@ -626,10 +649,13 @@ async def run_v3_mission(
             "run_id": run_id,
             "parts": extra_parts or raw.get("parts") or [],
             "charts": extra_charts,
+            "attachments": [{"name": a["name"], "mime": a["mime"], "size_bytes": len(base64.b64decode(a["content_b64"]))}
+                            for a in attachments],
             "final_response": result.final_response or raw.get("final_response") or "",
             "status": result.status,
             "limitations": list(result.limitations or []),
             "trace": full_trace or raw.get("trace") or {},
         },
     )
-    return {"route": "v3", "result": lookup.model_dump()}
+    # Attachments ride beside the lookup dump (TraceInfo may strip extras): bots/delivery read this key.
+    return {"route": "v3", "result": lookup.model_dump(), "attachments": attachments}

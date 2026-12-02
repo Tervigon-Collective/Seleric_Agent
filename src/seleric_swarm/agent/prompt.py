@@ -15,7 +15,9 @@ from seleric_swarm.services.catalogue_bootstrap import CatalogueSnapshot
 
 def _working_rules() -> str:
     """Identity, then the generic rules, the helper tools, and one playbook per query type (see prompt_library/)."""
-    bullets = [m.body for m in (*pm.folder("behaviour"), *pm.folder("playbooks")) if m.name not in ("identity", "answer_rules", "analysis_report")]
+    # 85-bot-standing-task is bot-only: worker.brief() loads it; chat must not get OUTCOME/layout rules.
+    skip = {"identity", "answer_rules", "analysis_report", "85-bot-standing-task"}
+    bullets = [m.body for m in (*pm.folder("behaviour"), *pm.folder("playbooks")) if m.name not in skip]
     return f"{pm.one('behaviour', 'identity')}\n\nHow to work:\n" + "\n".join(bullets) + "\n"
 
 

@@ -155,10 +155,20 @@ def main() -> None:
     allowed = frozenset(request["allowed_imports"])
     _limits(int(request.get("cpu_seconds") or 12))
     os.chdir(workdir)
-    for name in sorted(allowed):  # heavy optional libraries load before the hook is armed, so their own imports run free
-        if name in request["code"] and name in ("numpy", "pandas"):
-            with contextlib.suppress(Exception):
-                __import__(name)
+    # Heavy optional libraries (and the submodules scripts usually import) load before the hook is armed,
+    # so their own transitive imports (e.g. urllib inside statsmodels) run free; after arm they stay in sys.modules.
+    _preload = {
+        "numpy": ("numpy",),
+        "pandas": ("pandas",),
+        "scipy": ("scipy", "scipy.stats", "scipy.special", "scipy.linalg"),
+        "statsmodels": ("statsmodels", "statsmodels.api"),
+    }
+    code = request["code"]
+    for root, mods in _preload.items():
+        if root in allowed and root in code:
+            for mod in mods:
+                with contextlib.suppress(Exception):
+                    __import__(mod)
     arm = _install_hook(workdir)
 
     os_facade = _Os(workdir)

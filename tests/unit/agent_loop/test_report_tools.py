@@ -1,0 +1,111 @@
+"""Generic PDF/Excel report tools and delivery attachment wiring."""
+
+from __future__ import annotations
+
+import asyncio
+from types import SimpleNamespace
+
+import pytest
+
+from seleric_swarm.agent.mcp_toolset import TurnState
+from seleric_swarm.agent.report_tools import build_report_tools, markdown_to_pdf
+from seleric_swarm.mail.excel import Column, Dataset, build_workbook
+from seleric_swarm.mail.recipients import Contact, ContactBook
+from seleric_swarm.mail.send import Attachment, MailService, SendReceipt
+from seleric_swarm.mail.session import MailRuntime, disable_mail, set_mail_runtime
+from seleric_swarm.services.bots import delivery
+
+
+def test_markdown_to_pdf_is_non_empty_and_handles_rupees() -> None:
+    pdf = markdown_to_pdf("Brief", "## What happened\n\nSpend was **₹12,000**.\n\n| Check | Now |\n|---|---|\n| Orders | 11 |\n")
+    assert pdf[:4] == b"%PDF" and len(pdf) > 200
+
+
+def test_markdown_to_pdf_keeps_body_under_headings_not_right_margin(tmp_path) -> None:
+    """Regression: leftover multi_cell chunks used to stack as a thin column on the right edge."""
+    import subprocess
+    from pathlib import Path
+
+    body = (
+        "30 November 2026 | Decision: hold budgets. Spend is on pace for a Monday. Dog Jacket is converting.\n\n"
+        "## Where today sits\n\n"
+        "Spend through 16:00 IST was Rs 21,400, within the usual Monday same-hour range of Rs 16,178-Rs 30,605. "
+        "Live Meta delivery is normal.\n\n"
+        "## Seven-day trend\n\n"
+        "Week of 23-29 Nov vs 16-22 Nov: spend fell 19.9% and orders fell 5.1%.\n"
+    )
+    path = Path(tmp_path) / "brief.pdf"
+    path.write_bytes(markdown_to_pdf("Tilting Heads - Hourly Meta execution brief", body))
+    text = subprocess.check_output(["pdftotext", "-layout", str(path), "-"], text=True)
+    # Body must sit under the heading, not as orphan fragments on the far right.
+    assert "Where today sits" in text and "Live Meta delivery is normal" in text
+    assert "Seven-day trend" in text and "spend fell 19.9%" in text
+    # Broken layout left ~40 spaces then a mid-word fragment (e.g. "convertin").
+    import re
+    assert not re.search(r" {20,}\S{3,}$", text, re.M)
+
+
+@pytest.mark.asyncio
+async def test_build_report_pdf_stores_attachment_on_turn_state() -> None:
+    state = TurnState()
+    tool = next(t for t in build_report_tools(state) if t.__name__ == "build_report_pdf")
+    out = await tool(SimpleNamespace(deps=SimpleNamespace()), title="Daily brief", body_markdown="# Hello\n\nAll calm.")
+    assert out.success and len(state.attachments) == 1
+    att = state.attachments[0]
+    assert att.name.endswith(".pdf") and att.content[:4] == b"%PDF"
+
+
+@pytest.mark.asyncio
+async def test_build_report_xlsx_refuses_missing_query_ids(monkeypatch: pytest.MonkeyPatch) -> None:
+    state = TurnState()
+    tool = next(t for t in build_report_tools(state) if t.__name__ == "build_report_xlsx")
+
+    def fake_datasets(deps, query_ids, *, by_query=None):
+        return [], list(query_ids)
+
+    monkeypatch.setattr("seleric_swarm.agent.report_tools.datasets_for", fake_datasets)
+    out = await tool(SimpleNamespace(deps=SimpleNamespace()), title="Data", query_ids=["q_missing"])
+    assert not out.success and state.attachments == [] and "q_missing" in out.summary
+
+
+@pytest.mark.asyncio
+async def test_build_report_xlsx_stores_workbook(monkeypatch: pytest.MonkeyPatch) -> None:
+    state = TurnState()
+    tool = next(t for t in build_report_tools(state) if t.__name__ == "build_report_xlsx")
+    ds = Dataset(name="Spend", columns=[Column("spend", "Spend", "number")], rows=[{"spend": 100}])
+
+    def fake_datasets(deps, query_ids, *, by_query=None):
+        return [ds], []
+
+    monkeypatch.setattr("seleric_swarm.agent.report_tools.datasets_for", fake_datasets)
+    out = await tool(SimpleNamespace(deps=SimpleNamespace()), title="Spend pack", query_ids=["q1"])
+    assert out.success and state.attachments[0].name.endswith(".xlsx")
+    assert state.attachments[0].content[:2] == b"PK"  # zip/xlsx
+
+
+def test_delivery_attaches_files_when_present_and_html_only_when_not() -> None:
+    class _Fake:
+        def __init__(self) -> None:
+            self.sent = []
+
+        async def send(self, draft):
+            self.sent.append(draft)
+            return SendReceipt("m1")
+
+    fake = _Fake()
+    book = ContactBook(contacts=[Contact(name="Asha", email="asha@example.com")])
+    set_mail_runtime(MailRuntime(MailService(fake), "bots@example.com", book))
+    bot = {"bot_id": "bot_1", "name": "Marketing", "notify": {"email": ["Asha"]}}
+    run = {"run_id": "run_a", "trigger_kind": "cron", "reason": "schedule due"}
+    answer = "All calm.\n\nOUTCOME: no_action — pacing normal"
+    try:
+        rows = asyncio.run(delivery.deliver(bot, run, "no_action", "pacing normal", answer, None))
+        assert fake.sent[0].attachments == ()
+        pdf = Attachment("brief.pdf", markdown_to_pdf("T", "Body"), "application/pdf")
+        rows2 = asyncio.run(delivery.deliver(bot, run, "no_action", "pacing normal", answer, None, attachments=[pdf]))
+    finally:
+        disable_mail()
+    assert rows[1]["outcome"] == "completed" and "with" not in rows[1]["summary"]
+    assert rows2[1]["outcome"] == "completed" and "brief.pdf" in rows2[1]["summary"]
+    assert fake.sent[1].attachments[0].name == "brief.pdf"
+    assert build_workbook([Dataset(name="X", columns=[Column("a", "A")], rows=[{"a": 1}])])[:2] == b"PK"

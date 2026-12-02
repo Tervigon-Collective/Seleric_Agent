@@ -27,7 +27,7 @@ interface BotsStore {
   dismiss: (runId: string, undo?: boolean) => Promise<void>;
   select: (id: string | null) => Promise<void>;
   refresh: () => Promise<void>;
-  create: (template: string, name?: string) => Promise<void>;
+  create: (template: string, opts?: { name?: string; role?: string; instructions?: string }) => Promise<boolean>;
   remove: (id: string) => Promise<void>;
   save: (changes: BotChanges) => Promise<boolean>;
   addTrigger: (kind: TriggerKind, config: BotTrigger["config"]) => Promise<boolean>;
@@ -110,12 +110,14 @@ export const useBotsStore = create<BotsStore>((set, get) => {
       } catch (e) { set({ error: message(e) }); }
     },
 
-    create: async (template, name) => {
+    create: async (template, opts) => {
       let created: Bot | null = null;
-      if (await attempt(async () => { created = await botsApi.create(template, name); })) {
+      const ok = await attempt(async () => { created = await botsApi.create(template, opts); });
+      if (ok) {
         await get().loadList();
         await get().select((created as Bot | null)?.bot_id ?? null);
       }
+      return ok;
     },
 
     remove: async (id) => {

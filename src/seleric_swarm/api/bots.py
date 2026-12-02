@@ -70,6 +70,8 @@ def _bad(exc: Exception) -> HTTPException:
 class CreateBot(BaseModel):
     template: str
     name: str | None = Field(default=None, max_length=80)
+    role: str | None = Field(default=None, max_length=120)
+    instructions: str | None = Field(default=None, max_length=20000)
 
 
 class UpdateBot(BaseModel):
@@ -145,7 +147,8 @@ def dismiss_run(run_id: str, body: Dismiss, who: Principal = Depends(request_pri
 def create_bot(body: CreateBot, who: Principal = Depends(request_principal)) -> dict[str, Any]:
     try:
         with store.engine().begin() as conn:
-            return store.create_bot(conn, template=body.template, name=body.name, actor=who.user_id)
+            return store.create_bot(conn, template=body.template, name=body.name, role=body.role,
+                                    instructions=body.instructions, actor=who.user_id)
     except (store.BotError, KeyError) as exc:
         raise _bad(exc) from exc
 

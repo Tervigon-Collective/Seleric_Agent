@@ -187,20 +187,25 @@ def run_tools(bot: dict[str, Any]) -> list[str]:
     return sorted({*(bot.get("tools") or []), *(t for k in bot.get("skills") or [] if k["enabled"] for t in k.get("tools") or [])})
 
 
-def create_bot(conn: Connection, *, template: str, actor: str, name: str | None = None, brand_id: int = 20) -> dict[str, Any]:
+def create_bot(conn: Connection, *, template: str, actor: str, name: str | None = None,
+               role: str | None = None, instructions: str | None = None, brand_id: int = 20) -> dict[str, Any]:
     tpl = templates().get(template)
     if tpl is None:
         raise BotError(f"unknown template {template!r}")
     bot_id = new_id("bot")
     name = unique_name(conn, (name or tpl["name"]).strip())
+    role = (role if role is not None else str(tpl.get("role") or "")).strip()[:120]
+    ins = (instructions if instructions is not None else str(tpl.get("instructions") or "")).strip()
+    if not ins:
+        raise BotError("goal is required")
     conn.execute(text("""
         INSERT INTO bots.bots(bot_id, brand_id, name, template, role, instructions, tools, limits, notify, created_by, updated_by)
         VALUES (:b, :brand, :name, :tpl, :role, :ins, CAST(:tools AS jsonb), CAST(:limits AS jsonb), CAST(:notify AS jsonb), :a, :a)"""),
-        {"b": bot_id, "brand": brand_id, "name": name, "tpl": template, "role": tpl.get("role", ""),
-         "ins": tpl.get("instructions", ""), "tools": _j(check_tools(tpl.get("tools") or [])), "limits": _j(DEFAULT_LIMITS),
+        {"b": bot_id, "brand": brand_id, "name": name, "tpl": template, "role": role,
+         "ins": ins, "tools": _j(check_tools(tpl.get("tools") or [])), "limits": _j(DEFAULT_LIMITS),
          "notify": _j(check_notify(tpl.get("notify") or {})), "a": actor})
     conn.execute(text("INSERT INTO bots.instruction_versions(bot_id, version, body, author) VALUES (:b, 1, :body, :a)"),
-                 {"b": bot_id, "body": tpl.get("instructions", ""), "a": actor})
+                 {"b": bot_id, "body": ins, "a": actor})
     for trig in tpl.get("triggers") or []:
         add_trigger(conn, bot_id, kind=trig["kind"], config=trig.get("config") or {}, enabled=trig.get("enabled", True))
     for skill in tpl.get("skills") or []:  # a library key, or a skill written inline
@@ -405,15 +410,20 @@ def scheduled_runs_today(conn: Connection, bot_id: str, tz: str = "Asia/Kolkata"
 
 
 def claim_run(conn: Connection) -> dict[str, Any] | None:
-    """The oldest queued run of an enabled bot that has nothing running (one run at a time per bot)."""
+    """The oldest queued run of an enabled bot that has nothing running (one run at a time per bot).
+
+    Honors ``next_retry_at`` so requeued LLM failures wait out their backoff.
+    """
     row = conn.execute(text("""
         SELECT r.* FROM bots.runs r JOIN bots.bots b ON b.bot_id = r.bot_id
         WHERE r.status = 'queued' AND b.enabled
+          AND (r.next_retry_at IS NULL OR r.next_retry_at <= NOW())
           AND NOT EXISTS (SELECT 1 FROM bots.runs x WHERE x.bot_id = r.bot_id AND x.status = 'running')
         ORDER BY r.created_at LIMIT 1 FOR UPDATE OF r SKIP LOCKED""")).mappings().first()
     if row is None:
         return None
-    conn.execute(text("UPDATE bots.runs SET status = 'running', started_at = NOW() WHERE run_id = :r"), {"r": row["run_id"]})
+    conn.execute(text("""UPDATE bots.runs SET status = 'running', started_at = NOW(),
+                         next_retry_at = NULL WHERE run_id = :r"""), {"r": row["run_id"]})
     return dict(row)
 
 
@@ -425,6 +435,23 @@ def finish_run(conn: Connection, run_id: str, *, status: str, outcome: str | Non
                          WHERE run_id = :r"""),
                  {"s": status, "o": outcome, "a": answer, "e": error, "m": mission_id, "iv": instructions_version,
                   "tc": tool_calls, "rep": None if report is None else _j(report), "r": run_id})
+
+
+# Cap: attempt 0 + 2 requeues = 3 total tries (plan: "2 requeues").
+BOT_LLM_MAX_REQUEUES = 2
+
+
+def requeue_run(conn: Connection, run_id: str, *, delay_s: float, why: str) -> int:
+    """Put a failed run back on the queue after a transient LLM failure. Returns the new attempt count."""
+    row = conn.execute(text("SELECT attempt FROM bots.runs WHERE run_id = :r FOR UPDATE"), {"r": run_id}).mappings().first()
+    attempt = int((row or {}).get("attempt") or 0) + 1
+    conn.execute(text("""UPDATE bots.runs SET status = 'queued', attempt = :a, outcome = NULL, answer = NULL,
+                         error = NULL, finished_at = NULL, started_at = NULL, mission_id = NULL, tool_calls = 0,
+                         report = NULL, next_retry_at = NOW() + make_interval(secs => :d)
+                         WHERE run_id = :r"""),
+                 {"a": attempt, "d": max(0.0, delay_s), "r": run_id})
+    return attempt
+
 
 
 def previous_auto_outcome(conn: Connection, bot_id: str, run_id: str) -> str | None:

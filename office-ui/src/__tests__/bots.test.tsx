@@ -132,7 +132,11 @@ const calm: BotRun = { ...run, bot_name: "Marketing" };
 
 function mockBots(bots: Bot[] = [bot], inbox: BotRun[] = [action, calm]) {
   vi.spyOn(botsApi, "list").mockImplementation(async () => ({ bots }));
-  vi.spyOn(botsApi, "templates").mockResolvedValue({ templates: [{ template: "marketing", name: "Marketing", role: "", tools: [] }], read_tools: [] });
+  vi.spyOn(botsApi, "templates").mockResolvedValue({
+    templates: [{ template: "marketing", name: "Marketing", role: "Paid media watch (Meta)", tools: [],
+      instructions: "Watch our Meta ads every day and tell me when money is being wasted." }],
+    read_tools: [],
+  });
   vi.spyOn(botsApi, "get").mockImplementation(async (id) => bots.find((b) => b.bot_id === id) ?? bot);
   vi.spyOn(botsApi, "runs").mockResolvedValue({ runs: [] });
   vi.spyOn(botsApi, "activity").mockResolvedValue({ activity: [act_(1, "run_b", { kind: "trigger", summary: "Campaign list changed" })] });
@@ -263,6 +267,38 @@ describe("bots page", () => {
     expect(location.search).toContain("bot=bot_3");
     writeRoute({ workspace: "conversation" });
     expect(location.search).not.toContain("bot");
+  });
+
+  it("opens a create modal for goal, name and role instead of creating from the template alone", async () => {
+    mockBots();
+    const made: Bot = { ...bot, bot_id: "bot_new", name: "Spend watch", role: "Paid media",
+      instructions: "Flag Meta spend that looks wasted." };
+    const create = vi.spyOn(botsApi, "create").mockResolvedValue(made);
+    await act(async () => root.render(<BotsWorkspace />));
+    await settle();
+    await act(async () => { button("New bot").click(); });
+    const dialog = document.body;
+    expect(dialog.textContent).toContain("Say what this bot is for");
+    expect(dialog.textContent).toContain("Watch our Meta ads every day");
+    const goal = dialog.querySelector('[data-slot="dialog-content"] textarea') as HTMLTextAreaElement;
+    const inputs = [...dialog.querySelectorAll('[data-slot="dialog-content"] input')].filter((el): el is HTMLInputElement =>
+      el instanceof HTMLInputElement && el.type !== "checkbox");
+    const setArea = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
+    const setInput = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    await act(async () => {
+      setArea.call(goal, "Flag Meta spend that looks wasted.");
+      goal.dispatchEvent(new Event("input", { bubbles: true }));
+      setInput.call(inputs[0], "Spend watch");
+      inputs[0].dispatchEvent(new Event("input", { bubbles: true }));
+      setInput.call(inputs[1], "Paid media");
+      inputs[1].dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => { [...dialog.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Create bot")!.click(); });
+    await settle();
+    expect(create).toHaveBeenCalledWith("marketing", {
+      name: "Spend watch", role: "Paid media", instructions: "Flag Meta spend that looks wasted.",
+    });
+    expect(useBotsStore.getState().selectedId).toBe("bot_new");
   });
 
   it("shows a version conflict and reloads the bot", async () => {

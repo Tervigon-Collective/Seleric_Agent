@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import base64
 import logging
 import os
 from datetime import UTC, datetime
@@ -19,6 +20,7 @@ from uuid import uuid4
 
 from sqlalchemy import text
 
+from seleric_swarm.mail.send import Attachment
 from seleric_swarm.services.bots import (
     delivery,
     eda,
@@ -40,33 +42,26 @@ TARGET_KEYS = ("object_id", "campaign_id", "adset_id", "ad_id", "account_id", "c
 CHAT_HISTORY_RUNS = 4
 WEBHOOK_SHOWN = 4000  # characters of the webhook body the brief shows
 SKILLS_HEAD = "Your skills (how to do the work; use the ones that fit the task):\n"
-RULES = ("Rules for bots in this phase: you are read-only for ads and data. Never say you changed an ad, campaign or "
-         "budget. If a change is warranted, propose it: entity, current value, proposed value, reason. A person "
-         "approves every change.")
-SETTINGS_RULE = ("The operator is talking to you now. When they ask you to do something at set times (a report, a "
-                 "check) or to change your goal, do it yourself with your settings tools (bot_settings, save_schedule, "
-                 "pause_schedule, delete_schedule, set_goal), then say exactly what you changed. Only change your "
-                 "settings when they ask.")
 FORMAT_DOC_CHARS = 8000
-OUTCOME_RULE = (
-    "End your answer with one last line in exactly this form: OUTCOME: <action_needed | no_action | cleared | "
-    "unverified> — <one-line reason>. action_needed: the data you read shows something a person should act on. "
-    "no_action: you checked and all is in order. cleared: the condition that started this run is no longer there. "
-    "unverified: you could not check (a tool failed, data was missing) — say what you could not check; never "
-    "choose action_needed only because a check failed. Today is not over: a drop of today-so-far against a full "
-    "earlier day is not a finding — compare the same hours (hourly insights) before calling anything a drop. A value inside its normal range for "
-    "this hour (p10-p90 in bot_eda, when you have it) is not a finding on its own.")
+BOT_PLAYBOOK = "85-bot-standing-task"  # prompt_library/playbooks — RULES / OUTCOME / layout live there
 
-ANSWER_FORMAT = (
-    "Lay the answer out in Markdown like this, so the operator can scan it:\n"
-    "**<one sentence: what is happening and whether a person needs to act>**\n\n"
-    "| Check | Now | Normal range | Read |\n|---|---|---|---|\n"
-    "One row per check you made (each bot_eda part when you have it). Read is one word or two: Normal, High, Low or "
-    "Too early. Put – in Normal range when there is none.\n\n"
-    "## Movers\n\n- At most five bullets: the campaign, ad set or ad by name, its figure, why it matters.\n\n"
-    "## What to do\n\n- One bullet per proposed change: **entity**: current value → proposed value. Reason. "
-    "Or the single bullet: Nothing to change.\n\n"
-    "No other sections, no intro, no sign-off; then the OUTCOME line.")
+
+def _attachments_from(rows: list[dict[str, Any]]) -> list[Attachment]:
+    """JSON-safe runner attachments → mail.Attachment (only rows with real bytes)."""
+    out: list[Attachment] = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        name, mime, b64 = str(row.get("name") or ""), str(row.get("mime") or ""), str(row.get("content_b64") or "")
+        if not name or not b64:
+            continue
+        try:
+            content = base64.b64decode(b64)
+        except Exception:
+            continue
+        if content:
+            out.append(Attachment(name, content, mime or "application/octet-stream"))
+    return out
 
 
 def bots_enabled() -> bool:
@@ -81,6 +76,7 @@ def _webhook_data(data: str) -> str:
 
 def brief(bot: dict[str, Any], run: dict[str, Any], history: list[dict[str, Any]], recalled: list[dict[str, str]] | None = None,
           documents: list[dict[str, str]] | None = None) -> str:
+    from seleric_swarm.agent import prompt_modules as pm
     from seleric_swarm.exploration.space import default_meta_account_id
 
     skills = [k for k in bot.get("skills") or [] if k["enabled"]]
@@ -102,9 +98,7 @@ def brief(bot: dict[str, Any], run: dict[str, Any], history: list[dict[str, Any]
         *([("Documents in your knowledge (their matching passages are recalled below; open one whole with read_document "
             "when you need all of it; the operator may name them): "
             + "; ".join(f"{d['name']} ({d['scope']}, id {d['document_id']})" for d in documents))] if documents else []),
-        RULES,
-        *([SETTINGS_RULE] if gets_settings_tools(run) else []),
-        OUTCOME_RULE,
+        pm.one("playbooks", BOT_PLAYBOOK),
     ]
     if recalled:
         parts.append(hindsight.recalled_block(recalled))
@@ -115,8 +109,8 @@ def brief(bot: dict[str, Any], run: dict[str, Any], history: list[dict[str, Any]
 
 
 def question(run: dict[str, Any], trigger: dict[str, Any] | None = None, format_text: str = "") -> str:
-    """What the run is asked: the operator's own words, or the standing task with the answer layout. D-257: a schedule
-    with a format document is laid out like that document instead."""
+    """What the run is asked: the operator's own words, or the standing task. Layout/OUTCOME live in the bot playbook
+    (brief). D-257: a schedule with a format document is laid out like that document instead."""
     asked = task(run, trigger)
     if run["trigger_kind"] in ("chat", "manual") and run["query"].strip():
         return asked
@@ -125,7 +119,7 @@ def question(run: dict[str, Any], trigger: dict[str, Any] | None = None, format_
         return (f"{asked}\n\nLay the answer out like this document (its headings, sections, order and tables; fill it "
                 f"with this run's figures; it is the email body):\n{hindsight.document_data(name, format_text)}\n\n"
                 "No intro, no sign-off; then the OUTCOME line.")
-    return f"{asked}\n\n{ANSWER_FORMAT}"
+    return asked
 
 
 def task(run: dict[str, Any], trigger: dict[str, Any] | None = None) -> str:
@@ -237,6 +231,51 @@ def thread_of(bot: dict[str, Any], run: dict[str, Any]) -> str:
     return f"bot-{bot['bot_id']}" if run["trigger_kind"] == "chat" else f"bot-{bot['bot_id']}-{run['run_id']}"
 
 
+_LLM_REQUEUE_CODES = frozenset({
+    "LLM_RATE_LIMITED", "LLM_UNAVAILABLE", "V3_AGENT_TIMEOUT", "EXECUTION_LIMIT_EXCEEDED",
+})
+
+
+def _mission_error_code(result: dict[str, Any]) -> str | None:
+    err = result.get("error")
+    if isinstance(err, dict):
+        code = err.get("code")
+        return str(code) if code else None
+    limitations = result.get("limitations") or []
+    for item in limitations:
+        if item in _LLM_REQUEUE_CODES:
+            return str(item)
+    return None
+
+
+def llm_transient_failure(*, status: str, error_code: str | None, error: str | None, answer: str,
+                          exc: BaseException | None = None) -> bool:
+    """True when a failed bot run should be requeued (OpenAI overload / 429 / timeout)."""
+    if status != "failed":
+        return False
+    if error_code in _LLM_REQUEUE_CODES:
+        return True
+    if exc is not None:
+        from seleric_swarm.llm.service import is_transient
+
+        if is_transient(exc):
+            return True
+    blob = f"{error or ''}\n{answer or ''}".lower()
+    return any(m in blob for m in (
+        "overloaded", "rate-limited", "rate limited", "temporarily unavailable", "temporarily overloaded",
+        "could not complete this question", "timed out", "took too long",
+    ))
+
+
+def _retry_delay_s(runtime: Any, attempt: int) -> float:
+    import random
+
+    base = float(getattr(getattr(runtime, "settings", None), "run_retry_delay_s", 5.0) or 5.0)
+    jitter = float(getattr(getattr(runtime, "settings", None), "run_retry_jitter_s", 1.0) or 0.0)
+    delay = base * (2 ** max(0, attempt))
+    return delay + (random.uniform(0.0, jitter) if jitter > 0 else 0.0)
+
+
 async def execute(runtime: Any, run: dict[str, Any]) -> None:
     from seleric_swarm.agent.runner import run_v3_mission
 
@@ -248,7 +287,8 @@ async def execute(runtime: Any, run: dict[str, Any]) -> None:
         history = history if run["trigger_kind"] == "chat" else []
         trig = store.get_trigger(conn, run.get("trigger_id"))  # D-257: a schedule's task / format / recipients, as now
     mission_id = f"MS3-{uuid4().hex[:10]}"
-    status, answer, error, steps = "failed", "", None, []
+    status, answer, error, steps, run_attachments = "failed", "", None, [], []
+    error_code, caught_exc = None, None
     mem = hindsight.memory()
     recalled, recall_rows = await _recall(mem, bot, run, trig)
     documents = await settings_tools.knowledge(mem, bot)
@@ -274,10 +314,30 @@ async def execute(runtime: Any, run: dict[str, Any]) -> None:
         status = str(result.get("status") or "failed")
         answer = str(result.get("final_response") or "")
         steps = list((result.get("trace") or {}).get("steps") or [])
+        run_attachments = _attachments_from(dispatched.get("attachments") or [])
+        error_code = _mission_error_code(result)
     except Exception as exc:  # the run is recorded as failed; the worker keeps going
         _log.warning("bot_run_failed run=%s", run["run_id"], exc_info=True)
         error = f"{type(exc).__name__}: {exc}"
+        caught_exc = exc
     status = status if status in ("completed", "partial", "failed") else "partial"
+
+    # Transient LLM failure → requeue the same run (attempt cap) instead of leaving it failed.
+    attempt_so_far = int(run.get("attempt") or 0)
+    if llm_transient_failure(status=status, error_code=error_code, error=error, answer=answer, exc=caught_exc) \
+            and attempt_so_far < store.BOT_LLM_MAX_REQUEUES:
+        delay = _retry_delay_s(runtime, attempt_so_far)
+        why = error_code or (error or answer or "LLM transient failure")[:200]
+        with engine.begin() as conn:
+            new_attempt = store.requeue_run(conn, run["run_id"], delay_s=delay, why=why)
+            store.add_activity(
+                conn, run["run_id"], bot["bot_id"], kind="note", outcome="failed",
+                summary=f"Requeued after LLM transient (attempt {new_attempt}/{store.BOT_LLM_MAX_REQUEUES}): {why}",
+                detail={"attempt": new_attempt, "delay_s": delay, "error_code": error_code},
+            )
+        _log.warning("bot_run_requeued run=%s attempt=%s delay_s=%.1f why=%s", run["run_id"], new_attempt, delay, why)
+        return
+
     outcome, why = outcome_of(answer)
     with engine.begin() as conn:
         trigger = conn.execute(text("SELECT detail FROM bots.activity WHERE run_id = :r AND kind = 'trigger' ORDER BY id LIMIT 1"),
@@ -324,7 +384,7 @@ async def execute(runtime: Any, run: dict[str, Any]) -> None:
                 store.add_activity(conn, run["run_id"], bot["bot_id"], kind="note", outcome="completed",
                                    summary=f"Wrote diagnosis onto finding(s): {', '.join(written)}")
     try:
-        sent = await delivery.deliver(bot, run, outcome, why, answer, previous, trig)
+        sent = await delivery.deliver(bot, run, outcome, why, answer, previous, trig, attachments=run_attachments)
     except Exception:
         _log.warning("bot_delivery_failed run=%s", run["run_id"], exc_info=True)
         sent = [{"tool": "notification_center", "outcome": "failed", "summary": "Delivery failed (see worker log)"}]

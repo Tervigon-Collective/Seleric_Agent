@@ -18,7 +18,7 @@ from typing import Any
 
 from seleric_swarm.mail.draft import AdHoc, EmailTable, render_ad_hoc
 from seleric_swarm.mail.recipients import Clarify, resolve
-from seleric_swarm.mail.send import Draft, SendStatus
+from seleric_swarm.mail.send import Attachment, Draft, SendStatus
 from seleric_swarm.mail.session import get_mail_runtime
 
 _log = logging.getLogger("seleric.bots.delivery")
@@ -79,8 +79,14 @@ def recipients(bot: dict[str, Any], trigger: dict[str, Any] | None) -> list[str]
     return list(own or (bot.get("notify") or {}).get("email") or [])
 
 
+def _attachments(files: list[Attachment] | None) -> tuple[Attachment, ...]:
+    """Only real files with bytes (agent-built PDF/xlsx); never invent an attachment from the answer alone."""
+    return tuple(a for a in (files or []) if isinstance(a, Attachment) and a.name and a.content)
+
+
 async def email(bot: dict[str, Any], run: dict[str, Any], outcome: str | None, why: str, answer: str,
-                trigger: dict[str, Any] | None = None) -> dict[str, Any] | None:
+                trigger: dict[str, Any] | None = None,
+                attachments: list[Attachment] | None = None) -> dict[str, Any] | None:
     """Send the run to its recipients; the activity row describing what happened (None: nobody to send to)."""
     refs = recipients(bot, trigger)
     if not refs:
@@ -102,7 +108,9 @@ async def email(bot: dict[str, Any], run: dict[str, Any], outcome: str | None, w
     title = ((trigger or {}).get("config") or {}).get("title")  # a schedule's report is named by its schedule
     rendered = render_ad_hoc(AdHoc(subject=f"[Seleric bot] {bot['name']}: {title}" if title else subject(bot, outcome, why),
                                    body=body, tables=found))
-    draft = Draft(sender=mail.sender, to=tuple(to), subject=rendered.subject, html=rendered.html, text=rendered.text)
+    files = _attachments(attachments)
+    draft = Draft(sender=mail.sender, to=tuple(to), subject=rendered.subject, html=rendered.html, text=rendered.text,
+                  attachments=files)
     try:
         rec = mail.service.create(draft, meta={"bot_id": bot["bot_id"], "bot_run_id": run["run_id"]}, run_id=run["run_id"])
         mail.service.approve(rec.id, rec.version)
@@ -110,18 +118,22 @@ async def email(bot: dict[str, Any], run: dict[str, Any], outcome: str | None, w
     except Exception as exc:
         return {"tool": "email", "target": ", ".join(to), "outcome": "failed", "summary": f"Email not sent: {type(exc).__name__}"}
     sent = rec.status is SendStatus.SUBMITTED
+    names = ", ".join(a.name for a in files)
+    summary = (f"Emailed {len(to)} recipient(s)" + (f" with {names}" if names else "")
+               if sent else f"Email {rec.status.value}: {rec.error[:200]}")
     return {"tool": "email", "target": ", ".join(to), "outcome": "completed" if sent else "failed",
-            "summary": f"Emailed {len(to)} recipient(s)" if sent else f"Email {rec.status.value}: {rec.error[:200]}",
-            "detail": {"email_id": rec.id}}
+            "summary": summary,
+            "detail": {"email_id": rec.id, "attachments": [{"name": a.name, "size_bytes": len(a.content)} for a in files]}}
 
 
 async def deliver(bot: dict[str, Any], run: dict[str, Any], outcome: str | None, why: str, answer: str,
-                  previous_outcome: str | None, trigger: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+                  previous_outcome: str | None, trigger: dict[str, Any] | None = None,
+                  attachments: list[Attachment] | None = None) -> list[dict[str, Any]]:
     """Activity rows (kind ``delivery``) for this run: none when the B20 rule keeps it on the Bots page."""
     reason = why_notify(run["trigger_kind"], outcome, previous_outcome)
     if reason is None:
         return []
     rows = [{"tool": "notification_center", "outcome": "completed", "decision": outcome,
              "summary": f"{subject(bot, outcome, why)} ({reason})", "detail": {"reason": reason}}]
-    sent = await email(bot, run, outcome, why, answer, trigger)
+    sent = await email(bot, run, outcome, why, answer, trigger, attachments=attachments)
     return rows + ([sent] if sent else [])

@@ -431,3 +431,34 @@ async def test_a_correct_script_or_a_single_measure_gets_no_zero_warning() -> No
     only = [_put_evidence(store, metric="count_m", value=1.0, dimensions={"k": k}) for k in ("a", "b")]
     zeros = "result = [{'k': 'a', 'refunds': 0}, {'k': 'b', 'refunds': 0}]"
     assert not (await sandbox.run_python(FakeRunContext(_deps(store)), zeros, only)).warnings
+
+
+@pytest.mark.asyncio
+async def test_scipy_and_statsmodels_are_allowed() -> None:
+    """Numbers wizard: project stats stack is importable inside the sandbox when installed."""
+    pytest.importorskip("scipy")
+    pytest.importorskip("statsmodels")
+    store = InMemoryArtifactStore()
+    eid = _put_evidence(store, value=10.0)
+    code = (
+        "import numpy as np\n"
+        "from scipy import stats\n"
+        "import statsmodels.api as sm\n"
+        "x = np.array([1.0, 2.0, 3.0, 4.0])\n"
+        "y = np.array([2.0, 4.0, 5.5, 8.1])\n"
+        "slope = float(stats.linregress(x, y).slope)\n"
+        "model = sm.OLS(y, sm.add_constant(x)).fit()\n"
+        "result = {'slope': slope, 'ols_slope': float(model.params[1]), 'n': len(evidence)}\n"
+    )
+    res = await sandbox.run_python(FakeRunContext(_deps(store)), code, [eid])
+    assert res.success is True
+    metrics = store.get(res.artifact_ids[0]).payload["metrics"]
+    assert metrics["n"] == 1.0 and metrics["slope"] > 0 and metrics["ols_slope"] > 0
+
+
+@pytest.mark.asyncio
+async def test_disallowed_import_still_refused_with_stats_stack() -> None:
+    store = InMemoryArtifactStore()
+    eid = _put_evidence(store)
+    res = await sandbox.run_python(FakeRunContext(_deps(store)), "import urllib.request", [eid])
+    assert not res.success and res.retryable and "urllib" in res.summary

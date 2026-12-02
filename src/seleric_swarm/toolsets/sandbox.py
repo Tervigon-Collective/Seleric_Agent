@@ -45,18 +45,18 @@ from seleric_swarm.toolsets.analytics import (
     _write_finding,
 )
 
-_DEFAULT_TIMEOUT_S = 10.0
+_DEFAULT_TIMEOUT_S = 30.0  # light statsmodels/scipy fits need more than a quick arithmetic script
 # Inline size of the serialized result/stdout returned to the model. Larger
 # output is written in full to WORKDIR and referenced, never silently cut.
 _DEFAULT_RESULT_CHARS = 20_000
 _DEFAULT_MAX_METRICS = 500
 
-# stdlib modules the sandbox may import; numpy/pandas added only if installed.
+# stdlib modules the sandbox may import; project stats stack added only if installed.
 _ALLOWED_IMPORTS: set[str] = {
     "math", "statistics", "json", "datetime", "itertools",
     "functools", "collections", "decimal", "fractions", "re", "time",
 }
-for _opt in ("numpy", "pandas"):
+for _opt in ("numpy", "pandas", "scipy", "statsmodels"):
     with contextlib.suppress(Exception):  # optional dependency absent — skip
         __import__(_opt)
         _ALLOWED_IMPORTS.add(_opt)
@@ -214,7 +214,7 @@ async def run_python(
         namespace (including ``evidence``), not the host process.
       - ``WORKDIR``: str path to a per-mission dir; write intermediate files
         there (they persist for later steps). Use ``open(os.path.join(...))``.
-      - stdlib math/statistics/json/collections (+ numpy/pandas if available).
+      - stdlib math/statistics/json/collections (+ numpy/pandas/scipy/statsmodels when installed).
     Set a ``result`` variable to the value(s) you computed — it is returned in
     full (very large output is saved to WORKDIR and referenced), and every
     numeric leaf, nested or not, is recorded on the Finding keyed by its path

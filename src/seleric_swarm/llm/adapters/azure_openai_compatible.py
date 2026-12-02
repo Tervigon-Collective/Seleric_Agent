@@ -72,33 +72,16 @@ def _unsupported_param_fix(exc: APIStatusError) -> str | None:
 
 
 def _is_retryable(exc: BaseException) -> bool:
-    if isinstance(exc, LLMError):
-        return exc.retryable
-    if isinstance(exc, (APITimeoutError, APIConnectionError, RateLimitError)):
-        return True
-    if isinstance(exc, APIStatusError):
-        return exc.status_code in {408, 409, 429} or exc.status_code >= 500
-    return False
+    from seleric_swarm.llm.service import is_retryable
+
+    return is_retryable(exc)
 
 
 def normalize_openai_error(exc: BaseException) -> LLMError:
-    if isinstance(exc, LLMError):
-        return exc
-    if isinstance(exc, AuthenticationError):
-        return LLMError(LLMErrorCode.AUTH, str(exc), retryable=False)
-    if isinstance(exc, RateLimitError):
-        return LLMError(LLMErrorCode.RATE_LIMIT, str(exc), retryable=True)
-    if isinstance(exc, APITimeoutError):
-        return LLMError(LLMErrorCode.TIMEOUT, str(exc), retryable=True)
-    if isinstance(exc, APIConnectionError):
-        return LLMError(LLMErrorCode.UNAVAILABLE, str(exc), retryable=True)
-    if isinstance(exc, APIStatusError):
-        retryable = exc.status_code in {408, 409, 429} or exc.status_code >= 500
-        code = LLMErrorCode.RATE_LIMIT if exc.status_code == 429 else (
-            LLMErrorCode.UNAVAILABLE if retryable else LLMErrorCode.BAD_REQUEST
-        )
-        return LLMError(code, str(exc), retryable=retryable)
-    return LLMError(LLMErrorCode.UNAVAILABLE, str(exc), retryable=False)
+    """Delegate to ``llm.service`` — single source of retryable/overloaded classification."""
+    from seleric_swarm.llm.service import normalize_error
+
+    return normalize_error(exc)
 
 
 class AzureOpenAICompatibleAdapter:

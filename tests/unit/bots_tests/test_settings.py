@@ -64,9 +64,10 @@ def test_schedule_fields_are_checked_and_kept():
 def test_a_schedule_runs_its_own_task_in_its_format():
     asked = worker.question(CRON, WEEKLY, "Section 1: Spend\nSection 2: Top campaigns")
     assert "Weekly Meta report" in asked and "last week's Meta spend" in asked
-    assert '<document_data name="format.pdf">\nSection 1: Spend' in asked and worker.ANSWER_FORMAT not in asked
+    assert '<document_data name="format.pdf">\nSection 1: Spend' in asked
+    assert "OUTCOME:" not in asked  # layout/OUTCOME live in the bot playbook (brief), not the question
     plain = worker.question(CRON, {"kind": "cron", "config": {"cron": "0 9 * * *", "timezone": "Asia/Kolkata"}})
-    assert "standing task" in plain and worker.ANSWER_FORMAT in plain  # a schedule with no task does the goal
+    assert "standing task" in plain  # a schedule with no task does the goal
     chat = {**CRON, "trigger_kind": "chat", "query": "how is spend?"}
     assert worker.question(chat, WEEKLY, "fmt") == "how is spend?"  # a person's question is never re-tasked
 
@@ -80,13 +81,14 @@ def test_schedule_email_goes_to_its_own_recipients():
 
 # ---------------------------------------------------------------- brief and settings tools
 
-def test_brief_says_goal_skills_documents_and_settings_rule_only_in_chat():
+def test_brief_says_goal_skills_documents_and_loads_the_bot_playbook():
     docs = [{"name": "format.pdf", "scope": "this bot", "document_id": "doc_1", "bank": "b"}]
     text = worker.brief(BOT, CRON, [], None, docs)
     assert "Your goal, from the operator (version 2):\nWatch our Meta ads" in text
     assert "Your skills" in text and "### Meta Ads" in text and "format.pdf (this bot, id doc_1)" in text
-    assert worker.SETTINGS_RULE not in text
-    assert worker.SETTINGS_RULE in worker.brief(BOT, {**CRON, "trigger_kind": "chat", "query": "hi"}, [])
+    assert "OUTCOME:" in text and "read-only for ads" in text
+    assert "save_schedule" in text  # settings guidance lives in the playbook for every bot run
+    assert "RULES =" not in text  # no hardcoded worker string constants in the brief
 
 
 @pytest.mark.parametrize("run,expected", [

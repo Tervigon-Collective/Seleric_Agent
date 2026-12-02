@@ -4,15 +4,17 @@ import { AppFrame } from "../AppFrame";
 import { AlertIcon, BotIcon, ChevronLeftIcon, MessageIcon, PlayIcon, PlusIcon, SettingsIcon, XIcon } from "../icons";
 import { ThreadSidebar } from "../ThreadSidebar";
 import { openInAgent } from "../notifications/NotificationCenter";
-import { Button, buttonVariants } from "@/components/ui/button";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
 import { Switch } from "@/components/ui/switch";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Textarea } from "@/components/ui/textarea";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { SafeContent } from "../SafeContent";
-import type { AnswerCheck, BotActivity, BotRun, EdaCheck, Proposal } from "../../api/bots";
+import type { AnswerCheck, BotActivity, BotRun, BotTemplate, EdaCheck, Proposal } from "../../api/bots";
 import { POLL_MS, useBotsStore } from "../../stores/bots";
 import { BotSettingsPage, humanize, SECTIONS, when, type SectionKey } from "./BotSettingsPage";
 
@@ -226,15 +228,76 @@ function ItemRow({ item, selected, onOpen, big = false }: { item: InboxItem; sel
 const GroupHead = ({ children }: { children: ReactNode }) => <h2 className="m-0 px-4 pt-3 pb-1.5 text-xs font-semibold text-muted-foreground">{children}</h2>;
 
 
+/** Prefills from the chosen template; Create sends name, goal and role in one shot. */
+function NewBotDialog({ open, onOpenChange, templates }: {
+  open: boolean; onOpenChange: (open: boolean) => void; templates: BotTemplate[];
+}) {
+  const create = useBotsStore((s) => s.create);
+  const busy = useBotsStore((s) => s.busy);
+  const first = templates[0];
+  const [template, setTemplate] = useState(first?.template ?? "");
+  const [name, setName] = useState(first?.name ?? "");
+  const [role, setRole] = useState(first?.role ?? "");
+  const [goal, setGoal] = useState(first?.instructions?.trim() ?? "");
+  const pick = (key: string) => {
+    const t = templates.find((x) => x.template === key) ?? templates[0];
+    if (!t) return;
+    setTemplate(t.template);
+    setName(t.name);
+    setRole(t.role);
+    setGoal(t.instructions?.trim() ?? "");
+  };
+  useEffect(() => { if (open && templates[0]) pick(templates[0].template); }, [open, templates]); // eslint-disable-line react-hooks/exhaustive-deps
+  const canCreate = !!template && !!name.trim() && !!goal.trim() && !busy;
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle>New bot</DialogTitle>
+          <DialogDescription>Say what this bot is for. The template only sets skills and schedules; you can change those later in Settings.</DialogDescription>
+        </DialogHeader>
+        <div className="flex flex-col gap-3">
+          {templates.length > 1 && (
+            <label className="flex flex-col gap-1.5 text-sm font-medium">Template
+              <NativeSelect aria-label="Template" value={template} onChange={(e) => pick(e.target.value)}>
+                {templates.map((t) => <NativeSelectOption key={t.template} value={t.template}>{t.name}</NativeSelectOption>)}
+              </NativeSelect>
+            </label>
+          )}
+          <label className="flex flex-col gap-1.5 text-sm font-medium">Goal
+            <Textarea value={goal} onChange={(e) => setGoal(e.target.value)} rows={4} className="text-base leading-relaxed font-normal"
+              placeholder="Watch our Meta ads and tell me when money is being wasted." />
+            <span className="text-xs font-normal text-muted-foreground">One to three plain sentences. Skills handle how.</span>
+          </label>
+          <div className="grid grid-cols-2 gap-3 max-md:grid-cols-1">
+            <label className="flex flex-col gap-1.5 text-sm font-medium">Name
+              <Input value={name} onChange={(e) => setName(e.target.value)} maxLength={80} />
+            </label>
+            <label className="flex flex-col gap-1.5 text-sm font-medium">Role
+              <Input value={role} onChange={(e) => setRole(e.target.value)} maxLength={120} placeholder="Short description" />
+            </label>
+          </div>
+        </div>
+        <DialogFooter>
+          <Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
+          <Button disabled={!canCreate} onClick={async () => {
+            if (await create(template, { name: name.trim(), role: role.trim(), instructions: goal.trim() })) onOpenChange(false);
+          }}>Create bot</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 /** Same shape as the Monitoring header: title and subtitle on the left, the page's buttons on the right. */
 function PageHead({ onSettings, onSwitch }: { onSettings: () => void; onSwitch: (id: string) => void }) {
   const bots = useBotsStore((s) => s.bots);
   const bot = useBotsStore((s) => s.bot);
   const save = useBotsStore((s) => s.save);
   const templates = useBotsStore((s) => s.templates);
-  const create = useBotsStore((s) => s.create);
   const runNow = useBotsStore((s) => s.runNow);
   const busy = useBotsStore((s) => s.busy);
+  const [creating, setCreating] = useState(false);
   const running = useBotRuns().some(live);
   return (
     <header className="flex flex-wrap items-end justify-between gap-x-4 gap-y-3 pb-3">
@@ -259,13 +322,10 @@ function PageHead({ onSettings, onSwitch }: { onSettings: () => void; onSwitch: 
         </Button>}
         {bot && <Button variant="outline" className="pointer-coarse:h-11" aria-label="Bot settings" onClick={onSettings}><SettingsIcon />Settings</Button>}
         {templates.length > 0 && (
-          <DropdownMenu>
-            <DropdownMenuTrigger disabled={busy} className={cn(buttonVariants({ variant: "outline" }), "pointer-coarse:h-11")}><PlusIcon />New bot</DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-56">
-              <DropdownMenuLabel>New bot from a template</DropdownMenuLabel>
-              {templates.map((t) => <DropdownMenuItem key={t.template} onSelect={() => void create(t.template)}>{t.name}</DropdownMenuItem>)}
-            </DropdownMenuContent>
-          </DropdownMenu>
+          <>
+            <Button variant="outline" className="pointer-coarse:h-11" disabled={busy} onClick={() => setCreating(true)}><PlusIcon />New bot</Button>
+            <NewBotDialog open={creating} onOpenChange={setCreating} templates={templates} />
+          </>
         )}
       </div>
     </header>
@@ -598,7 +658,7 @@ export function BotsWorkspace() {
               ? <Decision item={item} onAsk={() => void openInAgent(askPrompt(item))} onBack={narrow ? back : undefined} backLabel={tab === "needs" ? "Needs you" : "All runs"}>
                   <CampaignHistory item={item} className="mt-8 border-t pt-6 min-[80rem]:hidden" />
                 </Decision>
-              : <p className="m-0 p-8 text-sm text-muted-foreground">{selectedId ? "No runs to show yet. Press Run now, or the bot reports on its next trigger." : "Create a bot from a template with New bot."}</p>}
+              : <p className="m-0 p-8 text-sm text-muted-foreground">{selectedId ? "No runs to show yet. Press Run now, or the bot reports on its next trigger." : "Create a bot with New bot — you'll set its goal first."}</p>}
           </main>
           {item && <aside aria-label="Campaign history" className="hidden min-h-0 overflow-y-auto border-l p-[18px] min-[80rem]:block"><CampaignHistory item={item} /></aside>}
         </div>

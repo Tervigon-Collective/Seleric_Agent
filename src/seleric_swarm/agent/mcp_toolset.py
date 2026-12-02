@@ -534,6 +534,7 @@ class TurnState:
     steps: list[dict[str, Any]] = field(default_factory=list)
     parts: list[dict[str, Any]] = field(default_factory=list)  # structured answer parts (TABLE) the helpers attach
     tables: dict[str, dict[str, Any]] = field(default_factory=dict)  # table id -> TABLE content a helper offers (break_down_metric)
+    attachments: list[Any] = field(default_factory=list)  # mail.Attachment files this run built (PDF/xlsx); delivery attaches them
     prior_queries: list[str] = field(default_factory=list)  # 'query_id: tool args' of earlier turns (rows are not kept)
     errors: list[str] = field(default_factory=list)
     seen: dict[str, asyncio.Future[Any]] = field(default_factory=dict)

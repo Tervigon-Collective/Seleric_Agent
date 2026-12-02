@@ -149,6 +149,8 @@ export interface BotTemplate {
   name: string;
   role: string;
   tools: string[];
+  /** Prefill for the create modal; the YAML goal when the template was loaded. */
+  instructions?: string;
 }
 
 export type BotChanges = Partial<Pick<Bot, "name" | "role" | "enabled" | "instructions" | "tools" | "limits" | "notify">>;
@@ -160,7 +162,9 @@ export class BotsApi {
   constructor(private readonly http: HttpClient = api) {}
   list(): Promise<{ bots: Bot[] }> { return this.http.request("/v1/bots"); }
   templates(): Promise<{ templates: BotTemplate[]; read_tools: string[] }> { return this.http.request("/v1/bots/templates"); }
-  create(template: string, name?: string): Promise<Bot> { return this.http.request("/v1/bots", json("POST", { template, name })); }
+  create(template: string, opts?: { name?: string; role?: string; instructions?: string }): Promise<Bot> {
+    return this.http.request("/v1/bots", json("POST", { template, ...opts }));
+  }
   get(id: string): Promise<Bot> { return this.http.request(`/v1/bots/${enc(id)}`); }
   remove(id: string): Promise<unknown> { return this.http.request(`/v1/bots/${enc(id)}`, { method: "DELETE" }); }
   update(id: string, expectedVersion: number, changes: BotChanges): Promise<Bot> {
