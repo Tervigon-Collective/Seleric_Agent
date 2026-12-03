@@ -63,6 +63,7 @@ seleric-migrate = "seleric_swarm.persistence.migrate:main"
 seleric-recover = "seleric_swarm.recovery:main"
 seleric-conversation-schema = "seleric_swarm.conversations.schema:main"
 seleric-voice = "seleric_swarm.voice.worker:main"
+seleric-domain-health = "seleric_swarm.services.domain_health.scheduler:cli"
 
 [tool.ruff]
 line-length = 100

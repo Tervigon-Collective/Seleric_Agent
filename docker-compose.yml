@@ -332,8 +332,10 @@ services:
     build:
       context: .
       target: runtime
+    # Use the console script (not ``python -m``): runpy warns when the package
+    # init (or a sibling import) has already loaded ``scheduler`` into sys.modules.
     command: >
-      /bin/sh -c "while true; do python -m seleric_swarm.services.domain_health.scheduler; python -m seleric_swarm.forecasting.score --if-due || true; sleep 60; done"
+      /bin/sh -c "while true; do seleric-domain-health; python -m seleric_swarm.forecasting.score --if-due || true; sleep 60; done"
     environment:
       APP_ENV: ${APP_ENV:-production}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}

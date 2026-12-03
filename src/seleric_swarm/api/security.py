@@ -41,7 +41,15 @@ def _is_exempt(path: str) -> bool:
         return True
     # ChatGPT returns the browser here with no API key. The state value is the secret.
     return normalized in {
-        "/", "/health", "/readyz", "/docs", "/openapi.json", "/redoc", "/v1/voice/dev", "/auth/callback",
+        "/",
+        "/favicon.ico",
+        "/health",
+        "/readyz",
+        "/docs",
+        "/openapi.json",
+        "/redoc",
+        "/v1/voice/dev",
+        "/auth/callback",
     }
 
 

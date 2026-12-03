@@ -42,6 +42,20 @@ def test_api_key_middleware_rejects_without_key():
     assert client.get("/health").status_code == 404  # not registered on mini
 
 
+def test_favicon_is_exempt_from_api_key():
+    from seleric_swarm.api.security import _is_exempt
+
+    assert _is_exempt("/favicon.ico") is True
+    mini = FastAPI()
+
+    @mini.get("/favicon.ico")
+    def favicon():
+        return PlainTextResponse("", status_code=204)
+
+    mini.add_middleware(ApiSecurityMiddleware, api_key="secret", rate_limit_enabled=False)
+    assert TestClient(mini).get("/favicon.ico").status_code == 204
+
+
 def test_rate_limit_middleware_returns_429():
     mini = FastAPI()
 

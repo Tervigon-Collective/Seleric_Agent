@@ -107,3 +107,20 @@ def test_langfuse_trace_url_generation():
     assert url == "https://us.cloud.langfuse.com/project/cmuspfedt04hxad0ckpve3uez/traces/test-trace-123"
     assert langfuse_trace_url(trace_id=None) is None
 
+
+def test_otel_does_not_auto_enable_from_langfuse_keys_alone():
+    """Langfuse SDK tracing must not turn on OTLP (quota burn → 403 spam)."""
+    from seleric_swarm.config.settings import Settings
+    from seleric_swarm.observability import tracing
+
+    tracing._otel_configured = False
+    settings = Settings(
+        _env_file=None,
+        otel_enabled=False,
+        langfuse_tracing=True,
+        langfuse_public_key="pk-lf-test",
+        langfuse_secret_key="sk-lf-test",
+    )
+    assert tracing.configure_opentelemetry(settings) is False
+    assert tracing._otel_configured is False
+

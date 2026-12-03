@@ -169,5 +169,10 @@ async def main(argv: Sequence[str] | None = None) -> None:
         print(f"{snapshot.domain}: status={snapshot.status} signals={snapshot.headline_signals}")
 
 
+def cli(argv: Sequence[str] | None = None) -> None:
+    """Console entrypoint (`seleric-domain-health`). Avoids ``python -m`` / runpy."""
+    asyncio.run(main(argv))
+
+
 if __name__ == "__main__":
-    asyncio.run(main())
+    cli()

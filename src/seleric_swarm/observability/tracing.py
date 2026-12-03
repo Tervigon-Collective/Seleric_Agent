@@ -152,10 +152,100 @@ def _headers(raw: str) -> dict[str, str]:
     )
 
 
+class _QuietSpanExporter:
+    """Wrap an OTLP exporter; after auth/quota Forbidden, drop batches and log once."""
+
+    def __init__(self, inner: Any, *, label: str) -> None:
+        self._inner = inner
+        self._label = label
+        self._disabled = False
+        self._success_stub: Any | None = None
+        client = getattr(inner, "_client", None)
+        if client is not None and hasattr(client, "export"):
+            original = client.export
+
+            def _export(data: bytes) -> Any:
+                if self._disabled and self._success_stub is not None:
+                    return self._success_stub
+                result = original(data)
+                status = getattr(result, "status_code", None)
+                if not getattr(result, "success", True) and status in (401, 403):
+                    cls = type(result)
+                    try:
+                        self._success_stub = cls(
+                            True, status, getattr(result, "reason", None), None
+                        )
+                    except TypeError:
+                        self._success_stub = None
+                    self._disable(f"HTTP {status}: {getattr(result, 'reason', '')}")
+                    return self._success_stub or result
+                return result
+
+            client.export = _export  # type: ignore[method-assign]
+
+    def _disable(self, reason: str) -> None:
+        if self._disabled:
+            return
+        self._disabled = True
+        logging.getLogger("seleric.observability").warning(
+            "otel_export_disabled exporter=%s reason=%s",
+            self._label,
+            reason[:200],
+        )
+
+    def export(self, spans: Any) -> Any:
+        from opentelemetry.sdk.trace.export import SpanExportResult
+
+        if self._disabled:
+            return SpanExportResult.SUCCESS
+        try:
+            return self._inner.export(spans)
+        except Exception as exc:
+            text = str(exc)
+            if "403" in text or "Forbidden" in text or "401" in text:
+                self._disable(text)
+                return SpanExportResult.SUCCESS
+            raise
+
+    def shutdown(self) -> None:
+        return self._inner.shutdown()
+
+    def force_flush(self, timeout_millis: int = 30000) -> bool:
+        return self._inner.force_flush(timeout_millis=timeout_millis)
+
+
+class _OtelExportNoiseFilter(logging.Filter):
+    """Drop repeated OTLP export Forbidden lines after the first one."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._seen_forbidden = False
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        msg = record.getMessage()
+        if "Failed to export" not in msg:
+            return True
+        if "403" not in msg and "Forbidden" not in msg and "401" not in msg:
+            return True
+        if self._seen_forbidden:
+            return False
+        self._seen_forbidden = True
+        return True
+
+
 def configure_opentelemetry(settings: Settings) -> bool:
-    """Configure OTLP once; Langfuse is supported through its stable OTLP endpoint."""
+    """Configure OTLP once when explicitly enabled.
+
+    Langfuse SDK tracing (``langfuse_tracing``) is separate: do not auto-wire
+    OTLP just because Langfuse keys exist. That flooded Langfuse with FastAPI
+    request spans, hit the plan quota, and logged ``Failed to export ... 403``
+    forever. Opt in with ``OTEL_ENABLED=true`` and/or an explicit OTLP endpoint.
+    """
     global _otel_configured
-    if _otel_configured or not (settings.otel_enabled or settings.is_langfuse_configured):
+    should_enable = settings.otel_enabled or bool(
+        settings.otel_exporter_otlp_endpoint or settings.langfuse_otel_endpoint
+    )
+    if _otel_configured or not should_enable:
         return _otel_configured
     try:
         import base64
@@ -174,7 +264,15 @@ def configure_opentelemetry(settings: Settings) -> bool:
 
         langfuse_endpoint = settings.langfuse_otel_endpoint
         langfuse_headers = settings.langfuse_otel_headers
-        if not langfuse_endpoint and settings.langfuse_public_key and settings.langfuse_secret_key:
+        # Only synthesize the Langfuse OTLP URL when OTEL is on and keys exist;
+        # an explicit langfuse_otel_endpoint above still wins.
+        if (
+            not langfuse_endpoint
+            and settings.otel_enabled
+            and settings.langfuse_tracing
+            and settings.langfuse_public_key
+            and settings.langfuse_secret_key
+        ):
             base_url = (settings.langfuse_base_url or "https://cloud.langfuse.com").rstrip("/")
             langfuse_endpoint = f"{base_url}/api/public/otel/v1/traces"
             auth = base64.b64encode(
@@ -183,14 +281,27 @@ def configure_opentelemetry(settings: Settings) -> bool:
             langfuse_headers = f"Authorization=Basic {auth},x-langfuse-ingestion-version=4"
 
         endpoints = [
-            (settings.otel_exporter_otlp_endpoint, settings.otel_exporter_otlp_headers),
-            (langfuse_endpoint, langfuse_headers),
+            (settings.otel_exporter_otlp_endpoint, settings.otel_exporter_otlp_headers, "otlp"),
+            (langfuse_endpoint, langfuse_headers, "langfuse"),
         ]
-        for endpoint, headers in endpoints:
+        for endpoint, headers, label in endpoints:
             if endpoint:
                 provider.add_span_processor(BatchSpanProcessor(
-                    OTLPSpanExporter(endpoint=endpoint, headers=_headers(headers))
+                    _QuietSpanExporter(
+                        OTLPSpanExporter(endpoint=endpoint, headers=_headers(headers)),
+                        label=label,
+                    )
                 ))
+        # OTLP exporter logs Forbidden without raising; collapse that spam to one line.
+        logging.getLogger("opentelemetry.exporter.otlp.proto.http.trace_exporter").addFilter(
+            _OtelExportNoiseFilter()
+        )
+        logging.getLogger("opentelemetry.exporter.otlp.proto.http").addFilter(
+            _OtelExportNoiseFilter()
+        )
+        logging.getLogger("opentelemetry.exporter.otlp.common.http").addFilter(
+            _OtelExportNoiseFilter()
+        )
         trace.set_tracer_provider(provider)
         # Emit PydanticAI agent/LLM/tool spans to the provider above (deep trace).
         try:

@@ -837,6 +837,13 @@ def get_mission_trace(mission_id: str, request: Request) -> dict[str, Any]:
     }
 
 
+# Browsers probe /favicon.ico on the API origin; keep it public and empty so
+# auth middleware never turns the probe into a 401 log line.
+@app.get("/favicon.ico", include_in_schema=False)
+def favicon() -> Response:
+    return Response(status_code=204)
+
+
 # Office UI bundle (built into the image by the Dockerfile's ui-builder stage).
 # Mounted last so every API route above wins; absent in local dev, where the
 # Vite dev server serves the UI instead.
