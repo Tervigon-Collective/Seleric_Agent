@@ -75,7 +75,7 @@ def _webhook_data(data: str) -> str:
 
 
 def brief(bot: dict[str, Any], run: dict[str, Any], history: list[dict[str, Any]], recalled: list[dict[str, str]] | None = None,
-          documents: list[dict[str, str]] | None = None) -> str:
+          documents: list[dict[str, str]] | None = None, findings: list[dict[str, Any]] | None = None) -> str:
     from seleric_swarm.agent import prompt_modules as pm
     from seleric_swarm.exploration.space import default_meta_account_id
 
@@ -99,6 +99,7 @@ def brief(bot: dict[str, Any], run: dict[str, Any], history: list[dict[str, Any]
             "when you need all of it; the operator may name them): "
             + "; ".join(f"{d['name']} ({d['scope']}, id {d['document_id']})" for d in documents))] if documents else []),
         pm.one("playbooks", BOT_PLAYBOOK),
+        *([finding_handoff.findings_brief(findings)] if findings else []),
     ]
     if recalled:
         parts.append(hindsight.recalled_block(recalled))
@@ -286,6 +287,10 @@ async def execute(runtime: Any, run: dict[str, Any]) -> None:
                    if h["run_id"] != run["run_id"] and h["status"] in ("completed", "partial")][:CHAT_HISTORY_RUNS]
         history = history if run["trigger_kind"] == "chat" else []
         trig = store.get_trigger(conn, run.get("trigger_id"))  # D-257: a schedule's task / format / recipients, as now
+        trigger = conn.execute(text("SELECT detail FROM bots.activity WHERE run_id = :r AND kind = 'trigger' ORDER BY id LIMIT 1"),
+                               {"r": run["run_id"]}).scalar() or {}
+        findings = finding_handoff.load_findings(conn, finding_handoff.finding_ids_from_run(trigger, run.get("merged")))
+    decisions: dict[str, dict[str, Any]] = {}
     mission_id = f"MS3-{uuid4().hex[:10]}"
     status, answer, error, steps, run_attachments = "failed", "", None, [], []
     error_code, caught_exc = None, None
@@ -304,10 +309,11 @@ async def execute(runtime: Any, run: dict[str, Any]) -> None:
         brand = str(bot["brand_id"])
         dispatched = await run_v3_mission(
             runtime, query=question(run, trig, format_text), mission_id=mission_id, thread_id=thread_of(bot, run),
-            owner_user_id=f"bot:{bot['bot_id']}", bot_brief=brief(bot, run, history, recalled, documents),
+            owner_user_id=f"bot:{bot['bot_id']}", bot_brief=brief(bot, run, history, recalled, documents, findings),
             extra_tools=tuple(bot["run_tools"]), policy=policy(bot), brand_id=brand,
             meta_account_id=default_meta_account_id(brand) or None,
-            local_tools=(*settings_tools.document_tools(bot["bot_id"], run["run_id"], documents, mem=mem),
+            local_tools=(*finding_handoff.recommend_tool(findings, decisions),
+                         *settings_tools.document_tools(bot["bot_id"], run["run_id"], documents, mem=mem),
                          *(settings_tools.build(bot["bot_id"], run["run_id"], mem=mem) if gets_settings_tools(run) else ())),
         )
         result = dispatched.get("result") or {}
@@ -339,9 +345,6 @@ async def execute(runtime: Any, run: dict[str, Any]) -> None:
         return
 
     outcome, why = outcome_of(answer)
-    with engine.begin() as conn:
-        trigger = conn.execute(text("SELECT detail FROM bots.activity WHERE run_id = :r AND kind = 'trigger' ORDER BY id LIMIT 1"),
-                               {"r": run["run_id"]}).scalar() or {}
     code_verdict = settled(run, trigger, steps) if answer else None
     overruled = code_verdict is not None and code_verdict[0] != outcome
     if code_verdict:
@@ -350,6 +353,8 @@ async def execute(runtime: Any, run: dict[str, Any]) -> None:
         answer = with_outcome(answer, outcome, why)
     calls = tool_activity(steps)
     run_report = await report.build(runtime, run, answer, steps)
+    if run_report and decisions:
+        run_report = {**run_report, "recommendations": list(decisions.values())}
     memory_rows = await _retain(mem, bot, run, outcome, why)
     with engine.begin() as conn:
         for row in calls:
@@ -372,17 +377,14 @@ async def execute(runtime: Any, run: dict[str, Any]) -> None:
         store.finish_run(conn, run["run_id"], status=status, outcome=outcome, answer=answer, error=error,
                          mission_id=mission_id, instructions_version=bot["instructions_version"], tool_calls=len(calls),
                          report=run_report)
-        # B31: findings are the record — signal runs write analysis onto monitor.findings.diagnosis
-        if run["trigger_kind"] == "signal":
-            written = finding_handoff.write_back(
-                conn, bot_id=bot["bot_id"], run_id=run["run_id"], trigger_kind=run["trigger_kind"],
-                trigger=trigger if isinstance(trigger, dict) else {},
-                merged=list(run.get("merged") or []),
-                outcome=outcome, why=why, answer=answer, report=run_report, run_status=status,
-            )
-            if written:
-                store.add_activity(conn, run["run_id"], bot["bot_id"], kind="note", outcome="completed",
-                                   summary=f"Wrote diagnosis onto finding(s): {', '.join(written)}")
+        # B31: findings are the record — every finding this run covered gets its analysis on monitor.findings.diagnosis
+        written = finding_handoff.write_back(
+            conn, bot_id=bot["bot_id"], run_id=run["run_id"], trigger_kind=run["trigger_kind"], trigger=trigger,
+            merged=list(run.get("merged") or []), outcome=outcome, why=why, answer=answer, report=run_report, run_status=status,
+        )
+        if written:
+            store.add_activity(conn, run["run_id"], bot["bot_id"], kind="note", outcome="completed",
+                               summary=f"Wrote diagnosis onto finding(s): {', '.join(written)}")
     try:
         sent = await delivery.deliver(bot, run, outcome, why, answer, previous, trig, attachments=run_attachments)
     except Exception:

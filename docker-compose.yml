@@ -390,7 +390,7 @@ services:
       target: runtime
     image: seleric_agent-monitoring-cron:latest
     command: >
-      /bin/sh -c "while true; do python -m seleric_swarm.services.monitoring.runner --brand 20 || true; sleep $$(( 3600 - $$(date +%s) % 3600 + 300 )); done"
+      /bin/sh -c "while true; do python -m seleric_swarm.services.monitoring.runner --brand 20 || true; python -m seleric_swarm.services.planning.run --brand 20 > /dev/null || true; sleep $$(( 3600 - $$(date +%s) % 3600 + 300 )); done"
     environment:
       APP_ENV: ${APP_ENV:-production}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}

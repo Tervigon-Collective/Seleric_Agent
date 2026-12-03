@@ -96,10 +96,12 @@ export interface NotificationItem {
   cause?: string | null;
   bullets?: string[];
   artifacts?: { kind: string; title: string; payload: Record<string, unknown>; source?: string }[];
-  diagnosis_status?: "pending" | "pending_bot" | "ready" | "failed" | string | null;
+  diagnosis_status?: "pending" | "pending_bot" | "ready" | "needs_evidence" | string | null;
   gates?: DiagnosisGates;
   recommended_action_id?: string | null;
   recommended_summary?: string | null;
+  /** What the alert rule alone would do when the bot could not back it: background, not a recommendation. */
+  rule_suggestion?: string | null;
   bot_run_id?: string | null;
   bot_id?: string | null;
   bot_outcome?: string | null;
@@ -164,7 +166,7 @@ export type ActionPreview =
 
 export interface ActionResult {
   request_id: string;
-  status: "executed" | "failed";
+  status: "executed" | "failed" | "unconfirmed";
   error: string | null;
   summary: string;
 }

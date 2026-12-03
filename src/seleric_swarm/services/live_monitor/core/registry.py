@@ -101,6 +101,8 @@ class ActionPlan:
     calls: tuple[ToolCall, ...]
     current: dict[str, Any] = field(default_factory=dict)
     change: dict[str, Any] = field(default_factory=dict)
+    # Reads the changed entity back. With it, approve refuses a target that moved since the preview and confirms the result.
+    read: ToolCall | None = None
 
 
 ActionBuilder = Callable[[Any, Entity, Any, dict[str, str]], Awaitable[ActionPlan]]

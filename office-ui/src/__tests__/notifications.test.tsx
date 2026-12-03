@@ -81,13 +81,20 @@ describe("notification center", () => {
   });
 
   it("leads with the narration and disables write actions when they are switched off", () => {
-    act(() => root.render(<FindingCard item={item()} now={NOW} actionsEnabled={false} />));
+    act(() => root.render(<FindingCard item={item({ recommended_action_id: "budget_down" })} now={NOW} actionsEnabled={false} />));
     expect(container.textContent).toContain("returning ₹0.43 per rupee");
     expect(container.textContent).toContain("About ₹3,400 at stake · 97% sure");
     const find = (t: string) => [...container.querySelectorAll("button")].find((b) => b.textContent === t);
     expect(find("Lower budget")?.disabled).toBe(true);
     act(() => find("More")!.click()); // the chat action sits under More when a write action leads
     expect(find("Ask Seleric")?.disabled).toBe(false);
+  });
+
+  it("shows an unfinished investigation as needing evidence, with the rule's idea as background only", () => {
+    act(() => root.render(<FindingCard item={item({ diagnosis_status: "needs_evidence", rule_suggestion: "Lower budget", recommended_action_id: "open_agent" })} now={NOW} actionsEnabled />));
+    expect(container.textContent).toContain("Needs evidence.");
+    expect(container.textContent).toContain("“Lower budget”");
+    expect([...container.querySelectorAll("button")].some((b) => b.textContent === "Lower budget")).toBe(false);
   });
 
   it("previews a change, then approves exactly that request", async () => {

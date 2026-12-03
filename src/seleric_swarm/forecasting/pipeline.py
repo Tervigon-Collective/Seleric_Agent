@@ -477,6 +477,7 @@ async def run_forecast(
         evidence_ids=evidence_ids,
         warnings=warnings,
         backtest_summary=backtest_summary,
+        brand_id=brand_id,
     )
     artifact_id, prediction_ids = _store_artifacts(deps, artifact, forecasts, engine_meta, evidence_ids)
     _store_forecast_finding(deps, forecasts, evidence_ids, artifact_id)
@@ -553,6 +554,7 @@ def _build_artifact(
     evidence_ids: list[str],
     warnings: list[str],
     backtest_summary: dict[str, Any] | None = None,
+    brand_id: str | None = None,
 ) -> ForecastArtifact:
     # Prefer first non-refused for top-level engine fields (multi-target in payload.targets)
     primary_key, primary = next(
@@ -572,7 +574,7 @@ def _build_artifact(
         cutoff=plan.cutoff.isoformat(),
         maturity_cut=plan.cutoff.isoformat(),
         targets=[f.model_dump(mode="json") for f in forecasts.values()],
-        entity={"dimension": plan.entity_dimension, "values": plan.entity_values},
+        entity={"dimension": plan.entity_dimension, "values": plan.entity_values, "brand_id": brand_id},
         features=features,
         quality_verdicts=quality,
         engine=str(meta.get("engine") or "unknown"),

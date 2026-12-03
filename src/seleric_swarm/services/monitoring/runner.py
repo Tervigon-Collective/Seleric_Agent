@@ -321,12 +321,14 @@ async def run(brand_id: int, as_of: str | None, backfill_days: int, dry_run: boo
     }
 
     # A missing input yields no event of its kind (data_events never guesses); that kind's open findings stay as they are.
-    frozen_events = ({"bulk_return"} if {gate.return_numerator, gate.return_denominator} & failed.keys() else set()) | (
-        {"spend_collapse"} if gate.spend_metric in failed else set())
+    # A fetch that succeeds with no rows is as missing as one that failed.
+    missing = failed.keys() | {m for m in gate_ids if not series.get(m)}
+    frozen_events = ({"bulk_return"} if {gate.return_numerator, gate.return_denominator} & missing else set()) | (
+        {"spend_collapse"} if gate.spend_metric in missing else set())
     events = data_events(series, gate)
     bad = untrusted_days(events)
     frozen_metrics = {i.metric.metric_id for i in items if set(i.metric.part_ids) & failed.keys()}
-    if {gate.return_numerator, gate.return_denominator} & failed.keys():  # no bulk-return gate: late-settling days can't be trusted
+    if {gate.return_numerator, gate.return_denominator} & missing:  # no bulk-return gate: late-settling days can't be trusted
         frozen_metrics |= {i.metric.metric_id for i in items if i.metric.settles_after_days > 0}
     evals: list[Evaluation] = []
     for i in items:
@@ -348,6 +350,10 @@ async def run(brand_id: int, as_of: str | None, backfill_days: int, dry_run: boo
                 "not judged until the target is re-seeded and monitor.metrics.definitions is cleared.")
         for mid, parts in sorted(changed.items()) if mid not in frozen_metrics
     ]
+    # Only a trusted value inside its target closes a gap: no value and no new breach leaves the finding as it is.
+    alerting = {d.metric_id for d in desired}
+    alert_days = {i.metric.metric_id: set(judged_days(i.metric, as_of)) for i in items}
+    frozen_metrics |= {e.metric_id for e in evals if e.observed is None and e.day in alert_days[e.metric_id]} - alerting
     result: dict[str, Any] = {"as_of": as_of, "metrics": len(items), "evaluations": len(evals), "desired_findings": len(desired),
                               "failed_metrics": failed, "definition_changed": changed,
                               "by_severity": {s: sum(1 for d in desired if d.severity == s) for s in ("critical", "warning", "info")}}

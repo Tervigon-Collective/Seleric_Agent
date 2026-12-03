@@ -7,6 +7,8 @@
 ``DELETE /v1/monitoring/config/{domain}``  back to the shipped defaults
 ``POST /v1/monitoring/refresh/{domain}``   resolve one domain now instead of waiting for the cron
 ``GET  /v1/monitoring/targets``            target monitoring: open findings, latest value per metric against its band
+``GET  /v1/monitoring/plan``               shadow business planner: latest plan and the hand-entered figures it needs
+``POST /v1/monitoring/plan/inputs``        enter one of those figures, with the date it was true
 ``GET  /v1/monitoring/live/schema``        live ads monitor: rules, params schemas, actions, fields (drives the form)
 ``GET|PUT|DELETE /v1/monitoring/live/config``  live ads monitor configuration (validated, versioned, 409 on conflict)
 ``POST /v1/monitoring/live/config/dry-run`` what an unsaved configuration would flag on the last snapshot
@@ -20,10 +22,11 @@ from __future__ import annotations
 import asyncio
 import os
 import time
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
+from pydantic import BaseModel, Field
 
 from seleric_swarm.api.mission_access import request_principal
 from seleric_swarm.services.domain_health.monitor_config import (
@@ -166,6 +169,59 @@ async def targets(request: Request, brand_id: int | None = None) -> dict[str, An
             engine.dispose()
 
     return {"brand_id": brand, **await asyncio.to_thread(_read)}
+
+
+@router.get("/plan")
+async def plan(request: Request) -> dict[str, Any]:
+    """The latest shadow plan. Nothing here can change an ad."""
+    request_principal(request)
+    return await asyncio.to_thread(_plan_view)
+
+
+def _plan_view() -> dict[str, Any]:
+    from seleric_swarm.exploration.space import default_brand_id
+    from seleric_swarm.services.live_monitor.store import engine
+    from seleric_swarm.services.planning import run as planning
+
+    brand = int(default_brand_id())
+    with engine().connect() as conn:
+        return {"brand_id": brand, "plan": planning.latest_plan(conn, brand),
+                "inputs": planning.read_inputs(conn, brand, planning.load_config(), planning.today())}
+
+
+class PlanInput(BaseModel):
+    key: str
+    value: float = Field(allow_inf_nan=False)
+    as_of: date | None = None
+
+
+@router.post("/plan/inputs")
+async def add_plan_input(body: PlanInput, request: Request) -> dict[str, Any]:
+    principal = request_principal(request)
+
+    def _save() -> dict[str, Any]:
+        from sqlalchemy import text
+
+        from seleric_swarm.exploration.space import default_brand_id
+        from seleric_swarm.services.live_monitor.store import engine
+        from seleric_swarm.services.planning import run as planning
+
+        spec, today = planning.load_config()["inputs"].get(body.key), planning.today()
+        as_of = body.as_of or today
+        if spec is None:
+            raise HTTPException(status_code=422, detail="no such figure")
+        if body.value < spec["min"]:
+            raise HTTPException(status_code=422, detail=f"must be at least {spec['min']:,}")
+        if as_of > today:
+            raise HTTPException(status_code=422, detail="the date is in the future")
+        with engine().begin() as conn:
+            conn.execute(text("""INSERT INTO monitor.plan_inputs(brand_id, key, value, as_of, valid_until, entered_by)
+                                 VALUES (:b, :k, :v, :a, :u, :e)"""),
+                         {"b": int(default_brand_id()), "k": body.key, "v": body.value, "a": as_of,
+                          "u": as_of + timedelta(days=int(spec["valid_days"])), "e": principal.user_id})
+        return _plan_view()
+
+    return await asyncio.to_thread(_save)
 
 
 @router.get("/config")

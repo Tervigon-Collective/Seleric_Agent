@@ -133,7 +133,7 @@ function primaryAction(item: NotificationItem): FindingAction | null {
     const a = item.actions.find((x) => x.id === id);
     if (a) return a;
   }
-  return item.actions.find((a) => a.risk !== "link") ?? item.actions.find((a) => a.id === "open_agent") ?? item.actions[0] ?? null;
+  return item.actions.find((a) => a.id === "open_agent") ?? null; // no recommendation: never promote a live change
 }
 
 function kindLabel(kind: string | null | undefined): string {
@@ -224,6 +224,12 @@ export function FindingCard({ item, now, actionsEnabled }: { item: NotificationI
           ? (item.bot_skip_reason || "Investigating…")
           : (item.cause || item.narration || item.summary)}
       </p>
+      {!resolved && item.diagnosis_status === "needs_evidence" && (
+        <p className="mt-1 mb-0 text-xs text-muted-foreground">
+          <strong className="font-medium text-[var(--warning)]">Needs evidence.</strong>
+          {item.rule_suggestion && <> The alert rule suggests “{item.rule_suggestion}”, but the investigation could not back it.</>}
+        </p>
+      )}
       {item.bot_run_id && (
         <p className="mt-1 mb-0 text-xs">
           <a className="text-muted-foreground underline-offset-2 hover:underline" href={`/?bots=1&run=${encodeURIComponent(item.bot_run_id)}`}>
@@ -352,7 +358,8 @@ export function ActionDialog() {
   if (!flow) return null;
   const p = flow.preview;
   const action = flow.item.actions.find((a) => a.id === flow.actionId);
-  const done = flow.result?.status === "executed";
+  const unconfirmed = flow.result?.status === "unconfirmed";
+  const done = flow.result?.status === "executed" || unconfirmed;
   return (
     <Dialog open onOpenChange={(o) => { if (!o) closeAction(); }}>
       <DialogContent className="sm:max-w-md">
@@ -388,7 +395,8 @@ export function ActionDialog() {
           </div>
         )}
         {flow.error && <p role="alert" className="m-0 text-sm text-[var(--danger)]">{flow.error}</p>}
-        {done && <p role="status" className="m-0 text-sm text-[var(--success)]">Done. The monitor will confirm on its next check.</p>}
+        {done && !unconfirmed && <p role="status" className="m-0 text-sm text-[var(--success)]">Done.</p>}
+        {unconfirmed && <p role="alert" className="m-0 text-sm text-[var(--warning)]">Sent, but not confirmed. Check it in Ads Manager before trying again.</p>}
         <DialogFooter>
           <Button variant="ghost" onClick={closeAction}>{done ? "Close" : "Cancel"}</Button>
           {p?.kind === "link" && <Button onClick={() => void openInAgent(p.prompt)}>Open chat</Button>}

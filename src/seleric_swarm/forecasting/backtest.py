@@ -143,7 +143,7 @@ def seasonal_naive_bands(
 
 
 async def fetch_daily_series(
-    mcp: Any, metric_id: str, *, start: date, end: date
+    mcp: Any, metric_id: str, *, start: date, end: date, filters: list[dict[str, Any]] | None = None
 ) -> dict[date, float]:
     from seleric_swarm.services.mcp_query import row_date
     from seleric_swarm.toolsets._data import raw_query_metric
@@ -155,6 +155,7 @@ async def fetch_daily_series(
         start=start.isoformat(),
         end=end.isoformat(),
         grain="day",
+        filters=filters,
     )
     if result.get("error"):
         raise RuntimeError(f"metrics_query {metric_id}: {result['error']}")

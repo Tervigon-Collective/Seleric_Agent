@@ -19,26 +19,30 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from seleric_swarm.forecasting.scope import brand_filters
 from seleric_swarm.models.evaluation import score_forecast_artifact
 from seleric_swarm.paths import repo_root, reports_dir
 
 _INTERVAL = timedelta(hours=24)
 
 
+def _key(target: dict[str, Any]) -> str:
+    """``orders`` for the account, ``orders[<campaign>]`` for one entity."""
+    mid, entity = str(target.get("metric_id") or ""), target.get("entity_value")
+    return f"{mid}[{entity}]" if mid and entity else mid
+
+
 def score_payload(
     payload: dict[str, Any],
-    actuals_by_metric: dict[str, dict[str, float]],
+    actuals_by_key: dict[str, dict[str, float]],
 ) -> dict[str, dict[str, float]]:
-    """Score each target in a forecast payload against ISO-date actuals."""
+    """Score each target in a forecast payload against the ISO-date actuals of the same entity."""
     out: dict[str, dict[str, float]] = {}
     for target in payload.get("targets") or []:
-        mid = str(target.get("metric_id") or "")
-        if not mid:
-            continue
-        actuals = actuals_by_metric.get(mid) or {}
-        scored = score_forecast_artifact(payload, actuals, metric_id=mid)
+        key = _key(target)
+        scored = score_forecast_artifact(target, actuals_by_key.get(key) or {}) if key else {}
         if scored:
-            out[mid] = scored
+            out[key] = scored
     return out
 
 
@@ -62,27 +66,38 @@ def mark_ran(stamp: Path, *, now: datetime | None = None) -> None:
 
 
 def _dates_to_score(payload: dict[str, Any], *, as_of: date) -> dict[str, list[str]]:
-    """Mature forecast days (on or before yesterday) that still need actuals."""
+    """Forecast days whose actuals have settled (the metric's own maturity after yesterday), by target key."""
     wanted: dict[str, list[str]] = {}
-    yesterday = as_of - timedelta(days=1)
+    maturity = {t.get("metric_id"): int(t.get("maturity_days") or 0) for t in (payload.get("plan_spec") or {}).get("targets") or []}
     for target in payload.get("targets") or []:
         mid = str(target.get("metric_id") or "")
         if not mid or target.get("status") == "refused":
             continue
+        settled = as_of - timedelta(days=1 + maturity.get(mid, 0))
         days = [
             str(d.get("date") or "")[:10]
             for d in (target.get("days") or [])
-            if str(d.get("date") or "")[:10] and date.fromisoformat(str(d.get("date"))[:10]) <= yesterday
+            if str(d.get("date") or "")[:10] and date.fromisoformat(str(d.get("date"))[:10]) <= settled
         ]
         if days:
-            wanted[mid] = days
+            wanted[_key(target)] = days
     return wanted
+
+
+def _scope(payload: dict[str, Any], target: dict[str, Any]) -> list[dict[str, Any]] | None:
+    """The brand and entity filters the forecast itself was made with."""
+    entity, dimension = payload.get("entity") or {}, target.get("entity_dimension")
+    combined = (payload.get("plan_spec") or {}).get("combine_entities")
+    values = entity.get("values") if combined else [target.get("entity_value")]
+    own = [{"dimension": dimension, "operator": "equals", "values": values}] if dimension and target.get("entity_value") else None
+    return brand_filters(entity.get("brand_id"), own)
 
 
 async def fetch_actuals(
     mcp: Any,
     metric_id: str,
     days: list[str],
+    filters: list[dict[str, Any]] | None = None,
 ) -> dict[str, float]:
     from seleric_swarm.forecasting.backtest import fetch_daily_series
 
@@ -90,11 +105,11 @@ async def fetch_actuals(
         return {}
     start = date.fromisoformat(min(days))
     end = date.fromisoformat(max(days))
-    series = await fetch_daily_series(mcp, metric_id, start=start, end=end)
+    series = await fetch_daily_series(mcp, metric_id, start=start, end=end, filters=filters)
     return {d.isoformat(): v for d, v in series.items() if d.isoformat() in set(days)}
 
 
-def load_recent_forecasts(*, limit: int = 20) -> list[dict[str, Any]]:
+def load_recent_forecasts(*, days: int = 60) -> list[dict[str, Any]]:
     """Forecast artifact payloads from Postgres, newest first. Empty if no DB."""
     url = os.environ.get("DATABASE_URL") or os.environ.get("COMPOSE_DATABASE_URL") or ""
     if not url:
@@ -106,10 +121,10 @@ def load_recent_forecasts(*, limit: int = 20) -> list[dict[str, Any]]:
         rows = conn.execute(
             text(
                 """SELECT id, workspace_id, body FROM v3_artifacts
-                WHERE artifact_type = 'forecast'
-                ORDER BY created_at DESC LIMIT :n"""
+                WHERE artifact_type = 'forecast' AND created_at >= :since
+                ORDER BY created_at DESC"""
             ),
-            {"n": limit},
+            {"since": datetime.now(UTC) - timedelta(days=days)},
         ).mappings()
         out: list[dict[str, Any]] = []
         for row in rows:
@@ -139,7 +154,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--if-due", action="store_true", help="Exit 0 unless 24h have passed")
     parser.add_argument("--payload", default="", help="ForecastArtifact or backtest JSON to score offline")
     parser.add_argument("--stamp", default="")
-    parser.add_argument("--limit", type=int, default=20)
+    parser.add_argument("--days", type=int, default=60, help="Score forecasts made in the last N days")
     args = parser.parse_args(argv)
 
     stamp = Path(args.stamp) if args.stamp else reports_dir() / "forecasting" / "scores" / ".last"
@@ -157,7 +172,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     try:
-        payloads = load_recent_forecasts(limit=args.limit)
+        payloads = load_recent_forecasts(days=args.days)
     except Exception as exc:
         print(json.dumps({"status": "skipped", "reason": f"db:{type(exc).__name__}"}))
         return 0
@@ -180,9 +195,10 @@ def main(argv: list[str] | None = None) -> int:
         written: list[dict[str, Any]] = []
         for payload in payloads:
             wanted = _dates_to_score(payload, as_of=as_of)
-            actuals: dict[str, dict[str, float]] = {}
-            for mid, days in wanted.items():
-                actuals[mid] = await fetch_actuals(mcp, mid, days)
+            actuals = {
+                _key(t): await fetch_actuals(mcp, str(t["metric_id"]), wanted[_key(t)], _scope(payload, t))
+                for t in payload["targets"] if _key(t) in wanted
+            }
             scores = score_payload(payload, actuals)
             if not scores:
                 continue

@@ -18,7 +18,7 @@ from seleric_swarm.paths import repo_root
 
 Series = dict[str, dict[str, float]]  # metric id -> ISO day -> value
 Direction = Literal["down", "up", "both", "none"]
-Status = Literal["ok", "below_floor", "below_target", "above_target", "above_ceiling", "untrusted", "no_data"]
+Status = Literal["ok", "below_floor", "below_target", "above_target", "above_ceiling", "untrusted", "no_target", "no_data"]
 Severity = Literal["critical", "warning", "info", "none"]
 
 
@@ -162,7 +162,7 @@ def classify(value: float, band: Band, direction: Direction) -> Status:
 
 
 def severity_of(status: Status, direction: Direction) -> Severity:
-    if status in ("ok", "untrusted", "no_data") or direction == "none":
+    if status in ("ok", "untrusted", "no_target", "no_data") or direction == "none":
         return "none"
     if direction == "both":
         return "warning"  # no single bad direction (e.g. spend): a breach is information for a human, not an emergency
@@ -214,7 +214,7 @@ def evaluate(
     if value is None:
         return Evaluation(metric.metric_id, day, None, "no_data", "none", used, data_status, "not enough trusted days")
     if band is None:
-        return Evaluation(metric.metric_id, day, value, "ok", "none", used, data_status, "no target set")
+        return Evaluation(metric.metric_id, day, value, "no_target", "none", used, data_status, "no target set")
     status = classify(value, band, metric.direction_bad)
     severity = severity_of(status, metric.direction_bad)
     if data_status == "provisional" and severity == "critical":

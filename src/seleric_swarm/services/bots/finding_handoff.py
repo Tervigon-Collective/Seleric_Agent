@@ -1,31 +1,38 @@
-"""B31: write a bot signal-run's analysis onto ``monitor.findings.diagnosis`` (findings are the record).
+"""B31: write a bot run's analysis onto ``monitor.findings.diagnosis`` (findings are the record).
 
 Preserves gates / evidence / entity / allow-listed actions from the live monitor; only fills cause, bullets,
 recommended action, and bot provenance. Cap skips leave a finding event so the card is not left silent forever.
+The recommended action comes only from the bot's ``recommend_action`` calls (exact finding id + offered action id),
+never from the wording of its answer.
 """
 
 from __future__ import annotations
 
+import json
 import logging
 from datetime import datetime
 from typing import Any
 
+from pydantic_ai import RunContext
 from sqlalchemy import Connection, text
 
+from seleric_swarm.agent.dependencies import SelericDeps
 from seleric_swarm.services.live_monitor import diagnose as D
 from seleric_swarm.services.live_monitor import store as live_store
 
 _log = logging.getLogger("seleric.bots")
 ACTOR = "bots.worker"
 CAP_NOTE = "not investigated (cap)"
+NO_ACTION = "none"
+NO_CONCLUSION = "Checked together with other alerts; the bot gave no separate conclusion for this one."
 
 
 def finding_ids_from_run(trigger: dict[str, Any], merged: list[dict[str, Any]] | None) -> list[str]:
     """Distinct finding ids from the primary trigger detail plus any merged signal entries."""
     ids: list[str] = []
     for entry in (trigger, *(merged or [])):
-        if not isinstance(entry, dict):
-            continue
+        if not isinstance(entry, dict) or entry.get("kind") != "signal":
+            continue  # only the monitor names findings; a webhook's data never does
         fid = entry.get("finding_id")
         if fid and fid not in ids:
             ids.append(str(fid))
@@ -42,25 +49,52 @@ def _headline_from_markdown(answer: str) -> str:
     return ""
 
 
+def load_findings(conn: Connection, ids: list[str]) -> list[dict[str, Any]]:
+    """The run's findings as the bot needs them: what each is about and which actions it offers."""
+    if not ids:
+        return []
+    rows = conn.execute(text("SELECT finding_id, summary, diagnosis FROM monitor.findings WHERE finding_id = ANY(:f)"),
+                        {"f": ids}).mappings()
+    out = []
+    for r in rows:
+        d = r["diagnosis"] or {}
+        out.append({"finding_id": r["finding_id"], "summary": r["summary"], "entity": d.get("entity") or {},
+                    "actions": [a for a in d.get("actions") or [] if a.get("id")]})
+    return out
+
+
+def findings_brief(findings: list[dict[str, Any]]) -> str:
+    lines = [f"- {f['finding_id']}: {f['summary']} ({f['entity'].get('level') or 'account'} {f['entity'].get('id') or ''}). "
+             f"Actions offered: {', '.join(a['id'] for a in f['actions']) or NO_ACTION}" for f in findings]
+    return ("Monitoring findings in this run. Before your final answer, call recommend_action once for each, with its own "
+            f"reason; use '{NO_ACTION}' when no offered action is right:\n" + "\n".join(lines))
+
+
+def recommend_tool(findings: list[dict[str, Any]], decisions: dict[str, dict[str, Any]]) -> list[Any]:
+    """The run's ``recommend_action`` tool; accepted calls land in ``decisions`` by finding id. Changes nothing live."""
+    if not findings:
+        return []
+    offered = {f["finding_id"]: {a["id"] for a in f["actions"]} | {NO_ACTION} for f in findings}
+
+    async def recommend_action(ctx: RunContext[SelericDeps], finding_id: str, action_id: str, reason: str) -> str:
+        """Record your recommendation for one monitoring finding in this run. A person reviews it; nothing is changed.
+        ``action_id`` must be an action offered on that finding, or 'none'. ``reason``: one or two plain sentences."""
+        if finding_id not in offered:
+            return json.dumps({"ok": False, "error": "not a finding in this run", "findings": sorted(offered)})
+        if action_id not in offered[finding_id]:
+            return json.dumps({"ok": False, "error": "not offered on this finding", "actions": sorted(offered[finding_id])})
+        decisions[finding_id] = {"finding_id": finding_id, "action_id": action_id, "reason": reason.strip()[:400]}
+        return json.dumps({"ok": True, **decisions[finding_id]})
+
+    return [recommend_action]
+
+
 def map_proposal_to_action(actions: list[dict[str, Any]], proposals: list[dict[str, Any]]) -> tuple[str | None, str | None]:
-    """Match the first proposal to an allow-listed action id (pause / budget_down / budget_up / …)."""
-    if not actions:
-        return None, None
-    for p in proposals:
-        field = str(p.get("field") or "").lower()
-        entity = str(p.get("entity") or "").lower()
-        reason = str(p.get("reason") or "").lower()
-        blob = f"{field} {entity} {reason}"
-        preferred: str | None = None
-        if "pause" in blob or "status" in field and ("pause" in reason or "paused" in reason):
-            preferred = next((a["id"] for a in actions if str(a.get("id", "")).startswith("pause") or a.get("id") == "pause"), None)
-        elif "budget" in blob and any(x in blob for x in ("lower", "down", "reduc", "cut", "decrease")):
-            preferred = next((a["id"] for a in actions if "budget_down" in str(a.get("id", "")) or a.get("id") == "budget_down"), None)
-        elif "budget" in blob and any(x in blob for x in ("raise", "up", "increas", "scale")):
-            preferred = next((a["id"] for a in actions if "budget_up" in str(a.get("id", "")) or a.get("id") == "budget_up"), None)
-        if preferred:
-            return D.pick_recommended(actions, preferred)
-    return D.pick_recommended(actions)
+    """The offered action the proposals name by exact id; none, unknown or conflicting ids abstain to ``open_agent``."""
+    offered = {a["id"]: a for a in actions if a.get("id")}
+    named = {p.get("action_id") for p in proposals} & offered.keys()
+    act = offered.get(named.pop() if len(named) == 1 else "open_agent")
+    return (act["id"], act.get("title") or act["id"]) if act else (None, None)
 
 
 def build_patch(
@@ -96,8 +130,8 @@ def build_patch(
     if not bullets and why:
         bullets = [why[:200]]
 
-    ready = status in ("completed", "partial") and bool(answer.strip())
-    diag_status = "ready" if ready else "failed"
+    ready = status == "completed" and bool(answer.strip()) and outcome != "unverified"
+    diag_status = "ready" if ready else "needs_evidence"
     source = f"bot:{bot_id}"
     now = datetime.now().astimezone().isoformat()
     return {
@@ -131,8 +165,10 @@ def apply_bot_diagnosis(
     answer: str,
     report: dict[str, Any] | None,
     run_status: str,
+    shared: bool = False,
 ) -> None:
-    """Merge the bot's analysis into the finding; preserve gates/evidence/entity/actions."""
+    """Merge the bot's analysis into the finding; preserve gates/evidence/entity/actions. ``shared``: the run covered
+    more than this finding, so its headline and verdict are not this finding's."""
     row = conn.execute(
         text("SELECT diagnosis, state FROM monitor.findings WHERE finding_id = :f"),
         {"f": finding_id},
@@ -144,16 +180,14 @@ def apply_bot_diagnosis(
     actions = list(existing.get("actions") or [])
     patch = build_patch(bot_id=bot_id, run_id=run_id, outcome=outcome, why=why, answer=answer,
                         report=report, status=run_status)
-    proposals = [p for p in (report or {}).get("proposals") or [] if isinstance(p, dict)]
-    if proposals and actions and patch["status"] == "ready":
-        rid, rtitle = map_proposal_to_action(actions, proposals)
-        if rid:
-            patch["recommended_action_id"] = rid
-            patch["recommended_summary"] = rtitle
-    else:
-        # Keep the rule default already on the finding
-        patch.setdefault("recommended_action_id", existing.get("recommended_action_id"))
-        patch.setdefault("recommended_summary", existing.get("recommended_summary"))
+    mine = [r for r in (report or {}).get("recommendations") or [] if r.get("finding_id") == finding_id]
+    if shared:
+        why_here = next((r["reason"] for r in mine if r.get("reason")), NO_CONCLUSION)
+        verdict = ("no_action" if mine[0]["action_id"] == NO_ACTION else "action_needed") if mine else None
+        patch |= {"cause": why_here, "narration": why_here, "bullets": [], "proposals": [], "bot_outcome": verdict}
+    # An unfinished or unverified run endorses nothing; the card still shows the rule's suggestion as background.
+    endorsed = mine if patch["status"] == "ready" and patch["bot_outcome"] != "cleared" else []
+    patch["recommended_action_id"], patch["recommended_summary"] = map_proposal_to_action(actions, endorsed)
 
     merged = {**existing, **patch}
     live_store.set_diagnosis(conn, finding_id, merged)
@@ -166,7 +200,7 @@ def apply_bot_diagnosis(
             "actor_type": "system",
             "at": patch["diagnosed_at"],
             "status": patch["status"],
-            "recommended_action_id": patch.get("recommended_action_id"),
+            "recommended_action_id": merged.get("recommended_action_id"),
             "source": patch["diagnosis_source"],
             "bot_run_id": run_id,
             "bot_outcome": outcome,
@@ -218,12 +252,10 @@ def write_back(
     report: dict[str, Any] | None,
     run_status: str,
 ) -> list[str]:
-    """Write bot analysis onto every finding linked to this run. No-op for non-signal runs."""
-    if trigger_kind != "signal":
-        return []
-    # Merged may include cron/watch entries without finding_id — those are skipped.
+    """Write bot analysis onto every finding linked to this run, also when its signal merged into another kind of run."""
     ids = finding_ids_from_run(trigger, merged)
+    shared = trigger_kind != "signal" or bool(merged)
     for fid in ids:
         apply_bot_diagnosis(conn, fid, bot_id=bot_id, run_id=run_id, outcome=outcome, why=why,
-                            answer=answer, report=report, run_status=run_status)
+                            answer=answer, report=report, run_status=run_status, shared=shared)
     return ids

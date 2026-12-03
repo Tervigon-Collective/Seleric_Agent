@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
+from seleric_swarm.api import notifications
 from seleric_swarm.services.bots import finding_handoff as H
 from seleric_swarm.services.live_monitor import diagnose as D
-
 
 ACTIONS = [
     {"id": "budget_down", "title": "Lower budget", "risk": "spend"},
@@ -16,19 +16,61 @@ ACTIONS = [
 def test_finding_ids_from_primary_and_merged():
     ids = H.finding_ids_from_run(
         {"finding_id": "f1", "kind": "signal"},
-        [{"kind": "signal", "finding_id": "f2"}, {"kind": "cron"}, {"finding_id": "f1"}],
+        [{"kind": "signal", "finding_id": "f2"}, {"kind": "cron"}, {"kind": "signal", "finding_id": "f1"}],
     )
     assert ids == ["f1", "f2"]
 
 
-def test_map_proposal_pause_and_budget():
-    rid, title = H.map_proposal_to_action(ACTIONS, [{"entity": "TH-1", "field": "status", "reason": "Pause overnight"}])
-    assert rid == "pause" and title == "Pause"
-    rid, _ = H.map_proposal_to_action(ACTIONS, [{"entity": "TH-1", "field": "daily budget", "reason": "Lower spend"}])
-    assert rid == "budget_down"
-    # Unknown proposal keeps first non-link default
-    rid, _ = H.map_proposal_to_action(ACTIONS, [{"entity": "Account", "field": "", "reason": "Nothing to change"}])
-    assert rid == "budget_down"
+def test_only_an_exact_offered_action_id_is_recommended():
+    assert H.map_proposal_to_action(ACTIONS, [{"action_id": "pause"}]) == ("pause", "Pause")
+    for abstain in ([], [{"action_id": "none"}], [{"action_id": "delete"}], [{"reason": "Pause it"}],
+                    [{"action_id": "pause"}, {"action_id": "budget_down"}]):
+        assert H.map_proposal_to_action(ACTIONS, abstain)[0] == "open_agent"
+    assert H.map_proposal_to_action([], [{"action_id": "pause"}]) == (None, None)
+
+
+def test_recommend_action_accepts_only_this_runs_findings_and_offered_actions():
+    import asyncio
+    import json
+
+    decisions: dict = {}
+    (tool,) = H.recommend_tool([{"finding_id": "f1", "summary": "", "entity": {}, "actions": ACTIONS}], decisions)
+    call = lambda *a: json.loads(asyncio.run(tool(None, *a)))
+    assert not call("f2", "pause", "x")["ok"] and not call("f1", "budget_up", "x")["ok"] and decisions == {}
+    assert call("f1", "pause", "Loses money")["ok"] and decisions["f1"]["action_id"] == "pause"
+
+
+def test_a_webhook_cannot_name_a_finding():
+    assert H.finding_ids_from_run({"kind": "webhook", "finding_id": "f1"}, [{"finding_id": "f2"}]) == []
+
+
+def _apply(monkeypatch, report, **kw):
+    stored: dict = {}
+    row = {"state": "open", "diagnosis": {"actions": ACTIONS, "recommended_action_id": "budget_down"}}
+    conn = type("C", (), {"execute": lambda *_a, **_k: type("R", (), {"mappings": lambda s: s, "first": lambda s: row})()})()
+    monkeypatch.setattr(H.live_store, "set_diagnosis", lambda _c, f, d: stored.update(d))
+    monkeypatch.setattr(H.live_store, "add_event", lambda *_a, **_k: None)
+    H.apply_bot_diagnosis(conn, "f1", **({"bot_id": "b", "run_id": "r", "outcome": "action_needed", "why": "w", "answer": "**Shared headline**",
+                                          "report": report, "run_status": "completed"} | kw))
+    return stored
+
+
+def test_a_shared_run_gives_each_finding_its_own_conclusion(monkeypatch):
+    recs = {"headline": "Shared headline", "recommendations": [{"finding_id": "f1", "action_id": "pause", "reason": "Loses money"}]}
+    d = _apply(monkeypatch, recs, shared=True)
+    assert (d["recommended_action_id"], d["cause"], d["bot_outcome"]) == ("pause", "Loses money", "action_needed")
+    other = {"headline": "Shared headline", "recommendations": [{"finding_id": "f2", "action_id": "pause", "reason": "x"}]}
+    d = _apply(monkeypatch, other, shared=True)
+    assert (d["recommended_action_id"], d["cause"], d["bot_outcome"]) == ("open_agent", H.NO_CONCLUSION, None)
+
+
+def test_a_cleared_failed_partial_or_unverified_run_endorses_nothing(monkeypatch):
+    recs = {"recommendations": [{"finding_id": "f1", "action_id": "pause", "reason": "x"}]}
+    assert _apply(monkeypatch, recs, outcome="cleared")["recommended_action_id"] == "open_agent"
+    for weak in ({"run_status": "failed"}, {"run_status": "partial"}, {"outcome": "unverified"}):
+        d = _apply(monkeypatch, recs, **weak)
+        assert (d["status"], d["recommended_action_id"]) == ("needs_evidence", "open_agent")
+        assert notifications._rule_suggestion(d) == "Lower budget"  # background, not endorsed
 
 
 def test_build_patch_from_report_and_markdown():
@@ -55,7 +97,7 @@ def test_build_patch_from_report_and_markdown():
 
 def test_build_patch_failed_run():
     patch = H.build_patch(bot_id="bot_1", run_id="run_x", outcome=None, why="", answer="", report=None, status="failed")
-    assert patch["status"] == "failed"
+    assert patch["status"] == "needs_evidence"
     assert "could not finish" in patch["cause"].lower()
 
 
@@ -99,6 +141,7 @@ def test_apply_bot_diagnosis_preserves_gates(monkeypatch):
             "headline": "Pause SnugSuit",
             "movers": [], "checks": [], "eda_checks": [],
             "proposals": [{"entity": "SnugSuit", "field": "status", "reason": "Pause overnight"}],
+            "recommendations": [{"finding_id": "f_keep", "action_id": "pause", "reason": "Pause overnight"}],
         }, run_status="completed",
     )
     d = stored["f_keep"]
@@ -130,7 +173,7 @@ def test_write_back_all_finding_ids(monkeypatch):
     monkeypatch.setattr(H, "apply_bot_diagnosis", fake)
     ids = H.write_back(
         None, bot_id="b", run_id="r", trigger_kind="signal",
-        trigger={"finding_id": "f1"}, merged=[{"finding_id": "f2", "kind": "signal"}],
+        trigger={"finding_id": "f1", "kind": "signal"}, merged=[{"finding_id": "f2", "kind": "signal"}],
         outcome="cleared", why="ok", answer="**cleared**", report=None, run_status="completed",
     )
     assert ids == ["f1", "f2"] and seen == ["f1", "f2"]

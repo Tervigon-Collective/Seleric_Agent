@@ -122,6 +122,47 @@ export class MonitoringApi {
   refresh(domain: string): Promise<DomainView> {
     return this.http.request(`/v1/monitoring/refresh/${enc(domain)}`, { method: "POST" });
   }
+  plan(): Promise<PlanView> {
+    return this.http.request("/v1/monitoring/plan");
+  }
+  addPlanInput(body: { key: string; value: number; as_of: string }): Promise<PlanView> {
+    return this.http.request("/v1/monitoring/plan/inputs", { method: "POST", body: JSON.stringify(body) });
+  }
 }
+
+/** Shadow business planner: what it would decide, checked by every department. It applies nothing. */
+export interface PlanInput {
+  key: string; label: string; unit: string; owner: string; help: string | null;
+  value: number | null; as_of: string | null; valid_until: string | null; current: boolean;
+}
+
+export interface PlanOption {
+  changes: { campaign_id: string; name: string; step: "raise" | "lower"; spend_per_day: number; blocked: string | null }[];
+  spend: number; profit: number; adverse: number;
+  replies: { role: string; reply: "approve" | "veto" | "needs_evidence"; reason: string }[];
+}
+
+export interface PlanDecision {
+  verdict: "act" | "reject" | "needs_evidence" | "nothing_to_decide";
+  best: PlanOption; wanted: PlanOption; left_out: number;
+  goal: { reached: boolean | null; remaining: { sales: number; profit: number; cash: number | null } };
+  next: { owner: string; why: string } | null;
+}
+
+export interface MeterScore { score: number | null; band: string | null }
+
+export interface PlanBody {
+  goal: { id: string; deadline: string | null; net_sales_per_day: number };
+  position: { net_sales_per_day: number; net_sales_per_day_28d: number };
+  gap: { sales: number; profit: number; profit_is_minimum: boolean };
+  decision: PlanDecision; within_rules: PlanDecision;
+  a06: {
+    meters: { id: string; label: string; unit: string; value: number | null; normal: number | null; reason: string | null; vs_normal: MeterScore; vs_goal: MeterScore }[];
+    share: { missing: string[]; meets_share: boolean | null; shortfall?: number; cpa?: number; break_even_cpa?: number; enough_for_goal?: boolean; company_sales_short_if_met?: number };
+  };
+  assumptions: string[]; data_until: string; review_on: string;
+}
+
+export interface PlanView { plan: { plan_id: string; created_at: string; body: PlanBody } | null; inputs: PlanInput[] }
 
 export const monitoringApi = new MonitoringApi();

@@ -76,6 +76,16 @@ def _timeline_item(r: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _rule_suggestion(d: dict[str, Any]) -> str | None:
+    """Background only: what the alert rule alone would do, when the investigation could not back it."""
+    if d.get("status") != "needs_evidence":
+        return None
+    from seleric_swarm.services.live_monitor.diagnose import pick_recommended
+
+    changes = [a for a in d.get("actions") or [] if a.get("risk") != "link"]
+    return pick_recommended(changes)[1]
+
+
 def _item(r: dict[str, Any], label: str | None) -> dict[str, Any]:
     d = r["diagnosis"] or {}
     e = d.get("entity") or {}
@@ -89,6 +99,7 @@ def _item(r: dict[str, Any], label: str | None) -> dict[str, Any]:
         "diagnosis_status": d.get("status"), "gates": gates,
         "recommended_action_id": d.get("recommended_action_id"),
         "recommended_summary": d.get("recommended_summary"),
+        "rule_suggestion": _rule_suggestion(d),
         "bot_run_id": d.get("bot_run_id"), "bot_id": d.get("bot_id"), "bot_outcome": d.get("bot_outcome"),
         "bot_skip_reason": d.get("bot_skip_reason"),
         "level": e.get("level") or r.get("entity_type"), "entity_id": e.get("id") or r.get("entity_id"),

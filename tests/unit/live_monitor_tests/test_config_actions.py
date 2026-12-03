@@ -77,6 +77,8 @@ def test_budget_actions_respect_mcp_raise_limit_cap_and_floor():
 def test_budget_on_ad_goes_to_the_campaign_when_cbo():
     plan = _build("budget_down", AD, {ADSET: {"daily_budget": None}, CAMPAIGN: {"daily_budget": "100000"}})
     assert plan.calls[0].tool == "meta_campaigns_update_budget" and plan.current["id"] == CAMPAIGN
+    live = {ADSET: {"daily_budget": None}, CAMPAIGN: {"daily_budget": "100000"}}
+    assert plan.read == _build("budget_up", ADSET, live | {CAMPAIGN: {"daily_budget": "50000"}}).read  # one owner, one lock
 
 
 def test_set_label_and_swap_creative_plans():

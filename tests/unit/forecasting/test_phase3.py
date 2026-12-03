@@ -10,7 +10,7 @@ import pytest
 from seleric_swarm.agent.forecast_plan import compile_forecast_plan
 from seleric_swarm.forecasting.policies import load_forecast_policies
 from seleric_swarm.forecasting.scope import brand_filters, principal_brand_id
-from seleric_swarm.forecasting.score import is_due, score_payload
+from seleric_swarm.forecasting.score import _dates_to_score, _scope, is_due, score_payload
 from seleric_swarm.services.catalogue_bootstrap import CatalogueMetricMeta, CatalogueSnapshot
 
 
@@ -75,6 +75,17 @@ def test_score_payload_pairs_mature_days():
     scores = score_payload(payload, {"orders": {"2026-10-01": 10.0, "2026-10-02": 12.0}})
     assert scores["orders"]["count"] == 2
     assert "coverage_80" in scores["orders"]
+
+
+def test_two_campaigns_are_scored_apart_on_their_own_settled_actuals():
+    day = {"date": "2026-10-01", "p10": 1, "p50": 10, "p90": 20}
+    targets = [{"metric_id": "orders", "entity_dimension": "campaign_id", "entity_value": c, "days": [day]} for c in "ab"]
+    payload = {"plan_spec": {"targets": [{"metric_id": "orders", "maturity_days": 2}]}, "entity": {"brand_id": "42"}, "targets": targets}
+    scores = score_payload(payload, {"orders[a]": {"2026-10-01": 10.0}, "orders[b]": {"2026-10-01": 4.0}})
+    assert (scores["orders[a]"]["mae"], scores["orders[b]"]["mae"]) == (0, 6)
+    assert [(f["dimension"], f["values"]) for f in _scope(payload, targets[1])] == [("campaign_id", ["b"]), ("brand_id", ["42"])]
+    assert _dates_to_score(payload, as_of=date(2026, 10, 3)) == {}
+    assert set(_dates_to_score(payload, as_of=date(2026, 10, 4))) == {"orders[a]", "orders[b]"}
 
 
 def test_score_job_is_due(tmp_path):

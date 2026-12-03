@@ -3,6 +3,7 @@ validate_only), then approve (run them, collecting the MCP's confirmation token 
 
 Clicking Approve in Seleric Agent is the approval the MCP asks for; the token never reaches the browser. The MCP's own
 policy (brand allow list, created-only, +10 % raise, budget cap, kill switch) still applies and its refusals are shown.
+Only a confirmed change is ``executed``; anything ambiguous is ``unconfirmed`` and never retried.
 Every request and its result are kept in monitor.live_action_requests and noted on the finding's event trail.
 """
 
@@ -23,6 +24,7 @@ from seleric_swarm.services.live_monitor.core.registry import ACTIONS, ActionDef
 from seleric_swarm.services.live_monitor.mcp import McpClient
 
 PREVIEW_TTL = timedelta(minutes=10)
+EXECUTING_STALE = timedelta(minutes=20)  # preview life + longest run: after that a crashed request stops blocking its target
 
 
 class ActionError(Exception):
@@ -122,6 +124,7 @@ async def preview(client: McpClient | None, finding_id: str, action_id: str, inp
         "summary": plan.summary, "current": plan.current, "change": plan.change, "inputs": cleaned, "risk": act.risk,
         "tenant_id": tenant.tenant_id, "platform": d.get("platform"), "entity": d["entity"],
         "calls": [{"tool": c.tool, "arguments": c.arguments, "from_steps": {k: list(v) for k, v in c.from_steps.items()}} for c in plan.calls],
+        "read": {"tool": plan.read.tool, "arguments": plan.read.arguments} if plan.read else None,
     }
     entity = d.get("entity") or {}
     with store.engine().begin() as conn:
@@ -141,11 +144,46 @@ async def preview(client: McpClient | None, finding_id: str, action_id: str, inp
             "expires_at": expires.isoformat(), "enabled": actions_enabled()}
 
 
+def _target_busy(conn: Any, read: dict[str, Any]) -> bool:
+    """Another approved change on the same entity is still running. The lock makes two simultaneous approvals take turns."""
+    conn.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": _json(read)})
+    return conn.execute(text("""SELECT 1 FROM monitor.live_action_requests WHERE status = 'executing'
+                                AND plan->'read' = CAST(:r AS jsonb) AND created_at > :since LIMIT 1"""),
+                        {"r": _json(read), "since": datetime.now(UTC) - EXECUTING_STALE}).first() is not None
+
+
+async def _matches(client: McpClient, read: dict[str, Any], want: dict[str, Any], keys: Any) -> bool | None:
+    """Whether the live entity has ``want``'s values; None when it could not be read."""
+    try:
+        live = (await client.call(read["tool"], read["arguments"])).get("entity")
+    except Exception:
+        return None
+    def same(a: Any, b: Any) -> bool:
+        return sorted(map(str, a)) == sorted(map(str, b)) if isinstance(a, list) and isinstance(b, list) else str(a) == str(b)
+
+    return all(same(_dig(live, k), want.get(k)) for k in keys) if live else None
+
+
+async def _replayed(client: McpClient, tool: str, sent: dict[str, Any]) -> bool:
+    """Ask for the result of the call that got no answer: same key and single-use token, so it returns the stored result
+    or is refused. Only used once the live value already shows the change, so it can never apply a second one."""
+    try:
+        return (await client.raw(tool, sent)).get("success") is True
+    except Exception:
+        return False
+
+
+def _set_status(request_id: str, status: str) -> None:
+    with store.engine().begin() as conn:
+        conn.execute(text("UPDATE monitor.live_action_requests SET status = :s WHERE request_id = :r"), {"s": status, "r": request_id})
+
+
 async def approve(client: McpClient | None, request_id: str, user: str) -> dict[str, Any]:
     if not actions_enabled():
         raise ActionError(403, "one-click actions are switched off (ADS_ACTIONS_ENABLED)")
     if client is None:
         raise ActionError(503, "Seleric MCP is not configured here (SELERIC_MCP_URL / SELERIC_MCP_TOKEN)")
+    refused: ActionError | None = None
     with store.engine().begin() as conn:
         row = conn.execute(text("""SELECT request_id, finding_id, action_id, plan, status, expires_at
                                    FROM monitor.live_action_requests WHERE request_id = :r FOR UPDATE"""),
@@ -154,16 +192,29 @@ async def approve(client: McpClient | None, request_id: str, user: str) -> dict[
             raise ActionError(404, "no such action request")
         if row["status"] != "previewed":
             raise ActionError(409, f"this request is already {row['status']}")
+        plan, finding = row["plan"], _load_finding(conn, row["finding_id"])
+        read = plan.get("read")
         if row["expires_at"] < datetime.now(UTC):
-            conn.execute(text("UPDATE monitor.live_action_requests SET status = 'expired' WHERE request_id = :r"), {"r": request_id})
-            raise ActionError(410, "the preview expired; preview again")
-        conn.execute(text("UPDATE monitor.live_action_requests SET status = 'executing', approved_by = :u WHERE request_id = :r"),
-                     {"r": request_id, "u": user})
-        finding = _load_finding(conn, row["finding_id"])
-    plan = row["plan"]
+            refused = ActionError(410, "the preview expired; preview again")
+        elif finding["state"] == "resolved":
+            refused = ActionError(409, "this finding is resolved; nothing was changed")
+        elif read and _target_busy(conn, read):
+            raise ActionError(409, "another change to the same target is running; try again when it has finished")
+        conn.execute(text("UPDATE monitor.live_action_requests SET status = :s, approved_by = :u WHERE request_id = :r"),
+                     {"s": "expired" if refused else "executing", "u": None if refused else user, "r": request_id})
+    if refused:  # raised outside the transaction, which would otherwise roll the status back
+        raise refused
+    if read:
+        same = await _matches(client, read, plan["current"], plan["change"])
+        if not same:
+            _set_status(request_id, "expired")
+            raise ActionError(409, "the live value changed since the preview; preview again" if same is False
+                              else "the live value could not be read; nothing was changed")
 
     results: list[dict[str, Any]] = []
     error: str | None = None
+    unconfirmed = False
+    sent: dict[str, Any] = {}
     for i, call in enumerate(plan["calls"]):
         args = dict(call["arguments"])
         for arg, (step, path) in (call.get("from_steps") or {}).items():
@@ -174,21 +225,34 @@ async def approve(client: McpClient | None, request_id: str, user: str) -> dict[
         if error:
             break
         args["idempotency_key"] = f"{request_id}:{i}"
+        sent = args
         try:
             env = await client.raw(call["tool"], args)
             if env.get("status") == "APPROVAL_REQUIRED" and env.get("confirmation_token"):
-                env = await client.raw(call["tool"], {**args, "confirmation_token": env["confirmation_token"]})
+                sent = {**args, "confirmation_token": env["confirmation_token"]}
+                env = await client.raw(call["tool"], sent)
         except Exception as exc:
-            error = f"{call['tool']}: {type(exc).__name__}: {exc}"
+            error, unconfirmed = f"{call['tool']}: {type(exc).__name__}: {exc}", True  # it may have landed
             break
         results.append({k: env.get(k) for k in ("success", "status", "operation", "operation_id", "approval_id", "entity", "error")})
         if env.get("success") is False or env.get("error"):
             error = f"{call['tool']}: {_error_text(env)}"
             break
+        if env.get("success") is not True:
+            error, unconfirmed = f"{call['tool']}: the platform did not confirm the change", True
+            break
 
-    status = "failed" if error else "executed"
+    # Done = the provider's own success and the new value read back.
+    if unconfirmed or not error:
+        shows = bool(read) and await _matches(client, read, plan["change"], plan["change"])
+        if shows and unconfirmed and call is plan["calls"][-1]:
+            unconfirmed = not await _replayed(client, call["tool"], sent)
+        elif not shows:
+            error, unconfirmed = error or "the platform accepted the change but it could not be read back", True
+        error = error if unconfirmed else None
+    status = "unconfirmed" if unconfirmed else "failed" if error else "executed"
     outcome = {"status": status, "error": error, "results": results}
-    note = f"{plan['summary']}: {'done' if not error else 'failed: ' + error}"[:500]
+    note = f"{plan['summary']}: {'done' if not error else f'{status}: {error}'}"[:500]
     entity = (finding.get("diagnosis") or {}).get("entity") or plan.get("entity") or {}
     with store.engine().begin() as conn:
         conn.execute(text("""UPDATE monitor.live_action_requests SET status = :s, result = CAST(:res AS jsonb), executed_at = NOW()

@@ -347,8 +347,13 @@ def _budget_owner(e: Entity) -> tuple[str, str]:
     return "adset", str(e.adset_id)
 
 
+def _read_call(level: str, entity_id: str, tenant: Any) -> ToolCall:
+    return ToolCall(f"meta_{_LEVEL_TOOL[level]}_get", {f"{level}_id": entity_id, "brand_id": str(tenant.brand_id)})
+
+
 async def _live(client: McpClient, level: str, entity_id: str, tenant: Any) -> dict[str, Any]:
-    out = await client.call(f"meta_{_LEVEL_TOOL[level]}_get", {f"{level}_id": entity_id, "brand_id": str(tenant.brand_id)})
+    call = _read_call(level, entity_id, tenant)
+    out = await client.call(call.tool, call.arguments)
     return out.get("entity") or {}
 
 
@@ -359,7 +364,7 @@ async def _pause(client: McpClient, e: Entity, tenant: Any, inputs: dict[str, st
     return ActionPlan(
         f"Pause {e.level} {e.name}",
         (ToolCall(f"meta_{_LEVEL_TOOL[e.level]}_set_status", {f"{e.level}_id": e.id, "status": "PAUSED", "brand_id": str(tenant.brand_id)}),),
-        current={"status": live.get("status")}, change={"status": "PAUSED"},
+        current={"status": live.get("status")}, change={"status": "PAUSED"}, read=_read_call(e.level, e.id, tenant),
     )
 
 
@@ -389,6 +394,7 @@ def _budget(direction: int):
             f"{'Raise' if direction > 0 else 'Lower'} the {level} daily budget from {current // 100:,} to {new // 100:,} INR",
             (ToolCall(tool, {f"{level}_id": owner, "daily_budget": new, "brand_id": str(tenant.brand_id)}),),
             current={"daily_budget": current, "level": level, "id": owner}, change={"daily_budget": new},
+            read=_read_call(level, owner, tenant),
         )
 
     return build
@@ -420,7 +426,8 @@ async def _add_ig_stream(client: McpClient, e: Entity, tenant: Any, inputs: dict
     return ActionPlan(
         f"Add Instagram Feed to ad set {e.name}",
         (ToolCall("meta_adsets_update_targeting", {"adset_id": e.id, "targeting": targeting, "brand_id": str(tenant.brand_id)}),),
-        current={"instagram_positions": positions}, change={"instagram_positions": targeting["instagram_positions"]},
+        current={"targeting.instagram_positions": positions},
+        change={"targeting.instagram_positions": targeting["instagram_positions"]}, read=_read_call("adset", e.id, tenant),
     )
 
 

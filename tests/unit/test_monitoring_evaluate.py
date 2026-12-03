@@ -111,7 +111,7 @@ def test_recent_days_of_a_late_settling_metric_are_provisional():
 def test_no_target_is_reported_not_alerted():
     days = _days(2)
     ev = evaluate(MetricDef("x", "down", "day"), None, {"x": dict.fromkeys(days, 1.0)}, days[0], untrusted=set(), gate=GATE, as_of=days[-1])
-    assert ev.status == "ok" and ev.severity == "none" and ev.reason == "no target set"
+    assert ev.status == "no_target" and ev.severity == "none" and ev.reason == "no target set"
 
 
 def test_pooled_catalogue_metric_without_a_weight_is_refused():

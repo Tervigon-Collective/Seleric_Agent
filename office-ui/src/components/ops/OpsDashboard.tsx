@@ -13,6 +13,7 @@ import { AnomalyFeed } from "./AnomalyFeed";
 import { BusinessState } from "./BusinessState";
 import { LiveMonitoringConfig } from "./LiveMonitoringConfig";
 import { MetricCard } from "./MetricCard";
+import { PlanPanel } from "./PlanPanel";
 import { collectAnomalies } from "./anomalies";
 import { ago, formatValue } from "./format";
 import { investigate } from "./investigate";
@@ -169,6 +170,7 @@ export function OpsDashboard() {
         <TabsContent value="overview" forceMount className="flex flex-col gap-3 data-[state=inactive]:hidden">
           <BusinessState domains={state.domains} onJump={jump} />
           <OverviewPanels domains={state.domains} onTab={selectTab} onJump={jump} />
+          <PlanPanel />
         </TabsContent>
         <TabsContent value="anomalies" forceMount className="data-[state=inactive]:hidden">
           <AnomalyFeed domains={state.domains} />
