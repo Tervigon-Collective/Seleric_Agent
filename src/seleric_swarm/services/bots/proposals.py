@@ -75,6 +75,10 @@ def brand_defaults(args: dict[str, Any], tool: str) -> dict[str, Any]:
     if (tool == "meta_adsets_create" and pixel and not args.get("promoted_object")
             and args.get("optimization_goal") == "OFFSITE_CONVERSIONS"):
         args["promoted_object"] = {"pixel_id": pixel, "custom_event_type": "PURCHASE"}
+    if (tool == "meta_campaigns_create" and not args.get("bid_strategy")
+            and (args.get("daily_budget") or args.get("lifetime_budget"))):
+        # Live test 2026-12-04: a budgeted campaign without one makes Meta refuse every ad set ("Bid amount required").
+        args["bid_strategy"] = "LOWEST_COST_WITHOUT_CAP"
     if tool == "meta_adsets_create" and isinstance(args.get("targeting"), dict):
         # Graph v24+ refuses an ad set whose targeting has no Advantage audience flag; 0 = exactly the targeting given.
         args["targeting"] = {"targeting_automation": {"advantage_audience": 0}, **args["targeting"]}

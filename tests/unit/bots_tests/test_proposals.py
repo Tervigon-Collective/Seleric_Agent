@@ -121,3 +121,11 @@ def test_model_shapes_are_normalised():
     assert {k: out[1]["arguments"][k] for k in ("message", "link")} == {"message": "m", "link": "https://x"}
     assert "object_story_spec" not in out[1]["arguments"] and "image_hash" not in out[1]["arguments"]
     assert out[2]["from_steps"] == {"creative_id": [1, "entity.id"]} and "from_steps" not in out[2]["arguments"]
+
+
+def test_budgeted_campaign_gets_no_cap_bid_strategy():
+    out = clean_calls([{"tool": "meta_campaigns_create", "arguments": {"name": "c", "objective": "OUTCOME_SALES", "daily_budget": 10000}},
+                       {"tool": "meta_campaigns_create", "arguments": {"name": "d", "objective": "OUTCOME_SALES", "daily_budget": 10000,
+                                                                       "bid_strategy": "COST_CAP"}}], ACT)
+    assert out[0]["arguments"]["bid_strategy"] == "LOWEST_COST_WITHOUT_CAP"
+    assert out[1]["arguments"]["bid_strategy"] == "COST_CAP"
