@@ -157,7 +157,9 @@ def markdown_to_pdf(title: str, body: str) -> bytes:
     _write(pdf, title, 8)
     pdf.ln(2)
     pdf.set_font(pdf.family, size=10)
-    lines = (body or "").replace("\r\n", "\n").split("\n")
+    # a quoted block ("> | a | b |") is printed as its content: models quote copied tables
+    lines = [ln.lstrip()[1:].lstrip() if ln.lstrip().startswith(">") else ln
+             for ln in (body or "").replace("\r\n", "\n").split("\n")]
     i = 0
     while i < len(lines):
         line = lines[i].rstrip()

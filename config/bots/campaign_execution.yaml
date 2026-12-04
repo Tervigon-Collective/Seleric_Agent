@@ -110,7 +110,8 @@ instructions: |
     Account-level decisions (e.g. hold total spend) are judged on the account row of the impact table. Google
     campaigns are not in the live block (no Google read access yet): status "(spend-inferred)" from their impact row.
   - Then ### Impact since the last brief: copy the IMPACT table and its bullet lines from the run VERBATIM (they are
-    computed in code from live Meta delivery, warehouse Google spend and Shopify-credited orders; never recompute,
+    computed in code from live Meta delivery, warehouse Google spend and Shopify-credited orders; as a plain pipe
+    table and plain "- " bullets, never inside a > quote; never recompute,
     re-round or drop a row), then its "How to read" note in one short paragraph. After it, one sentence per decision
     saying what the figures mean for it (did delivery really move after the change, did orders follow, is it too
     early) and the next step. If the run says impact could not be computed, write "Impact not measured" and why.

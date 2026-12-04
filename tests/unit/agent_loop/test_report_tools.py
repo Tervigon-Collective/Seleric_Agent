@@ -137,3 +137,11 @@ def test_markdown_to_pdf_table_never_splits_a_word(tmp_path) -> None:
     path.write_bytes(markdown_to_pdf("T", body))
     text = subprocess.check_output(["pdftotext", "-layout", str(path), "-"], text=True)
     assert "₹26,554" in text and "Orders" in text and "Orde" not in text.replace("Orders", "")
+
+
+def test_markdown_to_pdf_quoted_table_renders_as_table() -> None:
+    plain = "| Campaign | Spend |\n|---|---:|\n| CrabDash | ₹126 |"
+    quoted = "\n".join("> " + ln for ln in plain.split("\n"))
+    # same document but the timestamp: the quote marks are gone and the table is a table
+    assert len(markdown_to_pdf("T", quoted)) == len(markdown_to_pdf("T", plain))
+    assert len(markdown_to_pdf("T", quoted)) != len(markdown_to_pdf("T", "x" + plain))
