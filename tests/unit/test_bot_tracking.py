@@ -64,17 +64,9 @@ def test_matched_prefers_exact_then_unique_containment() -> None:
 def test_describe_row_and_missing_source_reads_na() -> None:
     hour = {"spend": 1200.0, "impressions": 4000.0, "clicks": 80.0, "orders": 1.0, "sales": 3000.0}
     m = {"now": hour, "before": {**hour, "spend": 2400.0}, "yesterday": {**hour, "spend": 1500.0}, "avg7": {**hour, "orders": 2.0}}
-    row, said = tracking.describe("CrabDash", "daily_budget 4500.0→3400.0", m, "15:00–15:59", None)
-    assert "₹1,200" in row and "-50%" in row and "-20%" in row and "2.00%" in row and "₹15" in row and "40%" in row
-    assert "in line (1 vs 2.0 usual)" in said
-    row, said = tracking.describe("CrabDash", "x", m, "15:00–15:59", None, {"sales": False, "spend": True})
-    assert row.endswith("n/a | n/a | n/a |") and "orders n/a" in said
+    row, said = tracking.describe("CrabDash", "none", m, "15:00–15:59", {"current": 4000, "proposed": 0})
+    assert row == "| CrabDash | none | 15:00–15:59 | ₹1,200 | -50% | -20% | 80 | ₹15 | 1 (2.0) | ₹3,000 |"
+    assert "in line (1 vs 2.0 usual)" in said and "₹1,200 spent that it would have saved" in said
+    row, said = tracking.describe("CrabDash", "daily budget ₹4,000→₹0", m, "15:00–15:59", None, sales_ok=False)
+    assert row.endswith("| n/a | n/a |") and "orders n/a" in said and "saved" not in said
     assert tracking._rs(1234567.4) == "₹12,34,567" and tracking._rs(-674) == "−₹674"
-
-
-def test_loaded_through_stops_at_first_part_loaded_hour() -> None:
-    live = {0: 441.4, 1: 523.8, 13: 1620.4, 14: 1142.6, 15: 367.4}
-    wh = {0: 442.7, 1: 525.2, 13: 1649.9, 14: 954.6}
-    assert tracking.loaded_through(live, wh, 15) == 13  # 14:00 is 84% loaded
-    assert tracking.loaded_through(live, {**wh, 14: 1142.0}, 15) == 14
-    assert tracking.loaded_through({0: 300.0}, {}, 3) == -1

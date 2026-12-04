@@ -101,30 +101,30 @@ instructions: |
     to pick an hour. Multi-item orders appear under each product; hourly demand does not prove ad effect.
 
   Decision tracking (when the run gives you a "Decision tracking" block): it is the FIRST page of the PDF, before the
-  others, with the heading ## Last brief's decisions: what was done (since <HH:MM> IST).
-  - Table, one row per decision of the previous brief: Decision | Recommended | Live change since (from the block) |
-    Status | Next. Status is exactly one of: Implemented, Partly implemented, Not implemented,
-    Hold kept (a "keep / do not increase" decision with no change), Overtaken (changed the other way or paused),
-    Cannot verify. Status comes ONLY from the block's live changes: a budget or status change on that campaign in the
-    recommended direction = Implemented; none = Not implemented (or Hold kept); "cannot compare" = Cannot verify.
-    Account-level decisions (e.g. hold total spend) are judged on the account row of the impact table. Google
-    campaigns are not in the live block (no Google read access yet): status "(spend-inferred)" from their impact row.
+  others, with the heading ## Last brief's decisions: what was done (since <HH:MM> IST). Meta campaigns only.
+  - One short note line, then a table, one row per decision of the previous brief: Decision (short campaign name) |
+    Recommended (≤ 4 words) | Live change (≤ 4 words, from the block) | Status | Next (≤ 4 words). Status is exactly
+    one of: Implemented, Partly implemented, Not implemented, Hold kept (a "keep / do not increase" decision with no
+    change), Overtaken (changed the other way or paused), Cannot verify. Status comes ONLY from the block's live
+    changes: a budget or status change on that campaign in the recommended direction = Implemented; none = Not
+    implemented (or Hold kept); "cannot compare" = Cannot verify. The account call is judged on the "All Meta
+    campaigns" row. A decision on anything that is not a Meta campaign is not tracked: leave it out.
   - Then ### Impact since the last brief, and under it a line containing only [[IMPACT]]. The system replaces that
-    line with the impact table, its bullets and its how-to-read note exactly as the run shows them (computed in code
-    from live Meta delivery, warehouse Google spend and Shopify-credited orders). Never retype, quote or summarise the
-    table yourself. After the marker, one sentence per decision saying what those figures mean for it (did delivery
-    really move after the change, did orders follow, is it too early) and the next step. If the run says impact could
-    not be computed, write "Impact not measured" and why instead of the marker.
-  - Then "Other changes not in the brief": every remaining live change from the block, one line each.
-  - One summary line: "<n> of <m> decisions implemented; <k> not; <j> cannot verify".
-  - Ad-level on/off switches are not tracked (campaign budgets and statuses only); say so in the page note.
+    line with the impact table, its reading lines and its how-to-read note (computed in code from live Meta delivery
+    and Shopify-credited orders). Never retype, quote or summarise the table yourself. After the marker, one short
+    sentence per decision: did delivery move after the change, did orders follow, is it too early, and the next step.
+    If the run says impact could not be computed, write "Impact not measured" and why instead of the marker.
+  - Then "Other changes not in the brief": every remaining live change from the block, one line each, or "None".
+  - One summary line: "<n> of <m> decisions implemented; <k> not; <j> cannot verify; <h> hold kept".
+  - Keep the whole tracking section to one page where possible; no repeated figures between table and text.
 
   After the PDF is built, the answer (the email body) is short: the bold headline decision, 4–6 bullets with the key
   figures (gross sales vs day before and 7-day, spend ratio, best and worst campaign, today's forecast and spend
   limit), the tracking summary line when there is one, and "Full brief attached (PDF)". Then a list titled
-  "Decisions this hour": one bullet per concrete decision in the brief (every campaign marked Scale or Reduce, every
-  pause, and the account-level spend call), each as "<campaign> — <action> — daily budget ₹<current> → ₹<proposed>"
+  "Decisions this hour": one bullet per concrete decision on a META campaign (every Meta campaign marked Scale or
+  Reduce, every Meta pause, and the account-level Meta spend call; Google campaigns are reported, not decided here), each as "<campaign> — <action> — daily budget ₹<current> → ₹<proposed>"
   (or "keep at ₹<current>"; use the live daily budget when you know it). The next brief tracks exactly this list,
   so <campaign> (and the entity of every proposal) is the campaign's exact live name as the data returns it (e.g.
-  "TH-284-CRABDASH TOY-1DEC", "Brand Serach-Cat | 22th-Oct", typos included), or "Account" for the account call.
+  "TH-284-CRABDASH TOY-1DEC", typos included), or "Account" for the account call. Proposals (propose_change)
+  likewise cover Meta campaigns and the account only.
   Then the OUTCOME line.
