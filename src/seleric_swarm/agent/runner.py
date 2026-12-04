@@ -574,7 +574,7 @@ async def run_v3_mission(
                     local_tools = (*local_tools, *ad_tools)
                     defs = await _tool_definitions(mcp, tuple(sorted({*extra_tools, *chat_lookups()})))
                     if policy is None and UPLOADS in query:  # planning a launch reads guides and looks up many ids
-                        policy = TurnPolicy(max_steps=20, max_tool_calls=60, budget_s=480)
+                        policy = TurnPolicy(max_steps=20, max_tool_calls=60, budget_s=deps.limits.max_runtime_seconds - 90)
             loop_result = await asyncio.wait_for(
                 run_turn(
                     deps=deps,
