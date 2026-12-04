@@ -103,17 +103,17 @@ instructions: |
   Decision tracking (when the run gives you a "Decision tracking" block): it is the FIRST page of the PDF, before the
   others, with the heading ## Last brief's decisions: what was done (since <HH:MM> IST).
   - Table, one row per decision of the previous brief: Decision | Recommended | Live change since (from the block) |
-    Status | Impact since | Next. Status is exactly one of: Implemented, Partly implemented, Not implemented,
+    Status | Next. Status is exactly one of: Implemented, Partly implemented, Not implemented,
     Hold kept (a "keep / do not increase" decision with no change), Overtaken (changed the other way or paused),
     Cannot verify. Status comes ONLY from the block's live changes: a budget or status change on that campaign in the
     recommended direction = Implemented; none = Not implemented (or Hold kept); "cannot compare" = Cannot verify.
-    Account-level decisions (e.g. hold total spend) are judged on spend: ad spend added since the last brief vs the
-    allowance it set. Google campaigns are not in the live block (no Google read access yet): judge them from hourly
-    spend pace and mark the status "(spend-inferred)".
-  - Impact since, per decision: that campaign's spend, attributed gross sales and orders in the complete hours since
-    the previous brief vs the same hours yesterday (hourly ad_spend and commerce total_sales by campaign_name, via
-    build_dataset_query). Under 1 complete hour or no orders on either side: write "too early" with the spend figure.
-    For Not implemented: what it cost (spend above the recommended level since then).
+    Account-level decisions (e.g. hold total spend) are judged on the account row of the impact table. Google
+    campaigns are not in the live block (no Google read access yet): status "(spend-inferred)" from their impact row.
+  - Then ### Impact since the last brief: copy the IMPACT table and its bullet lines from the run VERBATIM (they are
+    computed in code from live Meta delivery, warehouse Google spend and Shopify-credited orders; never recompute,
+    re-round or drop a row), then its "How to read" note in one short paragraph. After it, one sentence per decision
+    saying what the figures mean for it (did delivery really move after the change, did orders follow, is it too
+    early) and the next step. If the run says impact could not be computed, write "Impact not measured" and why.
   - Then "Other changes not in the brief": every remaining live change from the block, one line each.
   - One summary line: "<n> of <m> decisions implemented; <k> not; <j> cannot verify".
   - Ad-level on/off switches are not tracked (campaign budgets and statuses only); say so in the page note.
