@@ -42,7 +42,23 @@ def test_markdown_to_pdf_keeps_body_under_headings_not_right_margin(tmp_path) ->
     assert "Seven-day trend" in text and "spend fell 19.9%" in text
     # Broken layout left ~40 spaces then a mid-word fragment (e.g. "convertin").
     import re
-    assert not re.search(r" {20,}\S{3,}$", text, re.M)
+    body_text = "\n".join(ln for ln in text.splitlines() if not ln.startswith("Seleric ·"))  # footer page number sits right
+    assert not re.search(r" {20,}\S{3,}$", body_text, re.M)
+
+
+def test_markdown_to_pdf_tables_rupees_and_page_breaks(tmp_path) -> None:
+    import subprocess
+    from pathlib import Path
+
+    body = ("Gross sales were **₹1,28,853**.\n\n| Campaign | Spend | Gross sales |\n|---|---:|---:|\n"
+            "| Seasonal PMax | ₹8,672 | ₹31,200 |\n| Stairs · 25 Nov | ₹1,878 | — |\n\n---\n\n## Funnel\n\nSessions held.\n")
+    path = Path(tmp_path) / "brief.pdf"
+    path.write_bytes(markdown_to_pdf("Tilting Heads · Daily brief", body))
+    text = subprocess.check_output(["pdftotext", "-layout", str(path), "-"], text=True)
+    pages = text.split("\f")
+    assert "₹1,28,853" in pages[0] and "Seasonal PMax" in pages[0] and "₹31,200" in pages[0]
+    assert "|" not in pages[0].replace("Seleric ·", "")  # a real table, not pipe text
+    assert "Funnel" in pages[1] and "2/2" in pages[1]
 
 
 @pytest.mark.asyncio
@@ -109,3 +125,48 @@ def test_delivery_attaches_files_when_present_and_html_only_when_not() -> None:
     assert rows2[1]["outcome"] == "completed" and "brief.pdf" in rows2[1]["summary"]
     assert fake.sent[1].attachments[0].name == "brief.pdf"
     assert build_workbook([Dataset(name="X", columns=[Column("a", "A")], rows=[{"a": 1}])])[:2] == b"PK"
+
+
+def test_markdown_to_pdf_table_never_splits_a_word(tmp_path) -> None:
+    import subprocess
+    from pathlib import Path
+
+    head = "| Latest Friday snapshot, not hour-aligned | Gross sales | Ad spend | Spend ratio | Orders | Average order | Sales excl. returns | Contribution after ads |"
+    body = head + "\n|---|---|---|---|---|---|---|---|\n| Around 14:11 IST | ₹46,516 | ₹26,554 | 57.1% | 19 | ₹2,448 | ₹44,132 | −₹674 |\n"
+    path = Path(tmp_path) / "t.pdf"
+    path.write_bytes(markdown_to_pdf("T", body))
+    text = subprocess.check_output(["pdftotext", "-layout", str(path), "-"], text=True)
+    assert "₹26,554" in text and "Orders" in text and "Orde" not in text.replace("Orders", "")
+
+
+def test_markdown_to_pdf_quoted_table_renders_as_table() -> None:
+    plain = "| Campaign | Spend |\n|---|---:|\n| CrabDash | ₹126 |"
+    quoted = "\n".join("> " + ln for ln in plain.split("\n"))
+    # same document but the timestamp: the quote marks are gone and the table is a table
+    assert len(markdown_to_pdf("T", quoted)) == len(markdown_to_pdf("T", plain))
+    assert len(markdown_to_pdf("T", quoted)) != len(markdown_to_pdf("T", "x" + plain))
+
+
+def test_build_report_pdf_inserts_computed_block_at_marker() -> None:
+    from seleric_swarm.agent.report_tools import PDF_INSERTS
+
+    state = TurnState()
+    build_pdf = build_report_tools(state)[0]
+    token = PDF_INSERTS.set({"[[IMPACT]]": "| Campaign | Spend |\n|---|---:|\n| CrabDash | ₹163 |"})
+    try:
+        refused = asyncio.run(build_pdf(None, "T", "## Impact\nno marker here"))
+        assert not refused.success and "[[IMPACT]]" in refused.summary and not state.attachments
+        done = asyncio.run(build_pdf(None, "T", "## Impact\n[[IMPACT]]\nText after."))
+        assert done.success and len(state.attachments) == 1
+    finally:
+        PDF_INSERTS.reset(token)
+    plain = markdown_to_pdf("T", "## Impact\n| Campaign | Spend |\n|---|---:|\n| CrabDash | ₹163 |\nText after.")
+    assert len(state.attachments[0].content) == len(plain)  # the block, rendered as a real table
+
+
+def test_markdown_to_pdf_wide_table_with_long_names_fits_the_page() -> None:
+    head = ("| Campaign | Live change | Hours (IST) | Spend | vs before | vs yday | Clicks · CTR · CPC | Orders (usual) | "
+            "Order value | Spend/sales |\n|---|---|---|---:|---:|---:|---|---:|---:|---:|")
+    row = ("| TH-487-COMFYCLIMBSTAIRS-25NOV-WITH-A-VERY-LONG-SUFFIX | no change in budget or status | 15:00–15:44 (first 44 "
+           "min; baselines pro-rated) | ₹87 | -39% | — | 6 · 4.11% · ₹14 | 0 (0.4) | ₹0 | — |")
+    assert markdown_to_pdf("T", head + "\n" + row)
