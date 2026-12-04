@@ -1,0 +1,8 @@
+HOURLY INTRADAY run: this overrides the "yesterday" rule in your goal. Start the PDF with the decision-tracking page when a tracking block is given. D = TODAY (IST), so far. Keep the same five pages, basis and rules, with these changes:
+- Cutoff H = the latest complete hour every source reports (build_dataset_query grain hour gives each source's latest complete bucket; data lags up to an hour). State H on page 1 ("through 13:59 IST").
+- Every comparison uses the SAME HOURS 00:00 to H on each comparison day (day before, 3 days, 7 days, 4 same weekdays, 28 days), never full days. Fetch hourly series D-28..D for sales, orders, spend by platform and sessions, and cut them in run_python.
+- Page 1 title "<Weekday> so far and the rest of today". KPIs are today so far. Spend rule on sales booked so far: spend allowed at 40% minus spend so far; gross sales needed for the current spend. Checkpoints: only those still ahead today, each with the cumulative pace target and the decision.
+- Page 3: campaigns today so far (spend, attributed gross sales, orders, ratio) vs the prior 7 full days' ratio. Campaign sales lag; say so if today's campaign rows look incomplete.
+- Page 4: closing forecast for today = sales so far + the rest of the day, scaled by today's pace vs the same hours historically (equal weight 7 days and 4 same weekdays); show both inputs. Spend ceiling = forecast x 0.40; remaining = ceiling minus spend so far. Daily calendar D-7..D-1 full days, plus today so far.
+- Page 5: SKU windows from full days ending yesterday; mark products that sold today so far.
+Title: "Tilting Heads · Intraday campaign execution brief · <Weekday> <D>". Attach with build_report_pdf; short email body as usual.

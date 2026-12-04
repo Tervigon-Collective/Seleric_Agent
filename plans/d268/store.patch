@@ -1,0 +1,17 @@
+--- /tmp/claude-1000/s/191915319410/scratchpad/dep_store.py	2026-12-04 14:42:26.151922797 +0530
++++ /tmp/claude-1000/s/191915319410/scratchpad/new_store.py	2026-12-04 14:44:13.381831346 +0530
+@@ -132,6 +132,14 @@
+             raise BotError("format_doc needs bank and document_id")
+         out["format_doc"] = {"bank": str(doc["bank"]), "document_id": str(doc["document_id"]),
+                              "name": str(doc.get("name") or doc["document_id"])[:200]}
++    if config.get("snapshot"):  # D-268: live state read before each run so the brief can track its last decisions
++        specs = config["snapshot"]
++        if not isinstance(specs, list) or not all(
++                isinstance(x, dict) and x.get("tool") in ADS_READ_TOOLS and x.get("fields") and isinstance(x.get("args") or {}, dict)
++                for x in specs):
++            raise BotError("snapshot needs a list of {tool: a live ad read tool, args, fields}")
++        out["snapshot"] = [{"tool": x["tool"], "args": dict(x.get("args") or {}), "fields": [str(f) for f in x["fields"]]}
++                           for x in specs]
+     if config.get("email"):
+         out["email"] = check_notify({"email": list(config["email"])})["email"]
+     return out
