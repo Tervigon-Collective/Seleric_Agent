@@ -103,12 +103,16 @@ def judge(
     rule: dict[str, Any] | None = None,
     z_threshold: float = Z_THRESHOLD,
     expect_day: str | None = None,
+    partial_day: bool = False,
 ) -> Judgement:
     """Judge the last point of ``series`` (ascending ``(iso_date, value)``) against its own history.
 
     ``rule`` is the user's per-metric choice: ``{"on": "anomaly"}`` (default) alerts when the value leaves its normal
     range the bad way; ``{"on": "worse_by", "threshold": n}`` alerts when it is worse than expected by at least ``n``
     (percent for additive metrics, percentage points for ratios, the metric's own unit for signed ones).
+
+    ``partial_day`` is true when the latest point is today's still-open day: full-day baselines would fire false
+    "low sales" alerts all morning, so alerts are capped at watch until the day closes.
     """
     rule = rule or {}
     values = [v for _, v in series]
@@ -172,6 +176,9 @@ def judge(
             status, reason = "good", "outside its normal range the good way"
         else:
             status = "ok"
+    if partial_day and status == "alert":
+        status = "watch"
+        reason = f"day still open — {reason}" if reason else "day still open"
     return Judgement(
         status=status, shape=shape, basis=basis, observed=observed, expected=expected, low=low, high=high, z=z,
         direction=direction, is_anomaly=is_anomaly, worse_by=worse_by, unit=unit_out, delta_pct=delta_pct,

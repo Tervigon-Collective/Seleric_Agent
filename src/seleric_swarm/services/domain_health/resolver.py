@@ -5,6 +5,7 @@ import statistics
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from zoneinfo import ZoneInfo
 
 import yaml
 
@@ -219,7 +220,10 @@ class DomainStateResolver:
         agent_id = block.get("agent_id", f"{domain}_agent")
         # In the metrics' own timezone: resolved in UTC, a snapshot computed between 00:00 and 05:30 IST was labelled
         # with the day before the one its values are for (live 2026-10-08).
-        resolved_range = resolve_time_range(time_range, self._timezone(block), None)
+        tz = self._timezone(block)
+        resolved_range = resolve_time_range(time_range, tz, None)
+        today = datetime.now(ZoneInfo(tz)).date().isoformat()
+        partial_day = bool(resolved_range.end) and resolved_range.end[:10] == today
         previous = await store.aget_latest(domain) if store else None
         previous_by_metric = {m.metric_id: m for m in previous.metrics} if previous else {}
 
@@ -281,7 +285,10 @@ class DomainStateResolver:
             if windowed_point or not series:
                 shape = infer_shape(judge_unit, [state.actual] if state.actual is not None else [])
             else:
-                judgement = judge(series, unit=judge_unit, direction_bad=polarity, rule=entry.get("alert"), expect_day=resolved_range.end)
+                judgement = judge(
+                    series, unit=judge_unit, direction_bad=polarity, rule=entry.get("alert"),
+                    expect_day=resolved_range.end, partial_day=partial_day,
+                )
                 shape = judgement.shape
 
             if windowed_point:

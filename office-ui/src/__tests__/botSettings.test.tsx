@@ -18,7 +18,7 @@ beforeEach(() => {
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
-  useBotsStore.setState({ bots: [bot], selectedId: "bot_1", bot, chat: [], readTools: [], busy: false, error: null });
+  useBotsStore.setState({ bots: [bot], selectedId: "bot_1", bot, chat: [], readTools: [], inbox: [], busy: false, error: null });
   vi.spyOn(botsApi, "knowledge").mockResolvedValue({ documents: [], storage: "hindsight", max_mb: 20, types: [".pdf"] });
   vi.spyOn(botsApi, "skillLibrary").mockResolvedValue({ skills: [] });
 });
@@ -92,5 +92,40 @@ describe("bot settings page", () => {
     await settle();
     await act(async () => { button("Run now").click(); });
     expect(runTrigger).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps Run now as Running… until the live run finishes", async () => {
+    const schedule = {
+      trigger_id: "trg_1", kind: "cron" as const, enabled: true, next_run_at: null, last_fired_at: null, state: null,
+      config: { cron: "0 9 * * *", timezone: "Asia/Kolkata", title: "Weekly Meta report", task: "Email me last week's Meta report" },
+    };
+    const withSchedule = { ...bot, triggers: [schedule] };
+    const runTrigger = vi.fn().mockImplementation(async () => {
+      useBotsStore.setState({
+        inbox: [{
+          run_id: "run_live", bot_id: "bot_1", status: "running", outcome: null, trigger_kind: "cron",
+          created_at: "2026-11-21T10:00:00Z", finished_at: null, reason: "run now", query: "", answer: null,
+          error: null, merged: [], instructions_version: 2, mission_id: null, tool_calls: 0, started_at: "2026-11-21T10:00:00Z",
+        }],
+      });
+    });
+    useBotsStore.setState({ bot: withSchedule, runTrigger, inbox: [] });
+    await act(async () => {
+      root.render(<BotSettingsPage bot={withSchedule} section="schedules" onSection={() => {}} onBack={() => {}} onDeleted={() => {}} />);
+    });
+    await act(async () => { button("Run now").click(); });
+    await settle();
+    expect(button("Running…")).toBeTruthy();
+    await act(async () => {
+      useBotsStore.setState({
+        inbox: [{
+          run_id: "run_live", bot_id: "bot_1", status: "completed", outcome: "no_action", trigger_kind: "cron",
+          created_at: "2026-11-21T10:00:00Z", finished_at: "2026-11-21T10:01:00Z", reason: "run now", query: "",
+          answer: "Done", error: null, merged: [], instructions_version: 2, mission_id: null, tool_calls: 1, started_at: "2026-11-21T10:00:00Z",
+        }],
+      });
+    });
+    await settle();
+    expect(button("Run now")).toBeTruthy();
   });
 });

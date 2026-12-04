@@ -78,4 +78,11 @@ def test_a_series_that_ends_before_the_expected_day_is_not_judged_as_that_day():
     j = judge(_series(values, end=date(2026, 10, 27)), unit="count", direction_bad="down", expect_day="2026-10-28")
     assert j.status == "no_data" and j.observed_on == "2026-10-27"
     assert "no value for 2026-10-28" in j.reason
-    assert judge(_series(values, end=date(2026, 10, 28)), unit="count", direction_bad="down", expect_day="2026-10-28").status == "alert"
+
+
+def test_partial_day_caps_alerts_at_watch():
+    # A crash vs the full-day baseline must not alert while today is still open.
+    j = judge(_series([100.0 + (i % 3) for i in range(27)] + [10.0]), unit="count", direction_bad="down", partial_day=True)
+    assert j.is_anomaly and j.status == "watch"
+    assert "day still open" in j.reason
+    assert judge(_series([100.0 + (i % 3) for i in range(27)] + [10.0]), unit="count", direction_bad="down").status == "alert"

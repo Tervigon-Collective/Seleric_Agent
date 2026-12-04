@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
 import { botsApi, type AdChangeRequest, type BotCreative } from "../../api/bots";
-import { POLL_MS } from "../../stores/bots";
+import { useBotProposals } from "../../hooks/useBotProposals";
 import { AlertIcon } from "../icons";
 
 const STATUS: Record<AdChangeRequest["status"], string> = {
@@ -10,22 +10,39 @@ const STATUS: Record<AdChangeRequest["status"], string> = {
   unconfirmed: "Sent, not confirmed — check Ads Manager",
 };
 
+/** Human size for creative captions — small PNGs were showing as "(0.0 MB)". */
+function formatBytes(n: number): string {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(n < 10 * 1024 ? 1 : 0)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+}
+
 /** D-267: the uploaded image or video, so nobody approves an ad they have not seen. */
 function CreativePreview({ botId, file }: { botId: string; file: BotCreative }) {
   const [url, setUrl] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
     let made: string | null = null;
-    botsApi.creativeUrl(botId, file.key).then((u) => { made = u; setUrl(u); }).catch(() => setFailed(true));
-    return () => { if (made) URL.revokeObjectURL(made); };
+    let cancelled = false;
+    setFailed(false);
+    setUrl(null);
+    botsApi.creativeUrl(botId, file.key).then((u) => {
+      if (cancelled) { URL.revokeObjectURL(u); return; }
+      made = u;
+      setUrl(u);
+    }).catch(() => { if (!cancelled) setFailed(true); });
+    return () => {
+      cancelled = true;
+      if (made) URL.revokeObjectURL(made);
+    };
   }, [botId, file.key]);
-  const label = `${file.filename} (${(file.size_bytes / (1024 * 1024)).toFixed(1)} MB)`;
+  const label = `${file.filename} (${formatBytes(file.size_bytes)})`;
   if (failed || !url) return <p className="m-0 text-xs text-muted-foreground">{failed ? `Could not load ${label}` : `Loading ${label}…`}</p>;
   return (
     <figure className="m-0">
       {file.content_type.startsWith("video/")
-        ? <video src={url} controls preload="metadata" className="max-h-56 max-w-xs rounded-lg border" aria-label={label} />
-        : <img src={url} alt={label} className="max-h-56 max-w-xs rounded-lg border object-contain" />}
+        ? <video src={url} controls preload="metadata" className="max-h-56 max-w-xs rounded-lg border bg-muted/30" aria-label={label} onError={() => setFailed(true)} />
+        : <img src={url} alt={label} className="max-h-56 max-w-xs rounded-lg border bg-muted/30 object-contain" onError={() => setFailed(true)} />}
       <figcaption className="text-xs text-muted-foreground">{label}</figcaption>
     </figure>
   );
@@ -34,44 +51,7 @@ function CreativePreview({ botId, file }: { botId: string; file: BotCreative }) 
 /** D-262: Meta changes this bot filed. A named approver runs or rejects each one; the MCP re-checks its guardrails
  * against live values at approval. No login yet (B9): the name is recorded, not verified. */
 export function PendingChanges({ botId }: { botId: string }) {
-  const [rows, setRows] = useState<AdChangeRequest[]>([]);
-  const [approvers, setApprovers] = useState<string[]>([]);
-  const [enabled, setEnabled] = useState(false);
-  const [approver, setApprover] = useState("");
-  const [busy, setBusy] = useState<string | null>(null);
-  const [message, setMessage] = useState<string | null>(null);
-
-  const load = useCallback(async () => {
-    try {
-      const r = await botsApi.proposals(botId);
-      setRows(r.proposals);
-      setApprovers(r.approvers);
-      setEnabled(r.enabled);
-    } catch { /* the panel stays as it was; the page shows API errors elsewhere */ }
-  }, [botId]);
-
-  useEffect(() => {
-    void load();
-    const id = window.setInterval(() => { if (!document.hidden) void load(); }, POLL_MS);
-    return () => window.clearInterval(id);
-  }, [load]);
-
-  const decide = async (r: AdChangeRequest, approve: boolean) => {
-    if (approve && !window.confirm(`Run this change on Meta now?\n\n${r.summary}${r.change ? `\n${r.change}` : ""}`)) return;
-    setBusy(r.request_id);
-    setMessage(null);
-    try {
-      const out = await botsApi.decideProposal(botId, r.request_id, approve, approver);
-      setMessage(out.status === "failed" ? `Failed: ${out.error ?? "the MCP refused it"}`
-        : out.status === "unconfirmed" ? `Sent to Meta but not confirmed: ${out.error ?? "check Ads Manager"}`
-        : approve ? "Done on Meta." : "Rejected.");
-    } catch (e) {
-      setMessage(e instanceof Error ? e.message : "Could not reach Seleric");
-    } finally {
-      setBusy(null);
-      void load();
-    }
-  };
+  const { rows, approvers, enabled, approver, setApprover, busy, message, decide } = useBotProposals();
 
   const today = new Date().toDateString();
   const shown = rows.filter((r) => r.status === "previewed" || new Date(r.created_at).toDateString() === today);

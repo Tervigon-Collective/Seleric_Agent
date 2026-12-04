@@ -23,7 +23,7 @@ function DomainRefresh({ domain }: { domain: DomainView }) {
     <div className="flex flex-wrap items-center justify-end gap-2">
       {snap && (
         <span className={snap.stale ? "text-xs font-medium text-[var(--warning)]" : "text-xs text-muted-foreground"}>
-          Data to {shortDay(snap.as_of)} · checked {ago(snap.age_s)}{snap.stale ? " · out of date" : ""}
+          {freshnessLine([snap.as_of], snap.age_s)}{snap.stale ? " · out of date" : ""}
         </span>
       )}
       {snap && snap.status !== "OK" && <Badge variant="secondary">Some metrics could not be read</Badge>}
@@ -39,6 +39,18 @@ function shortDay(iso: string): string {
   const parsed = new Date(`${iso.slice(0, 10)}T00:00:00+05:30`);
   if (Number.isNaN(parsed.getTime())) return iso;
   return parsed.toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "Asia/Kolkata" });
+}
+
+const todayIst = () => new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+
+function freshnessLine(days: string[], oldest: number): string {
+  const only = days.length === 1 ? days[0].slice(0, 10) : null;
+  const when = only === todayIst()
+    ? "Today so far"
+    : days.length === 1
+      ? `Data to ${shortDay(days[0])}`
+      : `Data to ${shortDay(days[0])} – ${shortDay(days[days.length - 1])}`;
+  return `${when} · checked ${ago(oldest)}`;
 }
 
 const NAV = "h-auto flex-none rounded-none bg-transparent px-3 py-2 text-sm font-normal text-muted-foreground shadow-none select-none hover:bg-transparent hover:text-foreground data-active:bg-transparent! data-active:font-medium data-active:text-foreground data-active:shadow-none after:bottom-0! after:h-0.5! after:bg-brand! after:transition-none dark:bg-transparent dark:text-muted-foreground dark:data-active:border-transparent! dark:data-active:bg-transparent! dark:data-active:text-foreground";
@@ -96,7 +108,7 @@ export function OpsDashboard() {
   const days = [...new Set(live.map((d) => d.snapshot!.as_of))].sort();
   const oldest = Math.max(0, ...live.map((d) => d.snapshot!.age_s));
   const refreshing = state.domains.some((d) => busy[d.id] === "refreshing");
-  const freshness = live.length === 0 ? "" : `Data to ${days.length === 1 ? shortDay(days[0]) : `${shortDay(days[0])} – ${shortDay(days[days.length - 1])}`} · checked ${ago(oldest)}`;
+  const freshness = live.length === 0 ? "" : freshnessLine(days, oldest);
   return (
     <AutonomyProvider>
     <div className="min-h-full bg-background px-6 pt-8 pb-20 text-foreground tabular-nums md:px-12">

@@ -281,6 +281,185 @@ def reject(conn: Any, bot_id: str, request_id: str, approver: str) -> str | None
     return row[0]  # None for a main-chat proposal (D-267)
 
 
+def auto_apply_on(bot: dict[str, Any]) -> bool:
+    """Bot limit auto_apply=1: newly filed proposals run without a person (still gated by ADS_ACTIONS_ENABLED)."""
+    try:
+        return int((bot.get("limits") or {}).get("auto_apply") or 0) == 1
+    except (TypeError, ValueError):
+        return False
+
+
+def _entity_haystack(row: dict[str, Any]) -> str:
+    plan = row.get("plan") or {}
+    return " ".join(str(x or "") for x in (row.get("summary"), plan.get("summary"), row.get("change"), plan.get("change"),
+                                           row.get("reason"), plan.get("reason")))
+
+
+def match_pending(conn: Any, bot_id: str, run_id: str, proposal: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The previewed Meta request for this decision: same run + entity in the summary/change, or the only pending for the run."""
+    from seleric_swarm.services.bots.tracking import _squash
+
+    _expire_old(conn, bot_id)
+    rows = [dict(r) for r in conn.execute(text("""SELECT request_id, bot_run_id, plan, status, requested_by, approved_by, result,
+                                                         created_at, expires_at, executed_at
+                                                  FROM monitor.live_action_requests
+                                                  WHERE bot_id = :b AND bot_run_id = :r AND status = 'previewed'
+                                                  ORDER BY created_at"""),
+                                          {"b": bot_id, "r": run_id}).mappings()]
+    if not rows:
+        return None
+    shaped = [{**r, "summary": (r["plan"] or {}).get("summary"), "reason": (r["plan"] or {}).get("reason"),
+               "change": (r["plan"] or {}).get("change"), "calls": (r["plan"] or {}).get("calls"),
+               "creatives": (r["plan"] or {}).get("creatives") or []} for r in rows]
+    if len(shaped) == 1:
+        return shaped[0]
+    entity = _squash(str((proposal or {}).get("entity") or ""))
+    if len(entity) < 4:
+        return None
+    hits = [r for r in shaped if entity in _squash(_entity_haystack(r))]
+    return hits[0] if len(hits) == 1 else None
+
+
+def _campaign_id_from_key(key: str) -> str | None:
+    for part in str(key).split(","):
+        if "=" in part:
+            k, v = part.split("=", 1)
+            if k in ("campaign_id", "id") and v:
+                return v
+    return None
+
+
+def calls_from_report(proposal: dict[str, Any], campaign_id: str) -> list[dict[str, Any]]:
+    """Budget/status report proposals → one Meta write call. Budgets in the report are rupees; Meta wants paise."""
+    field = " ".join(str(proposal.get("field") or "").casefold().split())
+    proposed = proposal.get("proposed")
+    if field in ("daily budget", "lifetime budget"):
+        if proposed is None:
+            raise ProposalError("this proposal has no new budget value to apply")
+        try:
+            paise = int(round(float(proposed) * 100))
+        except (TypeError, ValueError) as exc:
+            raise ProposalError(f"proposed budget is not a number: {proposed!r}") from exc
+        if paise <= 0:
+            raise ProposalError("proposed budget must be greater than zero")
+        arg = "daily_budget" if field.startswith("daily") else "lifetime_budget"
+        return [{"tool": "meta_campaigns_update_budget", "arguments": {"campaign_id": campaign_id, arg: paise}}]
+    if field == "status":
+        status = str(proposed or "").strip().upper()
+        if status not in ("ACTIVE", "PAUSED"):
+            # Report sometimes only says "pause" / "review" with null proposed — accept common words in reason/condition.
+            blob = " ".join(str(proposal.get(k) or "") for k in ("reason", "condition", "entity")).casefold()
+            if "pause" in blob or "paused" in blob:
+                status = "PAUSED"
+            elif "activ" in blob or "resume" in blob or "unpause" in blob:
+                status = "ACTIVE"
+            else:
+                raise ProposalError("status proposals need proposed ACTIVE or PAUSED")
+        return [{"tool": "meta_campaigns_set_status", "arguments": {"campaign_id": campaign_id, "status": status}}]
+    raise ProposalError(f"only daily budget, lifetime budget, or status can be applied from a report (got {field or 'blank'})")
+
+
+async def resolve_campaign_id(client: Any, account_id: str, entity: str) -> str:
+    """Live Meta campaign id for a report entity name (same matcher as decision tracking)."""
+    from seleric_swarm.services.bots.schedule import _row_key
+    from seleric_swarm.services.bots.tracking import matched
+
+    if client is None:
+        raise ProposalError("Seleric MCP is not configured here (SELERIC_MCP_URL / SELERIC_MCP_TOKEN)")
+    env = await _check(client, "meta_campaigns_list",
+                       {"account_id": account_id, "status": ["ACTIVE", "PAUSED"], "limit": 500})
+    if env.get("success") is False or env.get("error"):
+        err = env.get("error") or {}
+        raise ProposalError(f"could not list Meta campaigns: {err.get('message') or err.get('code') or env}")
+    data = env.get("data") if isinstance(env.get("data"), list) else []
+    names = {_row_key(r): str(r.get("name") or "") for r in data if isinstance(r, dict)}
+    key = matched(entity, names)
+    if not key:
+        raise ProposalError(f"no Meta campaign matched {entity!r}; check the name or file the change with propose_ad_change")
+    cid = _campaign_id_from_key(key)
+    if not cid:
+        raise ProposalError(f"matched {entity!r} but could not read its campaign id")
+    return cid
+
+
+async def approve_report_proposal(client: Any, bot: dict[str, Any], run: dict[str, Any], index: int, approver: str,
+                                  account_id: str) -> dict[str, Any]:
+    """Approve the decision at report.proposals[index]: reuse a pending request, or file from the report then approve."""
+    from seleric_swarm.services.live_monitor import actions
+
+    who = check_approver(approver)
+    report = run.get("report") or {}
+    proposals_list = list(report.get("proposals") or [])
+    if index < 0 or index >= len(proposals_list):
+        raise ProposalError("no proposal at that index on this run")
+    proposal = proposals_list[index]
+    with store.engine().begin() as conn:
+        pending = match_pending(conn, bot["bot_id"], run["run_id"], proposal)
+    request_id = pending["request_id"] if pending else None
+    if request_id is None:
+        entity = str(proposal.get("entity") or "").strip()
+        if not entity:
+            raise ProposalError("this proposal has no campaign name to resolve")
+        campaign_id = await resolve_campaign_id(client, account_id, entity)
+        calls = calls_from_report(proposal, campaign_id)
+        field = str(proposal.get("field") or "value")
+        cur, prop = proposal.get("current"), proposal.get("proposed")
+        summary = (f"{'Cut' if (cur is not None and prop is not None and prop < cur) else 'Set'} {entity} {field}"
+                   + (f" ₹{cur:,.0f} → ₹{prop:,.0f}" if isinstance(cur, (int, float)) and isinstance(prop, (int, float))
+                      else f" → {prop}" if prop is not None else ""))
+        reason = str(proposal.get("reason") or proposal.get("condition") or "Approved from the Needs action card.")
+        filed = await propose(client, bot, run["run_id"], account_id, calls, summary[:300], reason[:1000],
+                              requested_by=f"approve-report:{who}")
+        if filed.get("status") == "already_pending":
+            request_id = filed["request_id"]
+        elif filed.get("status") == "awaiting_approval":
+            request_id = filed["request_id"]
+        else:
+            raise ProposalError(filed.get("message") or "could not file this change")
+    out = await actions.approve(client, request_id, who, bot_id=bot["bot_id"])
+    with store.engine().begin() as conn:
+        store.add_activity(conn, run["run_id"], bot["bot_id"], kind="note", tool="approve_ad_change", target=request_id,
+                           outcome="completed" if out.get("status") == "executed" else "failed", scope="meta_ads:write",
+                           decision=f"approved by {who}",
+                           summary=f"{out.get('summary')}: {out.get('status')}"
+                                   + (f" ({out['error']})" if out.get("error") else ""),
+                           detail=out)
+    return out
+
+
+async def maybe_auto_apply(client: Any, bot: dict[str, Any], run_id: str | None, filed: dict[str, Any]) -> dict[str, Any]:
+    """When auto_apply is on and actions are enabled, approve a just-filed proposal without a person."""
+    from seleric_swarm.services.live_monitor import actions
+
+    if filed.get("status") != "awaiting_approval" or not auto_apply_on(bot) or not actions.actions_enabled():
+        return filed
+    request_id = filed.get("request_id")
+    if not request_id:
+        return filed
+    who = f"bot:{bot['bot_id']}:auto"
+    try:
+        out = await actions.approve(client, request_id, who, bot_id=bot["bot_id"])
+    except actions.ActionError as exc:
+        filed = {**filed, "auto_apply": {"status": "failed", "error": exc.message}}
+        if run_id:
+            with store.engine().begin() as conn:
+                store.add_activity(conn, run_id, bot["bot_id"], kind="note", tool="approve_ad_change", target=request_id,
+                                   outcome="failed", scope="meta_ads:write", decision=f"auto-apply failed",
+                                   summary=exc.message, detail={"error": exc.message})
+        return filed
+    filed = {**filed, "status": out.get("status") or "executed", "auto_apply": out,
+             "message": f"Auto-applied on Meta ({out.get('status')})."}
+    if run_id:
+        with store.engine().begin() as conn:
+            store.add_activity(conn, run_id, bot["bot_id"], kind="note", tool="approve_ad_change", target=request_id,
+                               outcome="completed" if out.get("status") == "executed" else "failed",
+                               scope="meta_ads:write", decision=f"auto-approved by {who}",
+                               summary=f"{out.get('summary')}: {out.get('status')}"
+                                       + (f" ({out['error']})" if out.get("error") else ""),
+                               detail=out)
+    return filed
+
+
 def build(bot: dict[str, Any], run_id: str | None, account_id: str, client_factory: Callable[[], Any] | None = None,
           thread_id: str | None = None, requested_by: str | None = None) -> list[Any]:
     """The run's proposal tool, bound to this bot, run and account. A main-chat run (D-267) binds the Marketing bot,
@@ -337,6 +516,7 @@ def build(bot: dict[str, Any], run_id: str | None, account_id: str, client_facto
         try:
             out = await propose(client, bot, run_id, account_id, calls, summary, reason,
                                 thread_id=thread_id, requested_by=requested_by)
+            out = await maybe_auto_apply(client, bot, run_id, out)
         except ProposalError as exc:
             return json.dumps({"status": "refused", "message": str(exc)})
         finally:

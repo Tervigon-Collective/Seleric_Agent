@@ -2,14 +2,29 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Literal
+from zoneinfo import ZoneInfo
 
 from seleric_swarm.contracts.lookup import TimeRangeV1
 from seleric_swarm.exploration.space import default_brand_id
 from seleric_swarm.services.domain_health.models import DomainStateSnapshot, ResolvedMetric
 from seleric_swarm.services.domain_health.resolver import DomainHealthProfiles, DomainStateResolver
 from seleric_swarm.services.domain_health.snapshot_store import SnapshotStore
+
+# Monitoring must include the open day. Chat's last_7d ends yesterday on purpose; do not reuse that token here.
+MONITOR_TZ = "Asia/Kolkata"
+
+
+def monitoring_time_range(*, now: datetime | None = None) -> TimeRangeV1:
+    """Trailing week ending on today (IST) so Overview shows live day-to-date numbers."""
+    today = (now or datetime.now(ZoneInfo(MONITOR_TZ))).astimezone(ZoneInfo(MONITOR_TZ)).date()
+    return TimeRangeV1(
+        kind="absolute",
+        start=(today - timedelta(days=7)).isoformat(),
+        end=today.isoformat(),
+        relative_token="monitoring_to_date",
+    )
 
 # The shipped domains, read from the profile file: adding a domain there is the whole change.
 ALL_DOMAINS = DomainHealthProfiles().domain_ids()
@@ -107,7 +122,7 @@ async def run_once(
     profiles = resolver.profiles
     if domains is None:
         domains = [d for d in profiles.domain_ids() if profiles.get(d).get("enabled", True)]
-    time_range = time_range or TimeRangeV1(kind="relative", relative_token="last_7d")
+    time_range = time_range or monitoring_time_range()
     brand_id = brand_id or default_brand_id()
 
     async def _resolve_and_save(domain: str) -> DomainStateSnapshot | None:
