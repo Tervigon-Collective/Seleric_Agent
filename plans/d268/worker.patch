@@ -1,5 +1,5 @@
---- /tmp/claude-1000/s/191915319410/scratchpad/dep_worker.py	2026-12-04 14:42:26.017911652 +0530
-+++ /tmp/claude-1000/s/191915319410/scratchpad/new_worker.py	2026-12-04 14:44:16.857138009 +0530
+--- a/src/seleric_swarm/services/bots/worker.py
++++ b/src/seleric_swarm/services/bots/worker.py
 @@ -33,6 +33,7 @@
      report,
      schedule,
@@ -8,20 +8,28 @@
      store,
  )
  from seleric_swarm.services.bots.settings_tools import gets_settings_tools
-@@ -305,6 +306,12 @@
+@@ -305,6 +306,20 @@
      recalled, recall_rows = await _recall(mem, bot, run, trig)
      documents = await settings_tools.knowledge(mem, bot)
      format_text, format_row = await _format_doc(mem, bot, trig)
 +    specs = ((trig or {}).get("config") or {}).get("snapshot") or []  # D-268: track the last brief's decisions live
 +    live = await tracking.snapshot(runtime.mcp, specs) if specs else {}
-+    track = ""
++    track, impact_data = "", {}
 +    if specs:
 +        with engine.begin() as conn:
-+            track = "\n\n" + tracking.block(tracking.previous(conn, bot["bot_id"], run["run_id"]), live)
++            prev_brief = tracking.previous(conn, bot["bot_id"], run["run_id"])
++        track = "\n\n" + tracking.block(prev_brief, live)
++        account = next((s["args"].get("account_id") for s in specs if s["args"].get("account_id")), "")
++        try:  # measured in code; a failure leaves the tracking without impact, never an invented one
++            impact_text, impact_data = await tracking.impact(runtime.mcp, prev_brief, live, account)
++            track += f"\n\n{impact_text}" if impact_text else ""
++        except Exception as exc:
++            _log.warning("bot_impact_failed run=%s", run["run_id"], exc_info=True)
++            track += f"\n\nIMPACT: could not be computed ({type(exc).__name__}); write 'Impact not measured' on the page."
      if format_row:
          recall_rows.append(format_row)
      with engine.begin() as conn:  # before the run, so the sidebar shows it first
-@@ -315,7 +322,7 @@
+@@ -315,7 +330,7 @@
  
          brand = str(bot["brand_id"])
          dispatched = await run_v3_mission(
@@ -30,12 +38,12 @@
              owner_user_id=f"bot:{bot['bot_id']}", bot_brief=brief(bot, run, history, recalled, documents, findings),
              extra_tools=tuple(t for t in bot["run_tools"] if t != proposals.TOOL), policy=policy(bot), brand_id=brand,
              meta_account_id=default_meta_account_id(brand) or None,
-@@ -363,6 +370,8 @@
+@@ -363,6 +378,8 @@
          answer = with_outcome(answer, outcome, why)
      calls = tool_activity(steps)
      run_report = await report.build(runtime, run, answer, steps)
 +    if specs:  # the next brief diffs against this
-+        run_report = {**(run_report or {}), "live_state": live}
++        run_report = {**(run_report or {}), "live_state": live, "impact": json.loads(json.dumps(impact_data, default=str))}
      if run_report and decisions:
          run_report = {**run_report, "recommendations": list(decisions.values())}
      if run_report and meters_seen:

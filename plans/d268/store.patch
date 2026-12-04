@@ -1,5 +1,5 @@
---- /tmp/claude-1000/s/191915319410/scratchpad/dep_store.py	2026-12-04 14:42:26.151922797 +0530
-+++ /tmp/claude-1000/s/191915319410/scratchpad/new_store.py	2026-12-04 14:44:13.381831346 +0530
+--- a/src/seleric_swarm/services/bots/store.py
++++ b/src/seleric_swarm/services/bots/store.py
 @@ -132,6 +132,14 @@
              raise BotError("format_doc needs bank and document_id")
          out["format_doc"] = {"bank": str(doc["bank"]), "document_id": str(doc["document_id"]),

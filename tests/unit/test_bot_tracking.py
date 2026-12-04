@@ -70,3 +70,11 @@ def test_describe_row_and_missing_source_reads_na() -> None:
     row, said = tracking.describe("CrabDash", "x", m, "15:00–15:59", None, {"sales": False, "spend": True})
     assert row.endswith("n/a | n/a | n/a |") and "orders n/a" in said
     assert tracking._rs(1234567.4) == "₹12,34,567" and tracking._rs(-674) == "−₹674"
+
+
+def test_loaded_through_stops_at_first_part_loaded_hour() -> None:
+    live = {0: 441.4, 1: 523.8, 13: 1620.4, 14: 1142.6, 15: 367.4}
+    wh = {0: 442.7, 1: 525.2, 13: 1649.9, 14: 954.6}
+    assert tracking.loaded_through(live, wh, 15) == 13  # 14:00 is 84% loaded
+    assert tracking.loaded_through(live, {**wh, 14: 1142.0}, 15) == 14
+    assert tracking.loaded_through({0: 300.0}, {}, 3) == -1

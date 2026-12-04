@@ -123,5 +123,7 @@ instructions: |
   limit), the tracking summary line when there is one, and "Full brief attached (PDF)". Then a list titled
   "Decisions this hour": one bullet per concrete decision in the brief (every campaign marked Scale or Reduce, every
   pause, and the account-level spend call), each as "<campaign> — <action> — daily budget ₹<current> → ₹<proposed>"
-  (or "keep at ₹<current>"; use the live daily budget when you know it). The next brief tracks exactly this list.
+  (or "keep at ₹<current>"; use the live daily budget when you know it). The next brief tracks exactly this list,
+  so <campaign> (and the entity of every proposal) is the campaign's exact live name as the data returns it (e.g.
+  "TH-284-CRABDASH TOY-1DEC", "Brand Serach-Cat | 22th-Oct", typos included), or "Account" for the account call.
   Then the OUTCOME line.

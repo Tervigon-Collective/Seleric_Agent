@@ -214,6 +214,17 @@ HEAD = ("| Campaign | Live change | Hours (IST) | Spend | vs before | vs yday | 
         "Order value | Spend/sales |\n|---|---|---|---:|---:|---:|---|---:|---:|---:|")
 
 
+def loaded_through(live: dict[int, float], warehouse: dict[int, float], hours: int) -> int:
+    """Last hour of today (0..hours-1) through which the warehouse holds every hour completely, judged on Meta: an hour
+    is loaded when warehouse Meta spend reaches 98% of Meta's live figure (a part-loaded hour reads low). -1 = none."""
+    last = -1
+    for h in range(hours):
+        if warehouse.get(h, 0.0) < 0.98 * live.get(h, 0.0) or (h not in warehouse and live.get(h, 0.0) > 0):
+            break
+        last = h
+    return last
+
+
 def _hour_key(stamp: str) -> tuple[str, int]:
     return stamp[:10], int(stamp[11:13])
 
@@ -322,21 +333,31 @@ async def impact(mcp: Any, prev: dict[str, Any] | None, live: dict[str, Any], ac
         sources["meta"] = False
         notes.append(f"Meta live hourly delivery unavailable ({type(exc).__name__}: {exc}).")
     google_names: set[str] = set()
-    g_last = -1  # Google lands in the warehouse about an hour late: its last loaded hour today caps its windows
+    # Google reaches the warehouse 1-2 h late: its rows only count through the last hour the warehouse fully holds
+    g_last, g_seen, wh_meta = -1, -1, {}
     try:
-        for r in await _cube_hourly(mcp, ["ad_spend", "clicks", "impressions"], since, until, ["campaign_name"],
-                                    [{"dimension": "ad_platform", "operator": "equals", "values": ["google"]}]):
+        for r in await _cube_hourly(mcp, ["ad_spend", "clicks", "impressions"], since, until,
+                                    ["campaign_name", "ad_platform"]):
             when = _hour_key(r["report_hour.hour"])
             vals = {"spend": _f(r.get("ad_spend")), "impressions": _f(r.get("impressions")), "clicks": _f(r.get("clicks"))}
+            if when[0] == today.isoformat() and str(r.get("ad_platform") or "").casefold() == "meta":
+                wh_meta[when[1]] = wh_meta.get(when[1], 0.0) + vals["spend"]
+            if str(r.get("ad_platform") or "").casefold() != "google":
+                continue
             google_names.add(r.get("campaign_name") or "")
-            if when[0] == today.isoformat() and vals["spend"] > 0:
-                g_last = max(g_last, when[1])
+            if when[0] == today.isoformat():
+                g_seen = max(g_seen, when[1])
             add("google:" + (r.get("campaign_name") or ""), when, **vals)
             add(GOOGLE_ALL, when, **vals)
             add(ACCOUNT, when, **vals)
     except Exception as exc:
         sources["google"] = False
         notes.append(f"Google hourly spend unavailable ({type(exc).__name__}: {exc}).")
+    if sources["meta"]:
+        live_meta = {h: v.get("spend", 0.0) for (d, h), v in series.get(META_ALL, {}).items() if d == today.isoformat()}
+        g_last = loaded_through(live_meta, wh_meta, now.hour)
+    else:  # no live Meta to judge completeness against: drop the newest observed hour, it may be part-loaded
+        g_last = g_seen - 1
     by_name = {_norm(names[k]): k for k in keys}
     try:
         for r in await _cube_hourly(mcp, ["total_sales", "payment_orders"], since, until, ["campaign_name", "ad_platform"]):
@@ -357,15 +378,20 @@ async def impact(mcp: Any, prev: dict[str, Any] | None, live: dict[str, Any], ac
     def one(entity: str, label: str, change: str, decision: dict[str, Any] | None, start: datetime,
             cap: int | None = None) -> None:
         after, before, partial = windows(start, now)
-        if cap is not None:  # a late source: only hours it has loaded, compared like for like
-            after, partial = [h for h in after if h <= cap], False
-            if not after:
-                rows.append(f"| {label} | {change} | not loaded yet (through {cap:02d}:59) |" + " — |" * 7)
-                lines.append(f"{label}: its hours since the decision are not in the warehouse yet (loaded through "
-                             f"{cap:02d}:59); measure at the next brief.")
+        lagged = False
+        if cap is not None:  # a late source: only hours it fully holds, compared like for like
+            if cap < 0:
+                rows.append(f"| {label} | {change} | no complete hour loaded today |" + " — |" * 7)
+                lines.append(f"{label}: no complete hour of today is in the warehouse yet; measure at the next brief.")
                 return
+            kept = [h for h in after if h <= cap]
+            lagged, partial = not kept, False
+            # nothing since the decision is loaded yet: the same number of most recent loaded hours, labelled as such
+            after = kept or list(range(max(0, cap - len(after) + 1), cap + 1))
             before = list(range(max(0, after[0] - len(after)), after[0]))
         hours = f"{after[0]:02d}:00–{after[-1]:02d}:59" + (" (so far)" if partial else "")
+        if lagged:
+            hours += " (latest loaded; before the last brief)"
         m = measure(series.get(entity, {}), today.isoformat(), past, after, before)
         if partial:  # only part of the current hour has happened: compare it with the same share of the baselines
             frac = max(now.minute, 1) / 60
@@ -401,6 +427,10 @@ async def impact(mcp: Any, prev: dict[str, Any] | None, live: dict[str, Any], ac
         g = matched(ent, {n: n for n in google_names})
         if g:
             one("google:" + g, g, "not readable (Google: spend-inferred)", d, start_default, cap=g_last)
+        elif not _norm(ent).startswith("account"):
+            rows.append(f"| {ent} | no live campaign has this name | — |" + " — |" * 7)
+            lines.append(f"{ent}: no Meta or Google campaign is named this, so it has no row of its own; "
+                         "judge it on the platform rows.")
     text_out = (
         "IMPACT SINCE THE LAST BRIEF (computed in code: copy this table and these lines verbatim onto the tracking page, "
         "then explain them; never recompute or round them differently):\n" + HEAD + "\n" + "\n".join(rows) + "\n\n- "
@@ -408,7 +438,8 @@ async def impact(mcp: Any, prev: dict[str, Any] | None, live: dict[str, Any], ac
         "change (Meta's own change time) through the last complete hour; 'vs before' = the same number of hours just "
         "before; 'vs yday' = the same hours yesterday; 'usual' orders = the 7-day average for these hours. Meta delivery "
         "is live from Meta (minutes behind, may be revised); Google spend comes from the warehouse (about an hour "
-        "behind, so Google and brand-total rows stop at its last loaded hour); orders and order value are Shopify orders "
+        "behind, so Google and brand-total rows stop at the last hour it fully holds; a row marked 'latest loaded' "
+        "shows those hours instead of the hours since the last brief); orders and order value are Shopify orders "
         "credited to the campaign or platform (order value incl. GST; brand total includes uncredited orders)."
         + ("\nData notes: " + " ".join(notes) if notes else ""))
     return text_out, {"sources": sources, "notes": notes, "entities": data}
