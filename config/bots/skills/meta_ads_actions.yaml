@@ -20,7 +20,7 @@ body: |
     campaign, file ONE proposal that uploads the file ({"creative": "<id>"}), creates campaign → ad set → creative →
     ad, then sets all three ACTIVE (campaign, ad set, ad; ids from_steps) so the approval publishes it. Before filing,
     get from the person whatever they did not say: landing page link, primary text, daily budget; do not invent them.
-    Default objective OUTCOME_SALES with an ad set optimization_goal OFFSITE_CONVERSIONS (the runtime fills the
+    The daily budget goes on the campaign. Default objective OUTCOME_SALES with an ad set optimization_goal OFFSITE_CONVERSIONS (the runtime fills the
     brand's page and purchase pixel), targeting India 18-65 unless the person says otherwise. A video also needs a
     cover image upload for its thumbnail; ask for one if only a video was uploaded. Name everything "SEL-<date>-<short
     name>" so the team can find it in Ads Manager.

@@ -93,3 +93,10 @@ async def test_read_back_needs_every_created_entity_live_and_active():
     assert not await actions._read_back(paused, calls, results)
     missing = _Mcp({"c1": {"id": "c1", "status": "ACTIVE"}})
     assert not await actions._read_back(missing, calls, results)
+
+
+async def test_read_back_compares_a_budget_change():
+    calls = [{"tool": "meta_campaigns_update_budget", "arguments": {"campaign_id": "c1", "daily_budget": 90000, "account_id": "act_1"}}]
+    results = [{"entity": {"type": "campaign", "id": "c1"}}]
+    assert await actions._read_back(_Mcp({"c1": {"id": "c1", "daily_budget": "90000"}}), calls, results)
+    assert not await actions._read_back(_Mcp({"c1": {"id": "c1", "daily_budget": "100000"}}), calls, results)

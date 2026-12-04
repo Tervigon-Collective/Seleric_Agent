@@ -180,26 +180,29 @@ _GET_TOOL = {"campaign": "meta_campaigns_get", "adset": "meta_adsets_get", "ad":
 _ID_ARG = {"campaign": "campaign_id", "adset": "adset_id", "ad": "ad_id"}
 
 
+_CHECKED = ("status", "daily_budget", "lifetime_budget")  # values a call sets that the live entity must then show
+
+
 async def _read_back(client: McpClient, calls: list[dict[str, Any]], results: list[dict[str, Any]]) -> bool:
-    """Every campaign / ad set / ad the chain created or switched exists on Meta with the status it was set to."""
-    want: dict[tuple[str, str], str | None] = {}
+    """Every campaign / ad set / ad the chain created or changed exists on Meta and shows the status and budgets the
+    calls set (D-264: done = the platform's success AND the new value read back)."""
+    want: dict[tuple[str, str], dict[str, str]] = {}
     for call, res in zip(calls, results, strict=False):
         ent = res.get("entity") or {}
-        if ent.get("type") in _GET_TOOL and ent.get("id"):
-            want.setdefault((ent["type"], str(ent["id"])), None)
-        if call["tool"].endswith("_set_status"):
-            kind = call["tool"].split("_")[1].rstrip("s")  # meta_adsets_set_status -> adset
-            target = str(ent.get("id") or "")
-            if kind in _GET_TOOL and target:
-                want[(kind, target)] = str(call["arguments"].get("status") or "")
+        if ent.get("type") not in _GET_TOOL or not ent.get("id"):
+            continue
+        fields = want.setdefault((ent["type"], str(ent["id"])), {})
+        if not call["tool"].endswith("_create"):  # a create is PAUSED by policy; later calls say what it should show
+            fields.update({k: str(call["arguments"][k]) for k in _CHECKED if call["arguments"].get(k) is not None})
     if not want:
         return False
-    for (kind, eid), status in want.items():
+    account = calls[0]["arguments"].get("account_id")
+    for (kind, eid), fields in want.items():
         try:
-            live = (await client.call(_GET_TOOL[kind], {_ID_ARG[kind]: eid, "account_id": calls[0]["arguments"].get("account_id")})).get("entity") or {}
+            live = (await client.call(_GET_TOOL[kind], {_ID_ARG[kind]: eid, "account_id": account})).get("entity") or {}
         except Exception:
             return False
-        if str(live.get("id")) != eid or (status and str(live.get("status")) != status):
+        if str(live.get("id")) != eid or any(str(live.get(k)) != v for k, v in fields.items()):
             return False
     return True
 

@@ -106,3 +106,18 @@ def test_full_video_launch_fits():
 def test_chat_tool_off_when_actions_off(monkeypatch):
     monkeypatch.setenv("ADS_ACTIONS_ENABLED", "false")
     assert proposals.for_chat("thread_1", "u", "20") == []
+
+
+def test_model_shapes_are_normalised():
+    out = clean_calls([
+        {"tool": "meta_assets_upload_image", "arguments": {"creative": "creative_abc123"}},
+        {"tool": "meta_creatives_create_image", "arguments": {
+            "image_hash": [0, "entity.id"], "name": "cr",
+            "object_story_spec": {"link_data": {"message": "m", "link": "https://x",
+                                                "call_to_action": {"type": "SHOP_NOW", "value": {"link": "https://x"}}}}}},
+        {"tool": "meta_ads_create", "arguments": {"name": "ad", "from_steps": {"creative_id": [1, "entity.id"]}}},
+    ], ACT)
+    assert out[1]["from_steps"] == {"image_hash": [0, "entity.id"]}
+    assert {k: out[1]["arguments"][k] for k in ("message", "link")} == {"message": "m", "link": "https://x"}
+    assert "object_story_spec" not in out[1]["arguments"] and "image_hash" not in out[1]["arguments"]
+    assert out[2]["from_steps"] == {"creative_id": [1, "entity.id"]} and "from_steps" not in out[2]["arguments"]

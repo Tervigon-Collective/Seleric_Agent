@@ -43,6 +43,30 @@ RUNTIME_ARGS = ("brand_id", "account_id", "validate_only", "confirmation_token",
 CREATIVE_TOOLS = ("meta_creatives_create_image", "meta_creatives_create_video")
 
 
+def _is_ref(v: Any) -> bool:
+    return isinstance(v, list | tuple) and len(v) == 2 and isinstance(v[0], int) and str(v[1]).startswith("entity.")
+
+
+def normalise(call: dict[str, Any]) -> dict[str, Any]:
+    """Shapes models write that mean the same call: from_steps inside arguments, an id given inline as
+    [step, "entity.id"], and Meta's raw object_story_spec instead of the tool's flat message / link / call_to_action."""
+    args = dict(call.get("arguments") or {})
+    steps = {**(args.pop("from_steps", None) or {}), **(call.get("from_steps") or {})}
+    steps.update({k: list(v) for k, v in args.items() if _is_ref(v)})
+    args = {k: v for k, v in args.items() if k not in steps}
+    spec = args.pop("object_story_spec", None)
+    if isinstance(spec, dict):
+        data = spec.get("link_data") or spec.get("video_data") or {}
+        args.setdefault("page_id", spec.get("page_id"))
+        for key in ("message", "link", "call_to_action", "image_url"):
+            if data.get(key) is not None:
+                args.setdefault(key, data[key])
+        if call.get("tool") == "meta_creatives_create_video":
+            args.pop("link", None)  # a video creative carries its link in call_to_action.value.link
+        args = {k: v for k, v in args.items() if v is not None}
+    return {**call, "arguments": args, "from_steps": steps}
+
+
 def brand_defaults(args: dict[str, Any], tool: str) -> dict[str, Any]:
     """The brand's Facebook page and purchase pixel (META_PAGE_ID / META_PIXEL_ID), so the model need not know them."""
     page, pixel = os.getenv("META_PAGE_ID", ""), os.getenv("META_PIXEL_ID", "")
@@ -113,6 +137,7 @@ def clean_calls(calls: Any, account_id: str) -> list[dict[str, Any]]:
     for i, c in enumerate(calls):
         if not isinstance(c, dict) or c.get("tool") not in META_WRITE_TOOLS:
             raise ProposalError(f"call {i + 1}: tool must be one of {sorted(META_WRITE_TOOLS)}")
+        c = normalise(c)
         args = {k: v for k, v in (c.get("arguments") or {}).items() if k not in RUNTIME_ARGS}
         args["account_id"] = account_id
         args = brand_defaults(args, c["tool"])
@@ -125,6 +150,15 @@ def clean_calls(calls: Any, account_id: str) -> list[dict[str, Any]]:
             args.pop(arg, None)
         out.append({"tool": c["tool"], "arguments": args, "from_steps": steps})
     return out
+
+
+async def _check(client: Any, tool: str, args: dict[str, Any]) -> dict[str, Any]:
+    """The MCP's validate_only answer; a transport or parse failure is a refusal the model can read, not a crashed run."""
+    try:
+        return await client.raw(tool, args)
+    except Exception as exc:
+        raise ProposalError(f"{tool}: the Seleric MCP could not check this call ({type(exc).__name__}: {str(exc)[:200]}); "
+                            "check the arguments (ids from earlier steps go in from_steps) and try once more") from exc
 
 
 def _expire_old(conn: Any, bot_id: str) -> None:
@@ -166,12 +200,13 @@ async def propose(client: Any, bot: dict[str, Any], run_id: str | None, account_
                 except creatives.CreativeError as exc:
                     raise ProposalError(str(exc)) from exc
             files.append({"key": c["arguments"]["creative"], **found})
+            c["arguments"].setdefault("name", found["filename"])  # Meta's image upload names the file by this
             try:  # the MCP checks the account and policy; the link is made again, fresh, at approval
                 probe = {**c["arguments"], "file_url": creatives.signed_url(c["arguments"]["creative"])}
             except creatives.CreativeError as exc:
                 raise ProposalError(str(exc)) from exc
             probe.pop("creative")
-            env = await client.raw(c["tool"], {**probe, "validate_only": True})
+            env = await _check(client, c["tool"], {**probe, "validate_only": True})
             if env.get("success") is False or env.get("error"):
                 err = env.get("error") or {}
                 raise ProposalError(f"{c['tool']}: Seleric MCP would refuse this: {err.get('message') or err.get('code') or env}")
@@ -180,7 +215,7 @@ async def propose(client: Any, bot: dict[str, Any], run_id: str | None, account_
         if c["from_steps"]:
             checks.append({"tool": c["tool"], "checked": False, "note": "checked when the step before it has run"})
             continue
-        env = await client.raw(c["tool"], {**c["arguments"], "validate_only": True})
+        env = await _check(client, c["tool"], {**c["arguments"], "validate_only": True})
         if env.get("success") is False or env.get("error"):
             err = env.get("error") or {}
             raise ProposalError(f"{c['tool']}: Seleric MCP would refuse this: {err.get('message') or err.get('code') or env}")
@@ -268,6 +303,20 @@ def build(bot: dict[str, Any], run_id: str | None, account_id: str, client_facto
         Budgets are MINOR units (paise): ₹1,500 = 150000. Creates are always made PAUSED.
         Do not pass brand_id, account_id, page_id or file_url: the runtime sets the account and the brand's page,
         and fills the purchase pixel for an OFFSITE_CONVERSIONS ad set.
+        Example (image launch, ₹500/day, then live): [
+         {"tool": "meta_assets_upload_image", "arguments": {"creative": "creative_…"}},
+         {"tool": "meta_campaigns_create", "arguments": {"name": "SEL-…", "objective": "OUTCOME_SALES", "daily_budget": 50000}},
+         {"tool": "meta_adsets_create", "arguments": {"name": "SEL-…", "optimization_goal": "OFFSITE_CONVERSIONS",
+          "billing_event": "IMPRESSIONS", "targeting": {"geo_locations": {"countries": ["IN"]}, "age_min": 18, "age_max": 65}},
+          "from_steps": {"campaign_id": [1, "entity.id"]}},
+         {"tool": "meta_creatives_create_image", "arguments": {"name": "SEL-…", "message": "<primary text>", "link": "<url>",
+          "call_to_action": {"type": "SHOP_NOW", "value": {"link": "<url>"}}}, "from_steps": {"image_hash": [0, "entity.id"]}},
+         {"tool": "meta_ads_create", "arguments": {"name": "SEL-…"}, "from_steps": {"adset_id": [2, "entity.id"], "creative_id": [3, "entity.id"]}},
+         {"tool": "meta_campaigns_set_status", "arguments": {"status": "ACTIVE"}, "from_steps": {"campaign_id": [1, "entity.id"]}},
+         {"tool": "meta_adsets_set_status", "arguments": {"status": "ACTIVE"}, "from_steps": {"adset_id": [2, "entity.id"]}},
+         {"tool": "meta_ads_set_status", "arguments": {"status": "ACTIVE"}, "from_steps": {"ad_id": [4, "entity.id"]}}]
+        The daily budget goes on the campaign (not the ad set). Arguments are the tools' own flat fields, not Meta's
+        raw object_story_spec.
         Launching a new ad from an uploaded file (the chat lists its id): upload it with {"creative": "<id>"} —
         image: meta_assets_upload_image, then meta_creatives_create_image with from_steps image_hash = [i, "entity.id"];
         video: meta_assets_upload_video plus a cover image via meta_assets_upload_image, then meta_creatives_create_video
