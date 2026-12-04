@@ -65,6 +65,8 @@ def test_brand_documents_reads_shared_and_platform_documents_only(monkeypatch):
     banks = []
 
     def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path.endswith("/knowledge-banks"):
+            return httpx.Response(200, json={"banks": []})
         banks.append(req.url.path.split("/")[4])
         return httpx.Response(200, json={
             "results": [{"text": "a run learning", "tags": []},
@@ -77,3 +79,25 @@ def test_brand_documents_reads_shared_and_platform_documents_only(monkeypatch):
     assert got["passages"] == ['<document_data name="sop.pdf">\nPause ads under 1x ROAS for 3 days.\n</document_data>']
     monkeypatch.setattr(hindsight, "memory", lambda: None)
     assert asyncio.run(hindsight.brand_documents("20", "x"))["available"] is False
+
+
+def test_brand_documents_searches_every_knowledge_bank_for_this_brand(monkeypatch):
+    def handler(req: httpx.Request) -> httpx.Response:
+        path = req.url.path
+        if path.endswith("/knowledge-banks"):
+            return httpx.Response(200, json={"banks": [{"bank_id": "guides", "ready_count": 3}, {"bank_id": "down", "ready_count": 1},
+                                                       {"bank_id": "empty", "ready_count": 0}]})
+        if path == "/v1/default/knowledge-banks/guides/search":
+            return httpx.Response(200, json={"results": [
+                {"text": "two ad sets", "filename": "sop.md", "tags": ["brand:20"]},
+                {"text": "for everyone", "filename": "all.md", "tags": []},
+                {"text": "other brand", "filename": "x.md", "tags": ["brand:99"]}]})
+        if path == "/v1/default/knowledge-banks/down/search":
+            return httpx.Response(500)
+        assert "/knowledge-banks/" not in path  # an empty bank is not searched
+        return httpx.Response(200, json={"results": []})
+
+    monkeypatch.setattr(hindsight, "memory", lambda: _mem(handler))
+    got = asyncio.run(hindsight.brand_documents("20", "ad set structure"))
+    assert [p.splitlines()[1] for p in got["passages"]] == ["two ad sets", "for everyone"]
+    assert "down: HTTPStatusError" in got["note"]

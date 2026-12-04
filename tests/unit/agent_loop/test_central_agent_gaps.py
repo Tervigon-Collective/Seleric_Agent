@@ -283,9 +283,9 @@ def test_compact_open_findings_orders_by_severity() -> None:
     assert [r["finding_id"] for r in compact_open_findings(state)] == ["c", "w", "i"]
 
 
-def test_bots_do_not_get_email_or_brand_doc_search() -> None:
+def test_bots_get_the_guides_but_not_email() -> None:
     names = {t.__name__ for t in build_local_tools(TurnState(), only=ANALYSIS_TOOLS)}
-    assert "search_brand_documents" not in names
+    assert "search_brand_documents" in names  # D-269: a bot reads the team's guides before it plans
     assert "draft_mom_email" not in names
     assert "get_open_findings" in names and "recall_bot_insights" in names
 

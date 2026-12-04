@@ -26,7 +26,7 @@ from seleric_swarm.services.bots import creatives, store
 
 TOOL = store.PROPOSE_TOOL
 IST = ZoneInfo("Asia/Kolkata")
-MAX_CALLS = 10  # D-267 video launch: video + cover upload, campaign, ad set, creative, ad, 3 activations = 9
+MAX_CALLS = 20  # a video launch with two ad sets is 13 steps
 _log = logging.getLogger("seleric.bots.proposals")
 
 # The live D-238 Meta write tools a proposal may use. Uploads take a file uploaded in the chat (D-267); creatives_preview is a read.
@@ -40,6 +40,7 @@ META_WRITE_TOOLS: frozenset[str] = frozenset({
 ENTITY_ARGS = ("campaign_id", "adset_id", "ad_id")
 BUDGET_ARGS = ("daily_budget", "lifetime_budget")
 RUNTIME_ARGS = ("brand_id", "account_id", "validate_only", "confirmation_token", "idempotency_key", "file_url")
+CONVERSION_GOALS = ("OFFSITE_CONVERSIONS", "VALUE")  # Meta refuses these without a pixel
 CREATIVE_TOOLS = ("meta_creatives_create_image", "meta_creatives_create_video")
 
 
@@ -73,7 +74,7 @@ def brand_defaults(args: dict[str, Any], tool: str) -> dict[str, Any]:
     if tool in CREATIVE_TOOLS and page and not args.get("page_id"):
         args["page_id"] = page
     if (tool == "meta_adsets_create" and pixel and not args.get("promoted_object")
-            and args.get("optimization_goal") == "OFFSITE_CONVERSIONS"):
+            and args.get("optimization_goal") in CONVERSION_GOALS):
         args["promoted_object"] = {"pixel_id": pixel, "custom_event_type": "PURCHASE"}
     if (tool == "meta_campaigns_create" and not args.get("bid_strategy")
             and (args.get("daily_budget") or args.get("lifetime_budget"))):
@@ -165,6 +166,32 @@ async def _check(client: Any, tool: str, args: dict[str, Any]) -> dict[str, Any]
                             "check the arguments (ids from earlier steps go in from_steps) and try once more") from exc
 
 
+async def check_arguments(client: Any, planned: list[dict[str, Any]]) -> None:
+    """Every step against the live tool definitions. The MCP ignores an argument it does not know (a headline would be
+    lost without an error), and a step that waits for an earlier id is not checked by validate_only before approval."""
+    try:
+        schemas = await client.schemas()
+    except Exception as exc:
+        raise ProposalError(f"the Seleric MCP could not be reached to check this plan ({type(exc).__name__}); try again later") from exc
+    problems = []
+    for i, c in enumerate(planned):
+        schema = schemas.get(c["tool"])
+        if schema is None:
+            problems.append(f"call {i + 1} {c['tool']}: not available on the Seleric MCP")
+            continue
+        known = set(schema.get("properties") or {}) - set(RUNTIME_ARGS) | {"account_id"}
+        given = {*c["arguments"], *c["from_steps"]}
+        uploads = {"creative"} if c["tool"] in creatives.UPLOAD_TOOLS else set()
+        unknown = given - known - uploads
+        missing = set(schema.get("required") or []) - given - set(RUNTIME_ARGS)
+        if unknown or missing:
+            problems.append(f"call {i + 1} {c['tool']}:" + (f" does not take {sorted(unknown)};" if unknown else "")
+                            + (f" needs {sorted(missing)};" if missing else "") + f" it takes {sorted(known - {'account_id'} | uploads)}")
+    if problems:
+        raise ProposalError("\n".join(problems) + "\nFix these and file again. A setting no tool takes cannot be made: leave it "
+                            "out and name it in the reason.")
+
+
 def _expire_old(conn: Any, bot_id: str) -> None:
     conn.execute(text("""UPDATE monitor.live_action_requests SET status = 'expired'
                          WHERE bot_id = :b AND status = 'previewed' AND expires_at < NOW()"""), {"b": bot_id})
@@ -195,6 +222,7 @@ async def propose(client: Any, bot: dict[str, Any], run_id: str | None, account_
         raise ProposalError(f"{pending} changes already wait for approval (limit {bot['limits']['max_pending_proposals']}); "
                             "list them in your answer instead of proposing more")
 
+    await check_arguments(client, planned)
     checks, changes, files = [], [], []
     for c in planned:
         if c["tool"] in creatives.UPLOAD_TOOLS:
@@ -228,7 +256,7 @@ async def propose(client: Any, bot: dict[str, Any], run_id: str | None, account_
 
     request_id = f"lar_{uuid.uuid4().hex[:20]}"
     expires = end_of_ist_day(now())
-    plan = {"summary": str(summary)[:300], "reason": str(reason)[:1000], "change": "; ".join(changes) or None,
+    plan = {"summary": str(summary)[:300], "reason": str(reason)[:3000], "change": "; ".join(changes) or None,
             "current": None, "risk": "write", "entity": {}, "account_id": account_id, "checks": checks,
             "calls": planned, "creatives": files}
     with engine().begin() as conn:
@@ -306,29 +334,27 @@ def build(bot: dict[str, Any], run_id: str | None, account_id: str, client_facto
         _create, meta_creatives_create_image / _create_video, meta_assets_upload_image / _upload_video.
         Budgets are MINOR units (paise): ₹1,500 = 150000. Creates are always made PAUSED.
         Do not pass brand_id, account_id, page_id or file_url: the runtime sets the account and the brand's page,
-        and fills the purchase pixel for an OFFSITE_CONVERSIONS ad set.
-        Example (image launch, ₹500/day, then live): [
-         {"tool": "meta_assets_upload_image", "arguments": {"creative": "creative_…"}},
-         {"tool": "meta_campaigns_create", "arguments": {"name": "SEL-…", "objective": "OUTCOME_SALES", "daily_budget": 50000}},
-         {"tool": "meta_adsets_create", "arguments": {"name": "SEL-…", "optimization_goal": "OFFSITE_CONVERSIONS",
-          "billing_event": "IMPRESSIONS", "targeting": {"geo_locations": {"countries": ["IN"]}, "age_min": 18, "age_max": 65}},
-          "from_steps": {"campaign_id": [1, "entity.id"]}},
-         {"tool": "meta_creatives_create_image", "arguments": {"name": "SEL-…", "message": "<primary text>", "link": "<url>",
-          "call_to_action": {"type": "SHOP_NOW", "value": {"link": "<url>"}}}, "from_steps": {"image_hash": [0, "entity.id"]}},
-         {"tool": "meta_ads_create", "arguments": {"name": "SEL-…"}, "from_steps": {"adset_id": [2, "entity.id"], "creative_id": [3, "entity.id"]}},
-         {"tool": "meta_campaigns_set_status", "arguments": {"status": "ACTIVE"}, "from_steps": {"campaign_id": [1, "entity.id"]}},
-         {"tool": "meta_adsets_set_status", "arguments": {"status": "ACTIVE"}, "from_steps": {"adset_id": [2, "entity.id"]}},
-         {"tool": "meta_ads_set_status", "arguments": {"status": "ACTIVE"}, "from_steps": {"ad_id": [4, "entity.id"]}}]
-        The daily budget goes on the campaign (not the ad set). Arguments are the tools' own flat fields, not Meta's
-        raw object_story_spec.
-        Launching a new ad from an uploaded file (the chat lists its id): upload it with {"creative": "<id>"} —
-        image: meta_assets_upload_image, then meta_creatives_create_image with from_steps image_hash = [i, "entity.id"];
-        video: meta_assets_upload_video plus a cover image via meta_assets_upload_image, then meta_creatives_create_video
-        with from_steps video_id = [video step, "entity.id"] and image_url = [cover step, "entity.url"] (no cover:
-        ask the person for one). Then meta_campaigns_create → meta_adsets_create (campaign_id from_steps) →
-        meta_ads_create (adset_id, creative_id from_steps); to publish, finish with meta_campaigns_set_status,
-        meta_adsets_set_status and meta_ads_set_status status ACTIVE, each id from_steps. Ask for the landing link,
-        message and daily budget when the person did not give them; never invent them.
+        and fills the purchase pixel for an ad set that optimises for conversions or value.
+        Before planning a launch or a settings change, read the team's guides for it with search_brand_documents (one
+        search per topic: campaign settings, ad set structure, audience, placements, creative, pre-publish checks) and
+        build the plan from what they say and what the person asked; names, objective, audience, number of ad sets and
+        copy rules come from there, never from this description. Look up ids (cities, interests, accounts) with the read
+        tools, e.g. in the targeting of live ad sets; never guess one. In ``reason`` name the guide sections you followed
+        and every point you could not meet. Ask the person for what is missing (product, landing link, budget, text).
+        The shape of a launch, values in <> are yours to fill: [
+         {"tool": "meta_assets_upload_image", "arguments": {"creative": "<uploaded file id>"}},
+         {"tool": "meta_campaigns_create", "arguments": {"name": "<name>", "objective": "<objective>", "daily_budget": <paise>}},
+         {"tool": "meta_adsets_create", "arguments": {"name": "<name>", "optimization_goal": "<goal>",
+          "billing_event": "IMPRESSIONS", "targeting": {<Meta targeting spec>}}, "from_steps": {"campaign_id": [1, "entity.id"]}},
+         {"tool": "meta_creatives_create_image", "arguments": {"name": "<name>", "message": "<primary text>", "link": "<url>",
+          "call_to_action": {"type": "<type>", "value": {"link": "<url>"}}}, "from_steps": {"image_hash": [0, "entity.id"]}},
+         {"tool": "meta_ads_create", "arguments": {"name": "<name>"}, "from_steps": {"adset_id": [2, "entity.id"], "creative_id": [3, "entity.id"]}},
+         {"tool": "meta_campaigns_set_status", "arguments": {"status": "ACTIVE"}, "from_steps": {"campaign_id": [1, "entity.id"]}}]
+        More ad sets or ads: more steps. To publish on approval, set the campaign, every ad set and every ad ACTIVE at the
+        end. A budget goes on the campaign or on its ad sets, not both. Arguments are the tools' own flat fields, not
+        Meta's raw object_story_spec. Video: meta_assets_upload_video plus a cover via meta_assets_upload_image, then
+        meta_creatives_create_video with from_steps video_id = [video step, "entity.id"] and image_url = [cover step,
+        "entity.url"]; no cover: ask for one.
         ``summary``: one line a person reads ("Cut <campaign name> daily budget ₹20,000 → ₹15,000").
         ``reason``: the evidence (figures, normal range) behind the change.
         Returns awaiting_approval with the rupee change, already_pending, or why the MCP would refuse it.

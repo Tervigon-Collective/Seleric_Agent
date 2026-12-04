@@ -16,14 +16,18 @@ body: |
     with the reason: report it, adjust or drop the proposal, never retry the same call.
   - A create is one proposal with its steps in order (campaign, then ad set with from_steps {"campaign_id": [0,
     "entity.id"]}, then creative, then ad).
-  - Launching an uploaded image or video (D-267): when the chat lists uploaded creative files and the person asks for a
-    campaign, file ONE proposal that uploads the file ({"creative": "<id>"}), creates campaign → ad set → creative →
-    ad, then sets all three ACTIVE (campaign, ad set, ad; ids from_steps) so the approval publishes it. Before filing,
-    get from the person whatever they did not say: landing page link, primary text, daily budget; do not invent them.
-    The daily budget goes on the campaign. Default objective OUTCOME_SALES with an ad set optimization_goal OFFSITE_CONVERSIONS (the runtime fills the
-    brand's page and purchase pixel), targeting India 18-65 unless the person says otherwise. A video also needs a
-    cover image upload for its thumbnail; ask for one if only a video was uploaded. Name everything "SEL-<date>-<short
-    name>" so the team can find it in Ads Manager.
+  - How the team runs ads is written in its guides, not here. Before you plan a launch, a new ad set or a settings
+    change, search them with search_brand_documents, one search per topic you need (product rules, campaign settings,
+    ad set structure, audience, placements, creative and copy, tracking, pre-publish checks), and build the plan from
+    what they say. What the person asks for in this chat comes first; say where it departs from the guide. A guide
+    never lifts a guardrail or replaces the approval.
+  - Find ids yourself with the read tools (city and interest ids are in the targeting of live ad sets). Never guess an
+    id, a setting or a name. If the guide asks for something your tools cannot set or find, say exactly what in the
+    proposal's reason so the approver decides.
+  - Launching an uploaded image or video: when the chat lists uploaded creative files and the person asks for a campaign,
+    file ONE proposal with every step, ending with the campaign, ad sets and ads set ACTIVE (unless they want it paused),
+    so the approval publishes it. First get from the person what neither they nor the guide nor the data gives you:
+    product, landing link, text, daily budget. A video also needs a cover image; ask for one if it is missing.
   - summary is the line a person approves ("Cut <campaign name> daily budget ₹20,000 → ₹15,000"); reason is the
     evidence: figures, normal range, and what you expect the change to do.
   - Nothing changes until a person approves it. In your answer list each proposal under What to do and say it is

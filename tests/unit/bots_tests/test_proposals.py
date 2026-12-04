@@ -2,6 +2,7 @@
 
 from datetime import UTC, datetime
 
+import asyncio
 import pytest
 
 from seleric_swarm.services.bots import proposals, store
@@ -18,11 +19,27 @@ def test_account_pinned_and_runtime_args_dropped():
                     "arguments": {"campaign_id": "1", "daily_budget": 150000, "account_id": ACT}, "from_steps": {}}]
 
 
+def test_every_step_is_checked_against_the_live_tool_definitions():
+    class Client:
+        async def schemas(self):
+            return {"meta_creatives_create_image": {"properties": {"account_id": {}, "page_id": {}, "image_hash": {}, "message": {}},
+                                                    "required": ["account_id", "image_hash"]},
+                    "meta_assets_upload_image": {"properties": {"account_id": {}, "file_url": {}, "name": {}}, "required": ["account_id", "file_url"]}}
+
+    ok = [{"tool": "meta_assets_upload_image", "arguments": {"creative": "creative_x", "account_id": ACT}, "from_steps": {}},
+          {"tool": "meta_creatives_create_image", "arguments": {"message": "m", "account_id": ACT}, "from_steps": {"image_hash": [0, "entity.id"]}}]
+    asyncio.run(proposals.check_arguments(Client(), ok))
+    bad = [*ok, {"tool": "meta_creatives_create_image", "arguments": {"headline": "h", "account_id": ACT}, "from_steps": {}}]
+    with pytest.raises(proposals.ProposalError) as err:
+        asyncio.run(proposals.check_arguments(Client(), bad))
+    assert "call 3" in str(err.value) and "does not take ['headline']" in str(err.value) and "needs ['image_hash']" in str(err.value)
+
+
 @pytest.mark.parametrize("calls", [
     [],
     [{"tool": "meta_campaigns_list", "arguments": {}}],  # a read
     [{"tool": "meta_campaigns_delete", "arguments": {}}],
-    [{"tool": "meta_ads_set_status", "arguments": {}}] * 11,
+    [{"tool": "meta_ads_set_status", "arguments": {}}] * (proposals.MAX_CALLS + 1),
     [{"tool": "meta_adsets_create", "arguments": {}, "from_steps": {"campaign_id": [0, "entity.id"]}}],  # no step 0 before it
 ])
 def test_refused(calls):

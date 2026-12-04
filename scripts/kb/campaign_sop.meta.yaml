@@ -1,0 +1,154 @@
+# D-269: curated metadata for "Tilting Heads Meta Ads Campaign Setup & Management SOP" chunks.
+# Keys are the chunk ids the parser makes (section number + heading slug). ingest_campaign_sop.py refuses to run when a
+# chunk has no entry here or an entry matches no chunk, so a new SOP version is reviewed before it reaches the bank.
+document:
+  doc_id: th-meta-ads-sop
+  title: Tilting Heads Meta Ads Campaign Setup & Management SOP
+  short: TH Meta Ads SOP
+  version: "1.0"
+  effective: "2026-11-18"
+  brand_id: "20"
+  brand: tilting-heads
+  platform: meta
+  channels: [facebook, instagram]
+
+# Sibling sub-headings stored as one chunk (they only make sense together).
+groups:
+  07-pre-publish-checklist: [07-campaign, 07-ad-sets, 07-ads]
+  10-reporting-rhythm: [10-daily, 10-weekly, 10-monthly]
+
+# phase: eligibility | setup | qa | monitoring | optimisation | reporting | governance
+# level: product | campaign | adset | ad | account
+# tools: the Seleric MCP write tools this chunk governs (what propose_ad_change should check against it)
+chunks:
+  00-overview:
+    phase: [governance]
+    level: [account]
+    topics: [scope, escalation]
+    tools: []
+  01-product-eligibility:
+    phase: [eligibility]
+    level: [product]
+    topics: [eligibility, category, margin, seasonality, stock]
+    tools: [meta_campaigns_create]
+  02-step-01-campaign-objective-and-naming:
+    phase: [setup]
+    level: [campaign]
+    topics: [objective, buying-type, naming]
+    tools: [meta_campaigns_create]
+  02-step-02-campaign-level-settings:
+    phase: [setup]
+    level: [campaign]
+    topics: [objective, budget, bid-strategy, catalogue]
+    tools: [meta_campaigns_create, meta_campaigns_update_budget]
+  03-standard-ad-set-structure:
+    phase: [setup]
+    level: [adset]
+    topics: [adset-structure, age, gender, audience]
+    tools: [meta_adsets_create]
+  03-step-03-conversion-and-customer-lifecycle:
+    phase: [setup]
+    level: [adset]
+    topics: [optimisation-goal, conversion-event, pixel, attribution]
+    tools: [meta_adsets_create]
+  03-step-04-geographic-audience:
+    phase: [setup]
+    level: [adset]
+    topics: [targeting, geo, cities]
+    tools: [meta_adsets_create]
+  03-step-05-language-custom-audiences-and-age:
+    phase: [setup]
+    level: [adset]
+    topics: [targeting, language, age, custom-audiences]
+    tools: [meta_adsets_create]
+  03-step-06-detailed-targeting-interests:
+    phase: [setup]
+    level: [adset]
+    topics: [targeting, interests, audience-overlap]
+    tools: [meta_adsets_create]
+  04-step-07-manual-placements-for-static-and-video-ads:
+    phase: [setup]
+    level: [adset]
+    topics: [placements]
+    tools: [meta_adsets_create]
+  04-step-08-catalogue-ads:
+    phase: [setup]
+    level: [adset]
+    topics: [placements, catalogue]
+    tools: [meta_adsets_create]
+  04-step-09-advantage-placements:
+    phase: [setup]
+    level: [adset]
+    topics: [placements, advantage-plus, previews]
+    tools: [meta_adsets_create]
+  05-step-10-icp-pet-parent:
+    phase: [setup]
+    level: [adset]
+    topics: [adset-structure, gender]
+    tools: [meta_adsets_create]
+  06-step-11-ad-naming-and-identity:
+    phase: [setup]
+    level: [ad]
+    topics: [naming, identity, instagram]
+    tools: [meta_ads_create, meta_creatives_create_image, meta_creatives_create_video]
+  06-step-12-creative-source-and-ad-format:
+    phase: [setup]
+    level: [ad]
+    topics: [creative, catalogue, multi-advertiser]
+    tools: [meta_assets_upload_image, meta_assets_upload_video, meta_creatives_create_image, meta_creatives_create_video]
+  06-step-13-website-destination:
+    phase: [setup]
+    level: [ad]
+    topics: [destination, product-url]
+    tools: [meta_creatives_create_image, meta_creatives_create_video]
+  06-step-14-ad-copy-and-cta:
+    phase: [setup]
+    level: [ad]
+    topics: [copy, headline, cta]
+    tools: [meta_creatives_create_image, meta_creatives_create_video]
+  06-step-15-automated-creative-features:
+    phase: [setup]
+    level: [ad]
+    topics: [creative-automation, advantage-plus]
+    tools: [meta_creatives_create_image, meta_creatives_create_video]
+  06-step-16-tracking:
+    phase: [setup]
+    level: [adset, ad]
+    topics: [tracking, pixel, utm]
+    tools: [meta_adsets_create, meta_ads_create]
+  07-pre-publish-checklist:
+    phase: [qa]
+    level: [campaign, adset, ad]
+    topics: [checklist, publishing-gate]
+    tools: [meta_campaigns_create, meta_adsets_create, meta_creatives_create_image, meta_creatives_create_video,
+            meta_ads_create, meta_campaigns_set_status, meta_adsets_set_status, meta_ads_set_status]
+  08-daily-campaign-monitoring:
+    phase: [monitoring]
+    level: [campaign]
+    topics: [metrics, roas, cpa, contribution]
+    tools: []
+  09-performance-management-decision-matrix:
+    phase: [optimisation]
+    level: [campaign, adset, ad]
+    topics: [diagnosis, scaling, pause]
+    tools: [meta_campaigns_set_status, meta_adsets_set_status, meta_ads_set_status, meta_campaigns_update_budget]
+  10-reporting-rhythm:
+    phase: [reporting]
+    level: [campaign]
+    topics: [reporting]
+    tools: []
+  10-daily-report-template:
+    phase: [reporting]
+    level: [campaign]
+    topics: [reporting, roas]
+    tools: []
+  10-approval-boundaries:
+    phase: [governance]
+    level: [account]
+    topics: [approval, budget, bid-strategy, targeting]
+    tools: [meta_campaigns_update_budget, meta_campaigns_update, meta_adsets_update, meta_campaigns_set_status]
+  11-key-operational-safeguards:
+    phase: [governance]
+    level: [account]
+    topics: [safeguards, contribution, previews]
+    tools: []

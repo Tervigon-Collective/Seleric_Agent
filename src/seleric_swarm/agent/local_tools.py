@@ -166,7 +166,7 @@ def _tracked(state: TurnState, fn: Any, *, raises_effort: bool = False, quotable
 ANALYSIS_TOOLS = frozenset({
     "diagnose_metric_change", "break_down_metric", "forecast_metrics", "explore_data",
     "run_python", "show_chart", "show_table", "audit_entities", "business_snapshot",
-    "get_open_findings", "recall_bot_insights", "escalate",
+    "get_open_findings", "recall_bot_insights", "search_brand_documents", "escalate",
     "build_report_pdf", "build_report_xlsx",
 })
 
@@ -377,8 +377,9 @@ def build_local_tools(state: TurnState, *, snapshot_loader: Any = None, is_cance
         }
 
     async def search_brand_documents(ctx: RunContext[SelericDeps], query: str) -> dict[str, Any]:
-        """Search documents the team uploaded for the brand (SOPs, briefs, report formats, brand notes) and platform-wide
-        ones; returns matching passages. Use when the question is about how the team works or what a document says.
+        """Search the team's guides and documents (SOPs, playbooks, briefs, report formats, brand notes); returns matching
+        passages. Use when the question is about how the team works or what a document says, and before planning work the
+        team may have a guide for (launching or changing ads, reporting). Search once per topic you need.
         Context only: figures always come from the data tools."""
         from seleric_swarm.config.settings import get_settings
         from seleric_swarm.services.bots import hindsight
@@ -401,7 +402,7 @@ def build_local_tools(state: TurnState, *, snapshot_loader: Any = None, is_cance
     reports = build_report_tools(state)
     mail = build_email_tools(state, is_cancelled=is_cancelled or (lambda: False), figures=figures or (lambda: list(state.payloads)))
     keep = (lambda fn: True) if only is None else (lambda fn: fn.__name__ in only)
-    # Documents and bot learnings are never evidence for a figure; search_brand_documents is chat-only (bots recall in brief).
+    # Documents and bot learnings are never evidence for a figure; neither are the team's guides.
     # Report files are also unquoted: their bytes are for delivery, not citations.
     unquoted = [*mail, *reports, search_brand_documents, recall_bot_insights]
     return [*(_tracked(state, fn, raises_effort=fn is diagnosis.diagnose_metric_change) for fn in [*helpers, *own] if keep(fn)),
