@@ -565,7 +565,16 @@ async def run_v3_mission(
                 brand_id=scoped_brand, meta_account_id=scoped_account,
             )
             if not bot_brief and not str(owner_user_id or "").startswith("bot:"):
-                local_tools = (*local_tools, *await _chat_ad_tools(thread_id, owner_user_id, scoped_brand))
+                ad_tools = await _chat_ad_tools(thread_id, owner_user_id, scoped_brand)
+                if ad_tools:
+                    from seleric_swarm.agent.loop import TurnPolicy
+                    from seleric_swarm.services.bots.creatives import UPLOADS
+                    from seleric_swarm.services.bots.proposals import chat_lookups
+
+                    local_tools = (*local_tools, *ad_tools)
+                    defs = await _tool_definitions(mcp, tuple(sorted({*extra_tools, *chat_lookups()})))
+                    if policy is None and UPLOADS in query:  # planning a launch reads guides and looks up many ids
+                        policy = TurnPolicy(max_steps=20, max_tool_calls=60, budget_s=480)
             loop_result = await asyncio.wait_for(
                 run_turn(
                     deps=deps,

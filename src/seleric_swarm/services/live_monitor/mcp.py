@@ -34,8 +34,8 @@ class McpClient:
         return await self._t.call_tool(tool, arguments)
 
     async def schemas(self) -> dict[str, dict[str, Any]]:
-        """Each live tool's input schema, by tool name."""
-        return {t["name"]: t.get("inputSchema") or {} for t in await self._t.list_tools()}
+        """Each live tool's input schema with its description, by tool name."""
+        return {t["name"]: {**(t.get("inputSchema") or {}), "description": t.get("description") or ""} for t in await self._t.list_tools()}
 
     async def call(self, tool: str, arguments: dict[str, Any]) -> dict[str, Any]:
         out = await self.raw(tool, arguments)

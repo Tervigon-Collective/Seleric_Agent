@@ -62,11 +62,11 @@ TOOLS = (
 )
 
 # Live ad-platform reads a bot may opt into (D-244). Callable through the gateway, but the model only
-# sees the ones the running bot lists (agent/mcp_toolset.tool_defs ``extra``); chat never gets them.
+# sees the ones the running bot lists (agent/mcp_toolset.tool_defs ``extra``); chat gets only the approval skill's lookups.
 ADS_READ_TOOLS = (
     "meta_insights_live", "meta_accounts_list", "meta_accounts_get",
     "meta_campaigns_list", "meta_campaigns_get", "meta_adsets_list", "meta_adsets_get",
-    "meta_ads_list", "meta_ads_get",
+    "meta_ads_list", "meta_ads_get", "meta_targeting_search", "meta_identities_list",
     "google_campaigns_list", "google_campaigns_get", "google_query_gaql",
 )
 

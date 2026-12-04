@@ -90,7 +90,8 @@ def test_propose_tool_allowed_but_no_write_tool():
 
 
 def test_actions_skill_brings_only_the_propose_tool():
-    assert store.skill_library()["meta_ads_actions"]["tools"] == [proposals.TOOL]
+    assert store.skill_library()["meta_ads_actions"]["tools"] == [proposals.TOOL, *proposals.chat_lookups()]
+    assert set(proposals.chat_lookups()) <= store.READ_TOOLS
 
 
 # ---------------------------------------------------------------- D-267 launches from uploaded files

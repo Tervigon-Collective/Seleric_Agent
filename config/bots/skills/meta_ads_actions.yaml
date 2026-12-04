@@ -5,6 +5,8 @@ name: Meta Ads changes (approval)
 summary: Files budget, status, settings, targeting and create changes on Meta (including new ads from uploaded images/videos) for a named person to approve.
 tools:
   - propose_ad_change
+  - meta_targeting_search
+  - meta_identities_list
 body: |
   When your analysis shows a Meta change is worth making, file it with propose_ad_change, one proposal per change.
 
@@ -21,7 +23,8 @@ body: |
     ad set structure, audience, placements, creative and copy, tracking, pre-publish checks), and build the plan from
     what they say. What the person asks for in this chat comes first; say where it departs from the guide. A guide
     never lifts a guardrail or replaces the approval.
-  - Find ids yourself with the read tools (city and interest ids are in the targeting of live ad sets). Never guess an
+  - See what each write tool can set with ad_change_settings, and set everything the guide asks for that a tool takes.
+  - Find ids yourself: cities and interests with meta_targeting_search, the Instagram account with meta_identities_list. Never guess an
     id, a setting or a name. If the guide asks for something your tools cannot set or find, say exactly what in the
     proposal's reason so the approver decides.
   - Launching an uploaded image or video: when the chat lists uploaded creative files and the person asks for a campaign,

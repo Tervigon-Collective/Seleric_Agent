@@ -22,6 +22,9 @@ KEY_RE = re.compile(r"^(creative|attachment)_[0-9a-zA-Z_-]{6,64}$")
 UPLOAD_TOOLS = {"meta_assets_upload_image": "image/", "meta_assets_upload_video": "video/"}
 
 
+UPLOADS = "[Uploaded creative files in this chat"  # starts the line describe() adds to a turn
+
+
 class CreativeError(ValueError):
     pass
 
@@ -115,5 +118,5 @@ def describe(files: list[dict[str, Any]]) -> str:
     if not usable:
         return ""
     names = "; ".join(f"{f['key']} ({f['content_type']}, {f['filename']})" for f in usable)
-    return (f"\n\n[Uploaded creative files in this chat — pass the id as 'creative' to meta_assets_upload_image / "
+    return (f"\n\n{UPLOADS} — pass the id as 'creative' to meta_assets_upload_image / "
             f"meta_assets_upload_video inside propose_ad_change: {names}]")

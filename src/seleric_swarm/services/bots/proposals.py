@@ -71,7 +71,7 @@ def normalise(call: dict[str, Any]) -> dict[str, Any]:
 def brand_defaults(args: dict[str, Any], tool: str) -> dict[str, Any]:
     """The brand's Facebook page and purchase pixel (META_PAGE_ID / META_PIXEL_ID), so the model need not know them."""
     page, pixel = os.getenv("META_PAGE_ID", ""), os.getenv("META_PIXEL_ID", "")
-    if tool in CREATIVE_TOOLS and page and not args.get("page_id"):
+    if tool in CREATIVE_TOOLS and page:  # always the brand's own page: the ad account can also publish as other brands
         args["page_id"] = page
     if (tool == "meta_adsets_create" and pixel and not args.get("promoted_object")
             and args.get("optimization_goal") in CONVERSION_GOALS):
@@ -335,11 +335,11 @@ def build(bot: dict[str, Any], run_id: str | None, account_id: str, client_facto
         Budgets are MINOR units (paise): ₹1,500 = 150000. Creates are always made PAUSED.
         Do not pass brand_id, account_id, page_id or file_url: the runtime sets the account and the brand's page,
         and fills the purchase pixel for an ad set that optimises for conversions or value.
-        Before planning a launch or a settings change, read the team's guides for it with search_brand_documents (one
+        Before planning a launch or a settings change, call ad_change_settings for the tools you will use, and read the team's guides for it with search_brand_documents (one
         search per topic: campaign settings, ad set structure, audience, placements, creative, pre-publish checks) and
         build the plan from what they say and what the person asked; names, objective, audience, number of ad sets and
-        copy rules come from there, never from this description. Look up ids (cities, interests, accounts) with the read
-        tools, e.g. in the targeting of live ad sets; never guess one. In ``reason`` name the guide sections you followed
+        copy rules come from there, never from this description. Look up ids: cities and interests with
+        meta_targeting_search, the Instagram account with meta_identities_list; never guess one. In ``reason`` name the guide sections you followed
         and every point you could not meet. Ask the person for what is missing (product, landing link, budget, text).
         The shape of a launch, values in <> are yours to fill: [
          {"tool": "meta_assets_upload_image", "arguments": {"creative": "<uploaded file id>"}},
@@ -370,7 +370,28 @@ def build(bot: dict[str, Any], run_id: str | None, account_id: str, client_facto
                 await client.aclose()
         return json.dumps(out, default=str)
 
-    return [propose_ad_change]
+    async def ad_change_settings(ctx: RunContext[SelericDeps], tools: list[str]) -> str:
+        """What the Meta write tools named in ``tools`` accept right now: every setting you can use in propose_ad_change.
+        Read it before planning a create or a settings change, so each thing the guide asks for is set where a tool can."""
+        client = _client()
+        if client is None:
+            return json.dumps({"available": False, "reason": "Seleric MCP is not configured"})
+        try:
+            schemas = await client.schemas()
+        except Exception as exc:
+            return json.dumps({"available": False, "reason": type(exc).__name__})
+        finally:
+            await client.aclose()
+        return json.dumps({t: {"about": schemas[t]["description"], "required": schemas[t].get("required") or [],
+                               "settings": {k: v for k, v in (schemas[t].get("properties") or {}).items() if k not in RUNTIME_ARGS}}
+                           for t in tools if t in META_WRITE_TOOLS and t in schemas})
+
+    return [propose_ad_change, ad_change_settings]
+
+
+def chat_lookups() -> tuple[str, ...]:
+    """The read tools the approval skill needs to find ids; the main chat gets them with propose_ad_change."""
+    return tuple(t for t in store.skill_library()["meta_ads_actions"]["tools"] if t != TOOL)
 
 
 def for_chat(thread_id: str | None, owner_user_id: str | None, brand_id: str | None) -> list[Any]:
