@@ -7,6 +7,7 @@ No fixed report outline: the caller supplies title + body markdown or query ids.
 from __future__ import annotations
 
 import re
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +26,8 @@ _SAFE = re.compile(r"[^A-Za-z0-9._-]+")
 PDF_MIME = "application/pdf"
 XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 _HEAD = FontFace(emphasis="BOLD", fill_color=(228, 232, 238))
+# D-268: blocks computed in code that a run puts into its PDF verbatim; the model writes only the marker line
+PDF_INSERTS: ContextVar[dict[str, str]] = ContextVar("pdf_inserts", default={})
 
 
 def _slug(title: str, fallback: str) -> str:
@@ -158,8 +161,8 @@ def markdown_to_pdf(title: str, body: str) -> bytes:
     pdf.ln(2)
     pdf.set_font(pdf.family, size=10)
     # a quoted block ("> | a | b |") is printed as its content: models quote copied tables
-    lines = [ln.lstrip()[1:].lstrip() if ln.lstrip().startswith(">") else ln
-             for ln in (body or "").replace("\r\n", "\n").split("\n")]
+    body = (body or "").replace("\r\n", "\n").replace("\u200b", "").replace("\ufeff", "")
+    lines = [ln.lstrip()[1:].lstrip() if ln.lstrip().startswith(">") else ln for ln in body.split("\n")]
     i = 0
     while i < len(lines):
         line = lines[i].rstrip()
@@ -206,6 +209,13 @@ def build_report_tools(state: TurnState) -> list[Any]:
         """
         del ctx  # figures already baked into body_markdown by the model
         name = f"{_slug(title, 'report')}.pdf"
+        missing = [k for k in PDF_INSERTS.get() if k not in (body_markdown or "")]
+        if missing:
+            return ToolResult(success=False, retryable=True, error_code="REPORT_PDF",
+                              summary=f"Put a line containing only {missing[0]} where that block belongs; the system "
+                                      "inserts the computed block there. Then build again.")
+        for marker, block in PDF_INSERTS.get().items():
+            body_markdown = body_markdown.replace(marker, block)
         try:
             content = markdown_to_pdf(title, body_markdown)
         except Exception as exc:

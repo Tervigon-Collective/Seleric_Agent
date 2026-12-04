@@ -288,7 +288,7 @@ def _changed_keys(before: dict[str, Any] | None, after: dict[str, Any] | None) -
 
 async def impact(mcp: Any, prev: dict[str, Any] | None, live: dict[str, Any], account: str,
                  now: datetime | None = None) -> tuple[str, dict[str, Any]]:
-    """Markdown impact section for the previous brief's decisions and every live change since, plus its data."""
+    """PDF-ready markdown impact block for the previous brief's decisions and every live change since, plus its data."""
     if prev is None:
         return "", {}
     now = (now or datetime.now(UTC)).astimezone(IST)
@@ -432,9 +432,8 @@ async def impact(mcp: Any, prev: dict[str, Any] | None, live: dict[str, Any], ac
             lines.append(f"{ent}: no Meta or Google campaign is named this, so it has no row of its own; "
                          "judge it on the platform rows.")
     text_out = (
-        "IMPACT SINCE THE LAST BRIEF (computed in code: copy this table and these lines verbatim onto the tracking page, "
-        "then explain them; never recompute or round them differently):\n" + HEAD + "\n" + "\n".join(rows) + "\n\n- "
-        + "\n- ".join(lines) + "\n\nHow to read: hours are IST clock hours from the hour of the decision or of the live "
+HEAD + "\n" + "\n".join(rows) + "\n\n- "
+        + "\n- ".join(lines) + "\n\n*How to read:* hours are IST clock hours from the hour of the decision or of the live "
         "change (Meta's own change time) through the last complete hour; 'vs before' = the same number of hours just "
         "before; 'vs yday' = the same hours yesterday; 'usual' orders = the 7-day average for these hours. Meta delivery "
         "is live from Meta (minutes behind, may be revised); Google spend comes from the warehouse (about an hour "

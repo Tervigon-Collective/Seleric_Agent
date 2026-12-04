@@ -145,3 +145,20 @@ def test_markdown_to_pdf_quoted_table_renders_as_table() -> None:
     # same document but the timestamp: the quote marks are gone and the table is a table
     assert len(markdown_to_pdf("T", quoted)) == len(markdown_to_pdf("T", plain))
     assert len(markdown_to_pdf("T", quoted)) != len(markdown_to_pdf("T", "x" + plain))
+
+
+def test_build_report_pdf_inserts_computed_block_at_marker() -> None:
+    from seleric_swarm.agent.report_tools import PDF_INSERTS
+
+    state = TurnState()
+    build_pdf = build_report_tools(state)[0]
+    token = PDF_INSERTS.set({"[[IMPACT]]": "| Campaign | Spend |\n|---|---:|\n| CrabDash | ₹163 |"})
+    try:
+        refused = asyncio.run(build_pdf(None, "T", "## Impact\nno marker here"))
+        assert not refused.success and "[[IMPACT]]" in refused.summary and not state.attachments
+        done = asyncio.run(build_pdf(None, "T", "## Impact\n[[IMPACT]]\nText after."))
+        assert done.success and len(state.attachments) == 1
+    finally:
+        PDF_INSERTS.reset(token)
+    plain = markdown_to_pdf("T", "## Impact\n| Campaign | Spend |\n|---|---:|\n| CrabDash | ₹163 |\nText after.")
+    assert len(state.attachments[0].content) == len(plain)  # the block, rendered as a real table
