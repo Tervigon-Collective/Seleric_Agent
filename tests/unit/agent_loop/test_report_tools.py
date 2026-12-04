@@ -125,3 +125,15 @@ def test_delivery_attaches_files_when_present_and_html_only_when_not() -> None:
     assert rows2[1]["outcome"] == "completed" and "brief.pdf" in rows2[1]["summary"]
     assert fake.sent[1].attachments[0].name == "brief.pdf"
     assert build_workbook([Dataset(name="X", columns=[Column("a", "A")], rows=[{"a": 1}])])[:2] == b"PK"
+
+
+def test_markdown_to_pdf_table_never_splits_a_word(tmp_path) -> None:
+    import subprocess
+    from pathlib import Path
+
+    head = "| Latest Friday snapshot, not hour-aligned | Gross sales | Ad spend | Spend ratio | Orders | Average order | Sales excl. returns | Contribution after ads |"
+    body = head + "\n|---|---|---|---|---|---|---|---|\n| Around 14:11 IST | ₹46,516 | ₹26,554 | 57.1% | 19 | ₹2,448 | ₹44,132 | −₹674 |\n"
+    path = Path(tmp_path) / "t.pdf"
+    path.write_bytes(markdown_to_pdf("T", body))
+    text = subprocess.check_output(["pdftotext", "-layout", str(path), "-"], text=True)
+    assert "₹26,554" in text and "Orders" in text and "Orde" not in text.replace("Orders", "")

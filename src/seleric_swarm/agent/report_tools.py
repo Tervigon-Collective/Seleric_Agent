@@ -120,12 +120,22 @@ def _table(pdf: _Report, lines: list[str]) -> None:
         return
     ncol = max(len(r) for r in rows)
     rows = [r + [""] * (ncol - len(r)) for r in rows]
-    # Column widths follow the longest cell, capped so one long name cannot squeeze the figures.
-    weight = [min(max(len(r[i].replace("*", "")) for r in rows), 38) + 3 for i in range(ncol)]
     align = ["RIGHT" if i and all(_numeric(r[i]) for r in rows[1:] if r[i]) else "LEFT" for i in range(ncol)]
+    pdf.set_font(pdf.family, "B", 8.5 if ncol <= 6 else 7.5)  # bold: the widest a word gets (headings)
+    # A column is never narrower than its longest word ("₹26,554" or "Orders" must not split); the rest of the page
+    # width goes by the longest cell, capped so one long name cannot squeeze the figures.
+    floor = [max(pdf.get_string_width(pdf.text_of(w)) for r in rows for w in (r[i].replace("*", "").split() or [""])) + 4
+             for i in range(ncol)]
+    weight = [min(max(len(r[i].replace("*", "")) for r in rows), 38) + 3 for i in range(ncol)]
+    page = pdf.w - pdf.l_margin - pdf.r_margin
+    widths = [page * w / sum(weight) for w in weight]
+    short = sum(max(f - w, 0) for f, w in zip(floor, widths))
+    slack = sum(max(w - f, 0) for f, w in zip(floor, widths))
+    if short and slack:  # take the shortfall from columns with room, in proportion to their room
+        widths = [f if w < f else w - (w - f) * min(short / slack, 1) for f, w in zip(floor, widths)]
     pdf.set_font(pdf.family, "", 8.5 if ncol <= 6 else 7.5)
     pdf.set_x(pdf.l_margin)
-    with pdf.table(col_widths=weight, text_align=align, borders_layout="HORIZONTAL_LINES", line_height=5.4,
+    with pdf.table(col_widths=widths, width=sum(widths), text_align=align, borders_layout="HORIZONTAL_LINES", line_height=5.4,
                    headings_style=_HEAD, cell_fill_color=(246, 246, 246), cell_fill_mode="ROWS",
                    markdown=True, padding=(1.2, 1.5)) as table:
         for r in rows:
