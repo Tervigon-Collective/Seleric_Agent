@@ -180,15 +180,15 @@ def measure(series: dict[tuple[str, int], dict[str, float]], today: str, past: l
 
 
 def describe(name: str, change: str, m: dict[str, Any], hours: str, decision: dict[str, Any] | None,
-             sales_ok: bool = True) -> tuple[str, str]:
-    """One table row and one reading line. A failed Shopify read shows n/a, never 0."""
+             no_orders: str = "") -> tuple[str, str]:
+    """One table row and one reading line. ``no_orders`` = why orders cannot be read for these hours; never shown as 0."""
     a, y, w, b = m["now"], m["yesterday"], m["avg7"], m["before"]
     cpc = _rs(a["spend"] / a["clicks"]) if a["clicks"] else "—"
-    orders = f"{int(a['orders'])} ({w['orders']:.1f})" if sales_ok else "n/a"
+    orders = "pending" if no_orders else f"{int(a['orders'])} ({w['orders']:.1f})"
     row = (f"| {name} | {change} | {hours} | {_rs(a['spend'])} | {_pct(a['spend'], b['spend']) if b else '—'} | "
            f"{_pct(a['spend'], y['spend'])} | {int(a['clicks'])} | {cpc} | {orders} | "
-           f"{_rs(a['sales']) if sales_ok else 'n/a'} |")
-    said = ["orders: " + (poisson_read(a["orders"], w["orders"]) if sales_ok else "n/a (Shopify read failed)")]
+           f"{'pending' if no_orders else _rs(a['sales'])} |")
+    said = ["orders: " + (no_orders or poisson_read(a["orders"], w["orders"]))]
     cur, prop = (decision or {}).get("current"), (decision or {}).get("proposed")
     if change == "none" and cur and prop is not None and float(prop) < float(cur):
         said.append(f"change not made: about {_rs(a['spend'] * (1 - float(prop) / float(cur)))} spent that it would "
@@ -201,7 +201,8 @@ HEAD = ("| Campaign | Live change | Hours (IST) | Spend | vs hours before | vs s
 HOW = ("**How to read:** Meta campaigns only. Hours are IST, from the last brief (or Meta's own change time) to the "
        "last complete hour; (part) = the current hour so far, its comparisons pro-rated to the same minutes. Spend, "
        "clicks and CPC are live from Meta (may be revised). Orders and sales are Shopify orders credited to the "
-       "campaign (sales incl. GST); (usual) = the 7-day average for the same hours.")
+       "campaign (sales incl. GST); (usual) = the 7-day average for the same hours; 'pending' = order data, which "
+       "arrives hours late, has not reached those hours yet (not zero orders).")
 
 
 def _hour_key(stamp: str) -> tuple[str, int]:
@@ -313,12 +314,17 @@ async def impact(mcp: Any, prev: dict[str, Any] | None, live: dict[str, Any], ac
             add(entity or f"id={r['campaign_id']}", when, spend=_f(r.get("spend")),
                 impressions=_f(r.get("impressions")), clicks=_f(r.get("clicks")))
     sales_ok, notes = True, []
+    # Orders load in late batches. The newest order seen today (any platform) is the watermark: only hours before its
+    # hour are complete. shortcut: a true lull also reads pending; use a load timestamp once the MCP exposes one.
+    newest = -1
     by_name = {_norm(names[k]): k for k in keys}
     try:
         for r in await _cube_hourly(mcp, ["total_sales", "payment_orders"], since, until, ["campaign_name", "ad_platform"]):
+            when = _hour_key(r["order_created_at.hour"])
+            if when[0] == until and _f(r.get("payment_orders")) > 0:
+                newest = max(newest, when[1])
             if str(r.get("ad_platform") or "").casefold() != "meta":
                 continue
-            when = _hour_key(r["order_created_at.hour"])
             vals = {"sales": _f(r.get("total_sales")), "orders": _f(r.get("payment_orders"))}
             add(META_ALL, when, **vals)
             if key := by_name.get(_norm(r.get("campaign_name") or "")):
@@ -337,7 +343,9 @@ async def impact(mcp: Any, prev: dict[str, Any] | None, live: dict[str, Any], ac
             frac = max(now.minute, 1) / 60
             hours = f"{after[0]:02d}:00–{after[0]:02d}:{now.minute:02d} (part)"
             m = {k: (v if k == "now" or v is None else {f: x * frac for f, x in v.items()}) for k, v in m.items()}
-        row, said = describe(label, change, m, hours, decision, sales_ok)
+        no_orders = ("not available (Shopify read failed)" if not sales_ok else
+                     "" if after[-1] < newest else "pending, order data has not reached these hours yet")
+        row, said = describe(label, change, m, hours, decision, no_orders)
         rows.append(row)
         lines.append(said)
         data[label] = {"hours": hours, "change": change, **m}
