@@ -147,3 +147,11 @@ def test_budgeted_campaign_gets_no_cap_bid_strategy():
                                                                        "bid_strategy": "COST_CAP"}}], ACT)
     assert out[0]["arguments"]["bid_strategy"] == "LOWEST_COST_WITHOUT_CAP"
     assert out[1]["arguments"]["bid_strategy"] == "COST_CAP"
+
+
+def test_a_refusal_shows_the_platforms_own_explanation():
+    from seleric_swarm.services.live_monitor import actions
+
+    env = {"error": {"message": "Invalid parameter", "details": {"user_message": "standard enhancements has been deprecated"}}}
+    assert actions._error_text(env) == "standard enhancements has been deprecated"
+    assert actions._error_text({"error": {"message": "Invalid parameter", "details": None}}) == "Invalid parameter"

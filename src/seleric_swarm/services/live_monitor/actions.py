@@ -49,7 +49,8 @@ def _dig(obj: Any, path: str) -> Any:
 
 def _error_text(env: dict[str, Any]) -> str:
     err = env.get("error") or {}
-    return str(err.get("message") or env.get("message") or err.get("code") or "the MCP refused the change")
+    why = (err.get("details") or {}).get("user_message")  # the platform's own explanation; "message" is often "Invalid parameter"
+    return str(why or err.get("message") or env.get("message") or err.get("code") or "the MCP refused the change")
 
 
 def _load_finding(conn: Any, finding_id: str) -> dict[str, Any]:
