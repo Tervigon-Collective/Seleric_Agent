@@ -26,6 +26,8 @@ export const ALLOWED_ATTACHMENT_TYPES = new Set([
   "image/jpeg",
   "image/png",
   "image/webp",
+  "video/mp4", // D-267: ad creatives
+  "video/quicktime",
 ]);
 
 export function validateAttachment(file: File): void {

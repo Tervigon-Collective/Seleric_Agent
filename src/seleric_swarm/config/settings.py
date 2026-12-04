@@ -47,7 +47,8 @@ class Settings(BaseSettings):
     blob_local_path: str = ".data/attachments"
     attachment_max_size_bytes: int = 25 * 1024 * 1024
     attachment_allowed_mime_types: str = (
-        "application/json,application/pdf,text/csv,text/plain,image/jpeg,image/png,image/webp"
+        "application/json,application/pdf,text/csv,text/plain,image/jpeg,image/png,image/webp,"
+        "video/mp4,video/quicktime"  # D-267 ad creatives
     )
     minio_endpoint: str = ""
     minio_access_key: str = ""

@@ -3,7 +3,7 @@
  * Hindsight + what it learned) · Schedules (when it runs, what to do, in what layout, to whom) · Chat · Advanced. */
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { cn } from "cn";
-import { ChevronLeftIcon, PlayIcon, PlusIcon } from "../icons";
+import { ChevronLeftIcon, PaperclipIcon, PlayIcon, PlusIcon } from "../icons";
 import { SafeContent } from "../SafeContent";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -11,7 +11,7 @@ import { Input } from "@/components/ui/input";
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
-import { botsApi, type Bot, type BotRun, type BotSkill, type BotTrigger, type KnowledgeDoc, type LibrarySkill, type MemoryBank, type MemoryItem, type TriggerKind } from "../../api/bots";
+import { botsApi, type Bot, type BotCreative, type BotRun, type BotSkill, type BotTrigger, type KnowledgeDoc, type LibrarySkill, type MemoryBank, type MemoryItem, type TriggerKind } from "../../api/bots";
 import { useBotsStore } from "../../stores/bots";
 
 export const when = (iso: string | null | undefined) =>
@@ -597,11 +597,33 @@ function OtherTriggers({ bot }: { bot: Bot }) {
 
 /* ------------------------------------------------------------------ Chat */
 
-function Chat({ chat }: { chat: BotRun[] }) {
+const CREATIVE_TYPES = "image/jpeg,image/png,image/webp,video/mp4,video/quicktime";
+
+function Chat({ botId, chat }: { botId: string; chat: BotRun[] }) {
   const ask = useBotsStore((s) => s.ask);
   const busy = useBotsStore((s) => s.busy);
   const [text, setText] = useState("");
-  const send = () => { if (text.trim()) { void ask(text); setText(""); } };
+  const [files, setFiles] = useState<BotCreative[]>([]);
+  const [uploading, setUploading] = useState<string | null>(null);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const picker = useRef<HTMLInputElement>(null);
+  const send = () => { if (text.trim()) { void ask(text); setText(""); setFiles([]); } };
+  // D-267: the file is uploaded (and virus-scanned) at once; the bot sees this chat's recent uploads on every turn.
+  const upload = async (file: File | undefined) => {
+    if (!file) return;
+    setUploading(file.name);
+    setUploadError(null);
+    try {
+      const saved = await botsApi.uploadCreative(botId, file);
+      setFiles((f) => [...f, saved]);
+      if (!text.trim()) setText(`Make a Meta campaign with ${saved.filename} and publish it.`);
+    } catch (e) {
+      setUploadError(e instanceof Error ? e.message : "Upload failed");
+    } finally {
+      setUploading(null);
+      if (picker.current) picker.current.value = "";
+    }
+  };
   return (
     <div className="flex flex-col gap-3">
       <ol className="m-0 flex list-none flex-col gap-3 p-0">
@@ -616,10 +638,23 @@ function Chat({ chat }: { chat: BotRun[] }) {
         ))}
         {!chat.length && <li className="text-sm text-muted-foreground">Ask it anything. You can also say “every Monday at 9, email me the weekly Meta report”: it sets the schedule up itself and tells you what it changed.</li>}
       </ol>
+      {(files.length > 0 || uploading || uploadError) && (
+        <div className="flex flex-wrap items-center gap-2 text-xs" role="status">
+          {files.map((f) => <span key={f.key} className="rounded-md border px-2 py-0.5">{f.filename} · ready</span>)}
+          {uploading && <span className="text-muted-foreground">Uploading {uploading}…</span>}
+          {uploadError && <span className="text-destructive">{uploadError}</span>}
+        </div>
+      )}
       <div className="flex gap-2">
+        <input ref={picker} type="file" accept={CREATIVE_TYPES} className="hidden" aria-hidden tabIndex={-1}
+          onChange={(e) => void upload(e.target.files?.[0])} />
+        <Button variant="ghost" size="icon" aria-label="Upload an image or video for an ad" title="Upload an image or video for an ad"
+          className="pointer-coarse:size-11" disabled={uploading !== null} onClick={() => picker.current?.click()}>
+          <PaperclipIcon />
+        </Button>
         <Textarea aria-label="Message the bot" value={text} rows={2} onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } }} />
-        <Button disabled={busy || !text.trim()} onClick={send}>Send</Button>
+        <Button disabled={busy || uploading !== null || !text.trim()} onClick={send}>Send</Button>
       </div>
     </div>
   );
@@ -695,7 +730,7 @@ export function BotSettingsPage({ bot, section, onSection, onBack, onDeleted }: 
   const current = SECTIONS.find((s) => s.key === section) ?? SECTIONS[0];
   const body = useMemo(() => ({
     goal: <Goal bot={bot} />, skills: <Skills bot={bot} />, knowledge: <Knowledge bot={bot} />,
-    schedules: <Schedules bot={bot} />, chat: <Chat chat={chat} />, advanced: <Advanced bot={bot} onDeleted={onDeleted} />,
+    schedules: <Schedules bot={bot} />, chat: <Chat botId={bot.bot_id} chat={chat} />, advanced: <Advanced bot={bot} onDeleted={onDeleted} />,
   }[current.key]), [current.key, bot, chat, onDeleted]);
   return (
     <div className="min-h-0 flex-1 overflow-y-auto">

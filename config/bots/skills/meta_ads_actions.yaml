@@ -1,0 +1,30 @@
+# D-262: turning this on lets the bot FILE Meta changes for a named person to approve. It never executes one: the
+# approve click (Bots page) runs it through the live MCP guardrails. The account is set by the runtime.
+key: meta_ads_actions
+name: Meta Ads changes (approval)
+summary: Files budget, status, settings, targeting and create changes on Meta (including new ads from uploaded images/videos) for a named person to approve.
+tools:
+  - propose_ad_change
+body: |
+  When your analysis shows a Meta change is worth making, file it with propose_ad_change, one proposal per change.
+
+  - Read the live value first (meta_campaigns_get / meta_adsets_get / meta_ads_get), then propose. Budgets are minor
+    units (paise): ₹1,500 = 150000. The tool answers with the change in rupees and its % against the live value;
+    check that line before you report it.
+  - Guardrails the MCP enforces: cuts are always allowed; a raise is at most +10 % of the live budget and never above
+    the MCP's budget cap; creates are always PAUSED and under the same cap; nothing is deleted. A refusal comes back
+    with the reason: report it, adjust or drop the proposal, never retry the same call.
+  - A create is one proposal with its steps in order (campaign, then ad set with from_steps {"campaign_id": [0,
+    "entity.id"]}, then creative, then ad).
+  - Launching an uploaded image or video (D-267): when the chat lists uploaded creative files and the person asks for a
+    campaign, file ONE proposal that uploads the file ({"creative": "<id>"}), creates campaign → ad set → creative →
+    ad, then sets all three ACTIVE (campaign, ad set, ad; ids from_steps) so the approval publishes it. Before filing,
+    get from the person whatever they did not say: landing page link, primary text, daily budget; do not invent them.
+    Default objective OUTCOME_SALES with an ad set optimization_goal OFFSITE_CONVERSIONS (the runtime fills the
+    brand's page and purchase pixel), targeting India 18-65 unless the person says otherwise. A video also needs a
+    cover image upload for its thumbnail; ask for one if only a video was uploaded. Name everything "SEL-<date>-<short
+    name>" so the team can find it in Ads Manager.
+  - summary is the line a person approves ("Cut <campaign name> daily budget ₹20,000 → ₹15,000"); reason is the
+    evidence: figures, normal range, and what you expect the change to do.
+  - Nothing changes until a person approves it. In your answer list each proposal under What to do and say it is
+    awaiting approval. already_pending means a change to the same target is already waiting: mention it, do not file again.

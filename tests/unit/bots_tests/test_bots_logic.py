@@ -112,7 +112,7 @@ def test_brief_names_trigger_version_and_merged_signals():
            "merged": [{"kind": "signal", "reason": "critical finding F1"}]}
     text = worker.brief(bot, run, [])
     assert "version 3" in text and "Watch Meta." in text and "critical finding F1" in text
-    assert "OUTCOME:" in text and "read-only" in text and "unverified" in text
+    assert "OUTCOME:" in text and "never change ads yourself" in text and "unverified" in text
     assert "format document" in text and "## What was achieved" not in text  # no hardcoded report outline
     assert worker.question(run).startswith("Do your standing task now.")
     assert "re-check" in worker.question({**run, "trigger_kind": "signal"})
@@ -129,7 +129,8 @@ def test_kill_switch(monkeypatch):
 def test_bot_read_tools_are_callable_but_not_open_to_chat():
     from seleric_swarm.protocols.mcp.gateway import SELERIC_CAPABILITIES, _build_allowlist
     allow, _ = _build_allowlist()
-    assert {f"seleric.{t}" for t in store.READ_TOOLS - {"bot_eda"}} <= allow["v3_agent"]  # bot_eda is computed locally
+    local = {"bot_eda", store.PROPOSE_TOOL}  # computed / filed in the agent, never an MCP call from the model
+    assert {f"seleric.{t}" for t in store.READ_TOOLS - local} <= allow["v3_agent"]
     assert not {f"seleric.{t}" for t in store.READ_TOOLS} & SELERIC_CAPABILITIES
     assert "seleric.meta_campaigns_set_status" not in allow["v3_agent"]
 

@@ -18,6 +18,7 @@ import type { AnswerCheck, BotActivity, BotRun, BotTemplate, EdaCheck, Proposal 
 import { POLL_MS, useBotsStore } from "../../stores/bots";
 import { MeterTable } from "./MeterTable";
 import { BotSettingsPage, humanize, SECTIONS, when, type SectionKey } from "./BotSettingsPage";
+import { PendingChanges } from "./PendingChanges";
 
 export { cronText, triggerText } from "./BotSettingsPage";
 
@@ -511,7 +512,7 @@ function Decision({ item, onAsk, onBack, backLabel = "All runs", children }: {
       {(unverified.length > 0 || proposal) && (
         <p className="m-0 mt-6 flex gap-2 rounded-md bg-[var(--warning-soft)] px-3 py-2 text-[12.5px] text-[var(--warning)]">
           <AlertIcon className="mt-0.5 size-4 shrink-0" />
-          <span>{unverified.length > 0 && `Not checked against live data: ${unverified.join("; ")}. `}{proposal && "The bot only proposes; a person makes the change. In-app approval arrives with Ads approvals."}</span>
+          <span>{unverified.length > 0 && `Not checked against live data: ${unverified.join("; ")}. `}{proposal && "The bot only proposes; a person makes the change. Changes it filed for approval are listed under Waiting for approval."}</span>
         </p>
       )}
       {children}
@@ -656,6 +657,7 @@ export function BotsWorkspace() {
           <InboxList onTab={setTab} current={item?.key ?? null} onOpen={open}
             className={cn("min-h-0 overflow-y-auto md:border-r", detailOnly && "hidden")} />
           <main className={cn("@container/detail min-h-0 min-w-0 overflow-y-auto", narrow && !item && "hidden")}>
+            {selectedId && <PendingChanges botId={selectedId} />}
             {item
               ? <Decision item={item} onAsk={() => void openInAgent(askPrompt(item))} onBack={narrow ? back : undefined} backLabel={tab === "needs" ? "Needs you" : "All runs"}>
                   <CampaignHistory item={item} className="mt-8 border-t pt-6 min-[80rem]:hidden" />

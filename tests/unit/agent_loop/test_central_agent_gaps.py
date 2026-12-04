@@ -159,14 +159,14 @@ def test_bot_playbook_is_in_brief_not_chat_preamble() -> None:
     from seleric_swarm.agent import prompt_modules as pm
 
     body = pm.one("playbooks", worker.BOT_PLAYBOOK)
-    assert "OUTCOME:" in body and "read-only for ads" in body
+    assert "OUTCOME:" in body and "never change ads yourself" in body
     brief = worker.brief(
         {"bot_id": "b1", "brand_id": 20, "name": "Marketing", "role": "watcher", "template": "t",
          "instructions": "Watch ads", "instructions_version": 1, "skills": []},
         {"trigger_kind": "cron", "reason": "due", "query": "", "merged": []},
         [],
     )
-    assert "OUTCOME:" in brief and "Watch ads" in brief and "read-only for ads" in brief
+    assert "OUTCOME:" in brief and "Watch ads" in brief and "never change ads yourself" in brief
 
 
 # --- technical edge cases ---

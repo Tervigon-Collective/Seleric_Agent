@@ -27,7 +27,9 @@ from seleric_swarm.services.bots import (
     eda,
     finding_handoff,
     hindsight,
+    creatives,
     meter_tool,
+    proposals,
     report,
     schedule,
     settings_tools,
@@ -292,6 +294,8 @@ async def execute(runtime: Any, run: dict[str, Any]) -> None:
         trigger = conn.execute(text("SELECT detail FROM bots.activity WHERE run_id = :r AND kind = 'trigger' ORDER BY id LIMIT 1"),
                                {"r": run["run_id"]}).scalar() or {}
         findings = finding_handoff.load_findings(conn, finding_handoff.finding_ids_from_run(trigger, run.get("merged")))
+        uploads = (creatives.recent(conn, bot["bot_id"])
+                   if run["trigger_kind"] == "chat" and proposals.TOOL in bot["run_tools"] else [])
     decisions: dict[str, dict[str, Any]] = {}
     meters_seen: list[dict[str, Any]] = []
     mission_id = f"MS3-{uuid4().hex[:10]}"
@@ -311,11 +315,13 @@ async def execute(runtime: Any, run: dict[str, Any]) -> None:
 
         brand = str(bot["brand_id"])
         dispatched = await run_v3_mission(
-            runtime, query=question(run, trig, format_text), mission_id=mission_id, thread_id=thread_of(bot, run),
+            runtime, query=question(run, trig, format_text) + creatives.describe(uploads), mission_id=mission_id, thread_id=thread_of(bot, run),
             owner_user_id=f"bot:{bot['bot_id']}", bot_brief=brief(bot, run, history, recalled, documents, findings),
-            extra_tools=tuple(bot["run_tools"]), policy=policy(bot), brand_id=brand,
+            extra_tools=tuple(t for t in bot["run_tools"] if t != proposals.TOOL), policy=policy(bot), brand_id=brand,
             meta_account_id=default_meta_account_id(brand) or None,
-            local_tools=(*finding_handoff.recommend_tool(findings, decisions),
+            local_tools=(*(proposals.build(bot, run["run_id"], default_meta_account_id(brand))
+                           if proposals.TOOL in bot["run_tools"] else ()),
+                         *finding_handoff.recommend_tool(findings, decisions),
                          *meter_tool.build(bot, meters_seen),
                          *settings_tools.document_tools(bot["bot_id"], run["run_id"], documents, mem=mem),
                          *(settings_tools.build(bot["bot_id"], run["run_id"], mem=mem) if gets_settings_tools(run) else ())),

@@ -27,6 +27,7 @@ from seleric_swarm.api.async_missions import (
     seed_running_mission,
 )
 from seleric_swarm.causal import estimate_pool
+from seleric_swarm.services.bots import creatives
 from seleric_swarm.conversations.blobs import (
     BlobStore,
     BlobValidationError,
@@ -2144,6 +2145,11 @@ async def submit_message(
         if attachment.message_id is not None:
             raise HTTPException(status_code=409, detail="attachment is already associated")
         attachments.append(attachment)
+    # D-267: images / videos attached anywhere in this thread can become Meta ad creatives (later turns too); the model
+    # gets their ids, never a link.
+    query += creatives.describe([{"key": a.id, "filename": a.filename, "content_type": a.content_type}
+                                 for a in repositories.attachments.list_for_thread(thread.id)
+                                 if a.status is AttachmentStatus.READY])
 
     try:
         date_axis = scope_date_axis(body.scope)
