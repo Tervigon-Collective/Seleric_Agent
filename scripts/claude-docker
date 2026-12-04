@@ -1,0 +1,15 @@
+#!/bin/sh
+# Run the host Claude Code binary from inside a Seleric container.
+# Mount ~/.local/share/claude at /opt/host-claude (read-only).
+set -e
+versions=/opt/host-claude/versions
+if [ ! -d "$versions" ]; then
+  echo "Claude Code is not mounted at /opt/host-claude" >&2
+  exit 127
+fi
+latest=$(ls -1 "$versions" | sort -V | tail -1)
+if [ -z "$latest" ]; then
+  echo "No Claude Code versions under /opt/host-claude/versions" >&2
+  exit 127
+fi
+exec "$versions/$latest" "$@"

@@ -152,6 +152,7 @@ DEFAULT_ALLOWED_MIME_TYPES = frozenset(
     {
         "application/json",
         "application/pdf",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         "text/csv",
         "text/plain",
         "image/jpeg",
@@ -269,6 +270,23 @@ class LocalBlobStore:
             if callable(close):
                 await close()
 
+    def put_trusted(self, key: str, content: bytes, *, content_type: str) -> BlobWriteResult:
+        """Store agent-built bytes without a malware scan (we generated the file)."""
+        self.validate_metadata(Path(key).name, content_type, len(content))
+        verify_blob_size(len(content), len(content), self.max_size_bytes)
+        destination = self._path(key)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        digest = hashlib.sha256(content).hexdigest()
+        temporary = destination.with_suffix(destination.suffix + ".upload")
+        temporary.write_bytes(content)
+        temporary.replace(destination)
+        return BlobWriteResult(
+            destination.as_uri(),
+            len(content),
+            digest,
+            MalwareScanResult(MalwareScanStatus.CLEAN, "agent-built"),
+        )
+
     def open(self, key: str) -> BinaryIO:
         return self.get(key)
 
@@ -381,6 +399,40 @@ class MinioBlobStore:
             if callable(close):
                 await close()
 
+    def put_trusted(self, key: str, content: bytes, *, content_type: str) -> BlobWriteResult:
+        """Store agent-built bytes without a malware scan (we generated the file)."""
+        object_name = safe_blob_key(key)
+        clean_type = validate_blob_metadata(
+            Path(object_name).name,
+            content_type,
+            len(content),
+            max_size_bytes=self.max_size_bytes,
+            allowed_mime_types=self.allowed_mime_types,
+        )
+        verify_blob_size(len(content), len(content), self.max_size_bytes)
+        checksum = hashlib.sha256(content).hexdigest()
+        from io import BytesIO
+
+        self.client.put_object(
+            self.bucket,
+            object_name,
+            BytesIO(content),
+            len(content),
+            clean_type,
+            {"sha256": checksum},
+        )
+        try:
+            self._verify_remote_metadata(object_name, len(content), clean_type, checksum)
+        except Exception:
+            self.client.remove_object(self.bucket, object_name)
+            raise
+        return BlobWriteResult(
+            f"s3://{self.bucket}/{object_name}",
+            len(content),
+            checksum,
+            MalwareScanResult(MalwareScanStatus.CLEAN, "agent-built"),
+        )
+
     def open(self, key: str) -> BinaryIO:
         return self.get(key)
 
@@ -402,6 +454,17 @@ class MinioBlobStore:
         if not hasattr(response, "read"):
             raise BlobValidationError("blob client returned a non-readable object")
         return cast(BinaryIO, response)
+
+    def iter_bytes(self, key: str, chunk_size: int = 64 * 1024) -> Iterator[bytes]:
+        """Stream object bytes through the API so browsers never need the internal MinIO host."""
+        with self.open(key) as source:
+            try:
+                while chunk := source.read(chunk_size):
+                    yield chunk
+            finally:
+                close = getattr(source, "close", None)
+                if callable(close):
+                    close()
 
     def delete(self, key: str) -> None:
         self.client.remove_object(self.bucket, safe_blob_key(key))

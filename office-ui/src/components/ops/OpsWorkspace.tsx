@@ -72,15 +72,17 @@ export function OpsWorkspace(_props: { dark?: boolean } = {}) {
       toggleLabel="Toggle navigation"
       sidebarBody={<ThreadSidebar />}
     >
-      <main className="min-h-0 flex-1 overflow-y-auto scroll-smooth">
-        <div className="w-full px-4 pt-0 pb-10 max-md:px-3 page-enter" key={page}>
-          {page === "monitoring" ? <>
-            <header className="mb-4 flex max-w-6xl flex-wrap items-end justify-between gap-3">
-              <h2 className="m-0 font-serif text-[34px] leading-tight font-normal tracking-tight max-md:text-3xl">Choose what to monitor</h2>
-              <Button variant="outline" onClick={() => openOps("dashboard")}>Back to Monitoring</Button>
-            </header>
-            <div className="max-w-6xl"><MonitoringConfig /></div>
-          </> : <OpsDashboard />}
+      <main className="min-h-0 flex-1 overflow-y-auto scroll-smooth bg-background">
+        <div className={page === "monitoring" ? "w-full page-enter" : "w-full"} key={page === "monitoring" ? "monitoring" : "board"}>
+          {page === "monitoring" ? (
+            <div className="mx-auto min-h-full max-w-[1264px] px-6 pt-8 pb-20 md:px-12">
+              <header className="mb-6 flex flex-wrap items-center justify-between gap-4">
+                <h1 className="m-0 text-[22px] font-semibold tracking-[-0.02em]">Choose what to monitor</h1>
+                <Button variant="outline" onClick={() => openOps("dashboard")}>Back to Monitoring</Button>
+              </header>
+              <MonitoringConfig />
+            </div>
+          ) : <OpsDashboard />}
         </div>
       </main>
       {askOpen && (

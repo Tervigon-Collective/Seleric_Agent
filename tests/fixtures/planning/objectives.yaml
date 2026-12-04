@@ -1,0 +1,135 @@
+# Goals, agent objectives and planning policy (D-263, Phase 2). Hand-authored and reviewed; served by
+# catalogue_get_objectives. Seleric_Agent reads it and keeps no copy of these numbers in its own config.
+# Sources: Seleric_Agent/plans/ontology/01-03 and Seleric_Threshold_Workbook.xlsx (Goals).
+# `approval` values are null until the owner approves them: no goal can be certified as met before that.
+version: 2026-12-03.1
+
+goals:
+  G1:
+    active: true
+    label: Near-term scenario, 3 lakh a day
+    period_days: 30
+    net_sales: 300000            # per day
+    min_profit: 30000            # per day, after overhead
+    min_margin: 0.10             # of actual net sales
+    min_cash: 500000             # on every date checked
+    final_window_days: 7         # proposed reading of "reach the run rate by day 30"
+    marketplace_channels: [amazon]
+    approval: {start: null, deadline: null, measurement_window: null, channel_scope: null, accounting_basis: null}
+    levers:                      # website equation: net sales = sessions x conversion x order value x realisation
+      conversion: {goal: 0.025, owner: Website}
+      order_value: {goal: 2000, owner: Merchandising}
+      realisation: {goal: 0.90, owner: Logistics (returns and RTO)}
+  G2:
+    active: false
+    label: Long-term, 5 crore a month
+    period_days: 30
+    net_sales: 1666666.67        # 5 crore / 30
+    min_profit: 166666.67        # 50 lakh / 30
+    min_margin: 0.10
+    min_cash: 500000
+    final_window_days: 7
+    marketplace_channels: [amazon]
+    approval: {start: null, deadline: null, measurement_window: null, channel_scope: null, accounting_basis: null}
+    levers:
+      conversion: {goal: 0.025, owner: Website}
+      order_value: {goal: 2000, owner: Merchandising}
+      realisation: {goal: 0.90, owner: Logistics (returns and RTO)}
+
+# Figures no system feeds, entered by a named person. After "valid days" a figure counts as unknown.
+# A dated figure has one value per date. Goals!B36:B37 (the A05 -> A06 edge) were blank on 2026-12-03.
+inputs:
+  cash_balance: {label: Expected bank balance on a date, unit: INR, owner: Finance, scope: company, valid_days: 7, min: -100000000, dated: true,
+                 help: "After payments due that day and before any receipts that day. Add each date a large payment falls due, and one on or after the review date."}
+  accepted_loss: {label: Largest loss accepted on one plan, unit: INR, owner: Finance, scope: company, valid_days: 30, min: 0}
+  overhead_per_day: {label: Costs not yet counted per day, unit: INR, owner: Finance, scope: company, valid_days: 31, min: 0,
+                     help: "Salaries, rent, software, tax and any other cost. Leave out product, courier, packaging, payment fees, returns and ads: already counted."}
+  dispatch_capacity_per_day: {label: Orders the warehouse can dispatch per day, unit: orders, owner: Warehouse, scope: company, valid_days: 7, min: 0}
+  meta_monthly_budget: {label: Meta ad budget ceiling per month, unit: INR, owner: Marketing, scope: Meta ads, valid_days: 31, min: 1}
+  meta_monthly_profit: {label: Meta profit target per month, unit: INR, owner: Marketing, scope: Meta ads, valid_days: 31, min: -100000000,
+                        help: "After ad spend. Negative = the loss you accept."}
+
+policy:
+  test_days: 7                   # how long a budget change runs before review
+  economics_days: 28             # window for orders per rupee and contribution per order
+  forecast_history_days: 56      # weeks the no-change range is read from
+  return_lag_days: 30            # returns arrive up to this long after the order
+  safety_stock_days: 3
+  max_owners: 10                 # budget owners compared in every combination; the rest are disclosed
+  max_changes: 5                 # D-247: open proposals at once
+  cooldown_hours: 72             # D-247
+  prior_orders: 10               # weight of the account average on a small campaign
+  adverse_percentile: 0.1
+  min_sku_share: 0.05
+  raise_options: [budget_up]
+  lower_options: [budget_down]
+  provider:                      # read from the live MCP server (META_WRITE_TARGETS, ads/meta/policy.py, config.yaml)
+    write_scope: created_only
+    max_raise_pct: 10
+    max_daily_budget: 1000
+    verified_on: 2026-12-03
+    valid_days: 30
+
+agents:
+  A06:
+    node_id: A06
+    node_type: agent
+    name: Meta Ads Agent
+    parent: A05
+    parent_chain: [A05, A02, A03, A01]
+    objective: Keep Meta cost per order below its contribution per order, then grow Meta profit after ads within budget, stock, creative and cash limits
+    objective_function: Maximise campaign net profit (campaign_net_profit) subject to the hard constraints
+    owner: Marketing bot and a named human approver
+    share: {from: A05, budget: meta_monthly_budget, profit: meta_monthly_profit}
+    dependencies: [A05 budget envelope, A09 creative supply, A11 approvals, A12 site conversion, A19 stock, A04 cash, A03/A15 contribution per order]
+    hard_constraints: [no spend on products with no stock, spend within the A05 envelope, no raise while cash is at risk, no change within 72 hours of the last]
+    decision_space: [budget change within provider limits, pause or activate, shift budget, request a creative refresh]
+    authority: propose-only
+    escalation: [Profit critical against goal for 3 complete days, spend on out-of-stock products, stale meter data, a hard constraint about to break]
+    reviewer: null               # owner sign-off outstanding
+    reviewed_at: null
+    version: 1
+    history_days: 56
+    activity: delivery.ad_spend   # zero over a window = nothing to score
+    exclude: [[2026-09-14, 2026-09-22]]   # ad outage
+    # One query per source. `where` filters it; `levels` are the entities it can be split by; `hourly` = today so far.
+    sources:
+      delivery: {metrics: [ad_spend, impressions, link_clicks, clicks], where: {platform: meta}, levels: [account, campaign, adset, ad], hourly: true}
+      video: {metrics: [hook_rate, hold_rate_15s, impressions], where: {platform: meta, creative_type: VIDEO}, levels: [account, campaign, adset, ad]}
+      sessions: {metrics: [landing_page_views, conversion_rate], where: {platform: meta}, levels: [account, campaign, adset, ad]}
+      outcome: {metrics: [campaign_orders, campaign_net_sales, campaign_net_profit, campaign_ad_spend], where: {channel: meta}, levels: [account, campaign, adset, ad]}
+      company: {metrics: [net_sales], where: {}, levels: [account]}
+    metric_defaults: {owner: A06, control: controllable, frequency: daily, date_basis: day of the ad, freshness_days: 1, maturity_days: 0, min_sample: 0, version: 1, status: verified}
+    # value = sum of products in `top` / sum of products in `bottom`, totalled over the window; no bottom = average per day.
+    metrics:
+      spend: {label: Ad spend a day, unit: INR, lever: budget, frequency: hourly, top: [[delivery.ad_spend]]}
+      impressions: {label: Impressions a day, unit: count, better: higher, lever: budget, frequency: hourly, top: [[delivery.impressions]]}
+      reach: {label: People reached, unit: count, better: higher, lever: audience, compute: reach, status: "live Meta figure, not certified"}
+      frequency: {label: Times each person saw an ad, unit: ratio, better: lower, lever: audience, compute: frequency, status: "live Meta figure, not certified"}
+      cpm: {label: Cost per 1000 impressions, unit: INR, better: lower, owner: Meta auction, control: observable, lever: none, frequency: hourly, denominator: impressions, scale: 1000, top: [[delivery.ad_spend]], bottom: [[delivery.impressions]]}
+      hook_rate: {label: Hook rate (video ads), unit: ratio, better: higher, lever: creative, denominator: video impressions, top: [[video.hook_rate, video.impressions]], bottom: [[video.impressions]]}
+      hold_rate: {label: Hold rate (video ads), unit: ratio, better: higher, lever: creative, denominator: 3-second views, top: [[video.hold_rate_15s, video.hook_rate, video.impressions]], bottom: [[video.hook_rate, video.impressions]]}
+      creative_age: {label: Creative age, unit: days, better: lower, owner: A09, control: observable, lever: creative, missing: the catalogue has no creative id or first spend date}
+      fatigue: {label: Creative fatigue risk, unit: score, better: lower, owner: A09, control: observable, lever: creative, compute: fatigue, status: proposed formula}
+      link_ctr: {label: Link click rate, unit: ratio, better: higher, lever: creative, frequency: hourly, denominator: impressions, top: [[delivery.link_clicks]], bottom: [[delivery.impressions]]}
+      ctr_all: {label: Click rate (all clicks), unit: ratio, better: higher, control: observable, lever: creative, frequency: hourly, denominator: impressions, top: [[delivery.clicks]], bottom: [[delivery.impressions]]}
+      link_cpc: {label: Cost per link click, unit: INR, better: lower, lever: creative and audience, frequency: hourly, denominator: link clicks, top: [[delivery.ad_spend]], bottom: [[delivery.link_clicks]]}
+      sessions: {label: Landing sessions a day, unit: count, better: higher, control: observable, lever: budget, top: [[sessions.landing_page_views]]}
+      session_per_click: {label: Sessions per link click, unit: ratio, better: higher, owner: A12, control: observable, lever: landing page, denominator: link clicks, top: [[sessions.landing_page_views]], bottom: [[delivery.link_clicks]]}
+      session_cvr: {label: Session conversion, unit: ratio, better: higher, owner: A12, control: observable, lever: landing page, denominator: sessions, top: [[sessions.conversion_rate, sessions.landing_page_views]], bottom: [[sessions.landing_page_views]]}
+      orders: {label: Orders a day, unit: count, better: higher, lever: budget, date_basis: order date, top: [[outcome.campaign_orders]]}
+      cpa: {label: Cost per order, unit: INR, better: lower, lever: budget and creative, date_basis: order date, denominator: "orders, exchanges included (Q-A7)", min_sample: 5, top: [[outcome.campaign_ad_spend]], bottom: [[outcome.campaign_orders]]}
+      net_sales: {label: Net sales a day, unit: INR, better: higher, control: observable, lever: budget, date_basis: returns on the day booked, maturity_days: 30, top: [[outcome.campaign_net_sales]]}
+      net_roas: {label: Net sales per rupee of ads, unit: multiple, better: higher, control: observable, lever: budget, date_basis: returns on the day booked, maturity_days: 30, denominator: ad spend, top: [[outcome.campaign_net_sales]], bottom: [[outcome.campaign_ad_spend]]}
+      contribution_per_order: {label: Contribution per order before ads, unit: INR, better: higher, owner: A03, control: observable, lever: price and cost, date_basis: returns on the day booked, maturity_days: 30, denominator: orders, min_sample: 5, top: [[outcome.campaign_net_profit], [outcome.campaign_ad_spend]], bottom: [[outcome.campaign_orders]]}
+      net_profit: {label: Profit after ads a day, unit: INR, better: higher, lever: budget, date_basis: returns on the day booked, maturity_days: 30, top: [[outcome.campaign_net_profit]]}
+      profitable_spend_share: {label: Share of spend in profitable campaigns, unit: ratio, better: higher, lever: budget, denominator: ad spend, maturity_days: 30, compute: profitable_spend_share, status: "window proposed (Q-A8)"}
+      oos_spend_share: {label: Share of spend on products with no stock, unit: ratio, better: lower, lever: pause, missing: the product to stock link is not verified (Q-A4)}
+      spend_to_sales: {label: Meta spend as a share of company net sales, unit: ratio, better: lower, owner: A05, control: observable, lever: budget, denominator: "company net sales (Q-A3)", top: [[delivery.ad_spend]], bottom: [[company.net_sales]]}
+    # Proposed: shown, never acted on alone and never read by the planner. `from` = which reading of the input is used.
+    composites:
+      A06-CM1: {label: Acquisition efficiency, on_missing: reweight, inputs: [{metric: link_cpc, from: normal, weight: 0.25}, {metric: cpa, from: goal, weight: 0.35}, {metric: link_ctr, from: normal, weight: 0.2}, {metric: session_cvr, from: normal, weight: 0.2}]}
+      A06-CM2: {label: Creative exhaustion, on_missing: reweight, inputs: [{metric: link_ctr, from: normal, weight: 0.3}, {metric: cpa, from: normal, weight: 0.25}, {metric: frequency, from: normal, weight: 0.15}, {metric: session_cvr, from: normal, weight: 0.2}, {missing: replacement creatives, weight: 0.1}]}
+      A06-CM3: {label: Budget leakage, on_missing: reweight, inputs: [{metric: profitable_spend_share, from: shortfall, weight: 0.6}, {metric: oos_spend_share, from: value, weight: 0.4}]}
+      A06-CM4: {label: Scaling readiness, on_missing: "null", inputs: [{missing: return on extra spend, weight: 0.4}, {missing: stock cover, weight: 0.2}, {missing: cash headroom, weight: 0.2}, {missing: creative supply, weight: 0.2}]}
+      A06-CM5: {label: Creative dependency risk, on_missing: "null", inputs: [{metric: fatigue, from: value, weight: 0.4}, {missing: approval backlog, weight: 0.3}, {missing: replacement creatives, weight: 0.3}]}

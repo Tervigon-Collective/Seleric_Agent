@@ -17,7 +17,6 @@ from datetime import date, timedelta
 from typing import Any
 
 from seleric_swarm.agent.live_rows import HOUR_FIELD
-from seleric_swarm.services.live_monitor.adapters.meta import normalise_insight
 from seleric_swarm.services.live_monitor.core.stats import prob_zero, quantiles
 
 TOOL = "bot_eda"
@@ -41,12 +40,19 @@ COVERAGE = 0.02  # an hourly day must add up to its daily spend within 2 %
 # Meta-reported landing views: live today has only Meta's count, and landing_page_views is our own sessions (D-13r).
 DELIVERY = ("ad_spend", "impressions", "link_clicks", "platform_reported_landing_page_views")
 LPV = DELIVERY[3]
-OUTCOME = ("ssot_campaign_ad_spend", "ssot_campaign_orders", "ssot_campaign_gross_sales")
+OUTCOME = ("campaign_ad_spend", "campaign_orders", "campaign_gross_sales")
 # Live insight fields -> the warehouse metric ids above (normalise_insight names on the left).
 LIVE_AS = {"spend": "ad_spend", "impressions": "impressions", "link_clicks": "link_clicks", "lpv": LPV}
 LIVE_FIELDS = ["spend", "impressions", "inline_link_clicks", "actions"]
 
 Call = Callable[[str, dict[str, Any]], Awaitable[tuple[Any, bool]]]
+
+
+def normalise_insight(row: dict[str, Any]) -> dict[str, Any]:
+    # Imported here: the adapter also holds the ad writes, and the planner must not load them with this module.
+    from seleric_swarm.services.live_monitor.adapters.meta import normalise_insight as normalise
+
+    return normalise(row)
 
 
 def _f(v: Any) -> float:
@@ -164,8 +170,8 @@ def trend(full: dict[str, dict[str, float]], outcomes_by_day: dict[str, dict[str
         t = {m: sum(full.get(d, {}).get(m, 0.0) for d in days) for m in DELIVERY}
         t |= {m: sum(outcomes_by_day.get(d, {}).get(m, 0.0) for d in days) for m in OUTCOME}
         t["ctr_link"] = _div(t["link_clicks"], t["impressions"])
-        t["cpa"] = _div(t["ssot_campaign_ad_spend"], t["ssot_campaign_orders"])
-        t["roas"] = _div(t["ssot_campaign_gross_sales"], t["ssot_campaign_ad_spend"])
+        t["cpa"] = _div(t["campaign_ad_spend"], t["campaign_orders"])
+        t["roas"] = _div(t["campaign_gross_sales"], t["campaign_ad_spend"])
         return t
     a, b = tot(last), tot(prior)
     return [{"metric": m, "last_7d": _r(a[m], 4), "prior_7d": _r(b[m], 4),
@@ -205,7 +211,7 @@ def drivers(live_campaigns: list[dict[str, Any]], camp_daily: list[dict[str, Any
         expected = p["p50"] * share_by_now if p["p50"] is not None and share_by_now else None
         pooled = {m: sum(v[m] for v in days.values()) for m in DELIVERY}
         ot, oh = out_today[cid], out_hist[cid]
-        cpa_28 = _div(oh["ssot_campaign_ad_spend"], oh["ssot_campaign_orders"])
+        cpa_28 = _div(oh["campaign_ad_spend"], oh["campaign_orders"])
         rows.append({
             "campaign_id": cid, "campaign_name": names.get(cid, ""),
             "spend_today": _r(now["spend"], 2), "expected_by_now": _r(expected, 2),
@@ -214,14 +220,14 @@ def drivers(live_campaigns: list[dict[str, Any]], camp_daily: list[dict[str, Any
             "percentile_vs_active_days": percentile(now["spend"], [a * share_by_now for a in active]) if share_by_now and active else None,
             "active_days_28d": len(active),
             "ctr_today": _r(_div(now["link_clicks"], now["impressions"])), "ctr_28d": _r(_div(pooled["link_clicks"], pooled["impressions"])),
-            "orders_today": ot["ssot_campaign_orders"], "orders_28d": oh["ssot_campaign_orders"],
-            "cpa_today": _r(_div(ot["ssot_campaign_ad_spend"], ot["ssot_campaign_orders"]), 2),
+            "orders_today": ot["campaign_orders"], "orders_28d": oh["campaign_orders"],
+            "cpa_today": _r(_div(ot["campaign_ad_spend"], ot["campaign_orders"]), 2),
             "cpa_28d": _r(cpa_28, 2),
             "expected_orders_by_now": _r(now["spend"] / cpa_28, 2) if cpa_28 else None,
             # How often a campaign converting at its 28-day rate gets no order on today's spend (Poisson, as live_monitor).
-            "p_zero_orders_at_28d_rate": _r(prob_zero(1 / cpa_28, now["spend"]), 3) if cpa_28 and not ot["ssot_campaign_orders"] else None,
-            "roas_today": _r(_div(ot["ssot_campaign_gross_sales"], ot["ssot_campaign_ad_spend"]), 3),
-            "roas_28d": _r(_div(oh["ssot_campaign_gross_sales"], oh["ssot_campaign_ad_spend"]), 3),
+            "p_zero_orders_at_28d_rate": _r(prob_zero(1 / cpa_28, now["spend"]), 3) if cpa_28 and not ot["campaign_orders"] else None,
+            "roas_today": _r(_div(ot["campaign_gross_sales"], ot["campaign_ad_spend"]), 3),
+            "roas_28d": _r(_div(oh["campaign_gross_sales"], oh["campaign_ad_spend"]), 3),
             "spend_share_today": _r(_div(now["spend"], total_today), 3),
             "spend_share_28d": _r(_div(pooled["ad_spend"], total_hist), 3),
         })
@@ -261,9 +267,9 @@ def funnel(full: dict[str, dict[str, float]], outcomes_by_day: dict[str, dict[st
     days = [(today - timedelta(days=i)).isoformat() for i in range(1, CAMPAIGN_DAYS + 1)]
 
     def steps(d: dict[str, float], o: dict[str, float]) -> dict[str, float | None]:
-        return {**_ratios(d), "orders_per_lpv": _div(o.get("ssot_campaign_orders", 0.0), d.get(LPV, 0.0)),
-                "cpa": _div(o.get("ssot_campaign_ad_spend", 0.0), o.get("ssot_campaign_orders", 0.0)),
-                "roas": _div(o.get("ssot_campaign_gross_sales", 0.0), o.get("ssot_campaign_ad_spend", 0.0))}
+        return {**_ratios(d), "orders_per_lpv": _div(o.get("campaign_orders", 0.0), d.get(LPV, 0.0)),
+                "cpa": _div(o.get("campaign_ad_spend", 0.0), o.get("campaign_orders", 0.0)),
+                "roas": _div(o.get("campaign_gross_sales", 0.0), o.get("campaign_ad_spend", 0.0))}
     hist = [steps(full.get(d, dict.fromkeys(DELIVERY, 0.0)), outcomes_by_day.get(d, {})) for d in days]
     now = steps(today_now, today_outcome)
     rows = []
@@ -271,11 +277,11 @@ def funnel(full: dict[str, dict[str, float]], outcomes_by_day: dict[str, dict[st
         series = [h[m] for h in hist]
         rows.append({"step": m, "today": _r(v), **_band(series),
                      "percentile_vs_28d": percentile(v, [s for s in series if s is not None]) if v is not None else None,
-                     "orders_today": today_outcome.get("ssot_campaign_orders", 0.0)})
+                     "orders_today": today_outcome.get("campaign_orders", 0.0)})
     return rows
 
 
-def fatigue(ad_daily: list[dict[str, Any]], ad_outcomes: list[dict[str, Any]], today: date) -> tuple[list[dict[str, Any]], int]:
+def fatigue(ad_daily: list[dict[str, Any]], ad_outcomes: list[dict[str, Any]], today: date, top: int | None = TOP_K) -> tuple[list[dict[str, Any]], int]:
     """Ads that ran most of the last 14 days: CTR of the last 3 days against the days before, and orders per ₹1k spend."""
     recent_from = (today - timedelta(days=RECENT_DAYS)).isoformat()
     by_ad: dict[str, dict[str, Any]] = {}
@@ -292,7 +298,7 @@ def fatigue(ad_daily: list[dict[str, Any]], ad_outcomes: list[dict[str, Any]], t
         a = by_ad.get(str(r.get("ad_id") or ""))
         if a is not None:
             recent = str(r.get("report_date") or r.get("report_date.day") or "")[:10] >= recent_from
-            a["orders_recent" if recent else "orders_before"] += _f(r.get("ssot_campaign_orders"))
+            a["orders_recent" if recent else "orders_before"] += _f(r.get("campaign_orders"))
     rows = []
     for aid, a in by_ad.items():
         if a["days"] < FATIGUE_DAYS // 2:
@@ -306,7 +312,7 @@ def fatigue(ad_daily: list[dict[str, Any]], ad_outcomes: list[dict[str, Any]], t
                      "orders_per_1k_before": _r(_div(a["orders_before"] * 1000, a["before"]["ad_spend"]), 3)})
     # Spend-weighted CTR fall first: a big ad losing CTR matters more than a small one.
     rows.sort(key=lambda r: (r["ctr_change_pct"] or 0.0) * (r["spend_14d"] or 0.0))
-    return rows[:TOP_K], len(rows)
+    return rows[:top], len(rows)
 
 
 # --- fetch + assemble -----------------------------------------------------------------------------------------------
@@ -334,7 +340,7 @@ async def run(call: Call, brand_id: int, account_id: str, today: date) -> dict[s
         "campaigns": mq(DELIVERY, c28, y, ["campaign_id", "campaign_name"], "day", meta),
         "outcomes": mq(OUTCOME, c28, today, ["campaign_id"], "day", ssot),
         "ads": mq(DELIVERY, c14, y, ["ad_id", "ad_name", "campaign_id"], "day", meta),
-        "ad_outcomes": mq(("ssot_campaign_orders",), c14, y, ["ad_id"], "day", ssot),
+        "ad_outcomes": mq(("campaign_orders",), c14, y, ["ad_id"], "day", ssot),
         "changes": call("metrics_query", {"measures": ["status_changes", "budget_changes", "bid_strategy_changes"],
                                           "dimensions": ["campaign_id", "campaign_name"], "filters": [brand, meta],
                                           "time_range": {"start": (y - timedelta(days=1)).isoformat(), "end": today.isoformat()}}),

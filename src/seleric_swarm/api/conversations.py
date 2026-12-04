@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import json
 import logging
@@ -16,7 +17,7 @@ from uuid import uuid4
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel, Field
-from starlette.responses import RedirectResponse, StreamingResponse
+from starlette.responses import StreamingResponse
 
 from seleric_swarm.agent.progress import clear_progress_sink, set_progress_sink
 from seleric_swarm.api.async_missions import (
@@ -975,13 +976,16 @@ def download_attachment(attachment_id: str, request: Request):
     if attachment.status is not AttachmentStatus.READY:
         raise HTTPException(status_code=409, detail="attachment is not ready")
     blob_store = cast(BlobStore, getattr(runtime, "blob_store", None))
-    if isinstance(blob_store, LocalBlobStore):
-        return StreamingResponse(
-            blob_store.iter_bytes(attachment.id),
-            media_type=attachment.content_type,
-            headers={"Content-Disposition": f'attachment; filename="{attachment.filename}"'},
-        )
-    return RedirectResponse(blob_store.presign_download(attachment.id), status_code=307)
+    if blob_store is None or not hasattr(blob_store, "iter_bytes"):
+        raise HTTPException(status_code=503, detail="blob storage is not configured")
+    # Always stream through the API. MinIO presigned URLs use the internal hostname
+    # (minio:9000), which browsers and external clients cannot resolve.
+    safe_name = attachment.filename.replace('"', "")
+    return StreamingResponse(
+        blob_store.iter_bytes(attachment.id),
+        media_type=attachment.content_type,
+        headers={"Content-Disposition": f'attachment; filename="{safe_name}"'},
+    )
 
 
 @router.get("/attachments/{attachment_id}/presigned-download")
@@ -1212,6 +1216,99 @@ def _row_labels(raw_parts: object) -> dict[str, str]:
             if isinstance(row, dict) and row.get("evidence_id") and row.get("label"):
                 labels[str(row["evidence_id"])] = str(row["label"])
     return labels
+
+
+def _materialize_agent_files(
+    runtime: SwarmRuntime,
+    repositories: ConversationRepositories,
+    *,
+    thread: Thread,
+    message_id: str,
+    raw: dict[str, Any],
+) -> list[MessagePart]:
+    """Turn agent-built PDF/xlsx bytes on the mission into downloadable chat attachments.
+
+    ``build_report_pdf`` / ``build_report_xlsx`` store files on the mission; without this
+    step the answer can claim a file is attached while the transcript has no download.
+    """
+    rows = raw.get("attachments")
+    if not isinstance(rows, list) or not rows:
+        return []
+    blob_store = getattr(runtime, "blob_store", None)
+    put_trusted = getattr(blob_store, "put_trusted", None)
+    if blob_store is None or not callable(put_trusted):
+        _log.warning("agent file attachments skipped: blob store cannot put_trusted")
+        return []
+    parts: list[MessagePart] = []
+    ready_ids: list[str] = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        name = str(row.get("name") or "").strip()
+        mime = str(row.get("mime") or row.get("content_type") or "").strip()
+        b64 = str(row.get("content_b64") or "")
+        if not name or not mime or not b64:
+            continue
+        try:
+            content = base64.b64decode(b64, validate=True)
+        except Exception:
+            _log.warning("agent attachment %r: invalid content_b64", name)
+            continue
+        if not content:
+            continue
+        pending = repositories.attachments.create(
+            Attachment(
+                thread_id=thread.id,
+                workspace_id=thread.workspace_id,
+                owner_user_id=thread.owner_user_id,
+                filename=name,
+                content_type=mime,
+                size_bytes=len(content),
+            )
+        )
+        try:
+            written = put_trusted(pending.id, content, content_type=mime)
+        except Exception:
+            _log.exception("agent attachment %r: blob write failed", name)
+            repositories.attachments.update(
+                pending.model_copy(update={"status": AttachmentStatus.FAILED,
+                                           "scan_status": AttachmentScanStatus.FAILED,
+                                           "scan_detail": "blob write failed"})
+            )
+            continue
+        ready = repositories.attachments.update(
+            pending.model_copy(
+                update={
+                    "storage_uri": written.uri,
+                    "checksum_sha256": written.checksum_sha256,
+                    "size_bytes": written.size_bytes,
+                    "status": AttachmentStatus.READY,
+                    "scan_status": AttachmentScanStatus.CLEAN,
+                    "scan_detail": written.scan.detail or "agent-built",
+                }
+            )
+        )
+        ready_ids.append(ready.id)
+        parts.append(
+            MessagePart(
+                type=MessagePartType.FILE,
+                content={
+                    "attachment_id": ready.id,
+                    "filename": ready.filename,
+                    "content_type": ready.content_type,
+                    "size_bytes": ready.size_bytes,
+                },
+            )
+        )
+    if ready_ids:
+        repositories.attachments.associate_many(
+            ready_ids,
+            message_id,
+            thread_id=thread.id,
+            workspace_id=thread.workspace_id,
+            owner_user_id=thread.owner_user_id,
+        )
+    return parts
 
 
 def _answer_parts(final_response: str, raw: dict[str, Any]) -> list[MessagePart]:
@@ -1655,10 +1752,18 @@ async def _execute_submission(
         placeholder = repositories.messages.get(assistant_message_id)
         if placeholder is None:
             raise RuntimeError("assistant placeholder is missing")
+        thread = repositories.threads.get(run.thread_id)
+        file_parts = (
+            _materialize_agent_files(
+                runtime, repositories, thread=thread, message_id=assistant_message_id, raw=raw,
+            )
+            if thread is not None
+            else []
+        )
         final_message = repositories.messages.update(
             placeholder.model_copy(
                 update={
-                    "parts": _answer_parts(final_response, raw),
+                    "parts": [*file_parts, *_answer_parts(final_response, raw)],
                     "updated_at": datetime.now(UTC),
                 }
             )

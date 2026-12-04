@@ -199,7 +199,20 @@ function RoleList({ title, rows, onChange, defaults, data, models, loadModels, n
   const set = (i: number, patch: Partial<ModelChoice>) => onChange(rows.map((r, j) => (j === i ? { ...r, ...patch } : r)));
   const move = (i: number, to: number) => { const next = [...rows]; [next[i], next[to]] = [next[to], next[i]]; onChange(next.map((r, j) => (j ? { ...r, thinking: undefined } : r))); };
   const first = data.connections[0]?.id ?? "";
+  const pickModel = (connection: string, current = "") => {
+    const list = models[connection] ?? [];
+    return list.includes(current) ? current : (list[0] ?? "");
+  };
   useEffect(() => { rows.forEach((r) => loadModels(r.connection)); }, [rows]);
+  // Once a provider's model list arrives, drop a leftover id from another provider.
+  useEffect(() => {
+    const next = rows.map((row) => {
+      const list = models[row.connection];
+      if (!list || list.length === 0 || list.includes(row.model)) return row;
+      return { ...row, model: list[0] };
+    });
+    if (next.some((row, i) => row.model !== rows[i].model)) onChange(next);
+  }, [models, rows]);
   return (
     <section aria-labelledby={id} className="flex flex-col gap-2">
       <h3 id={id} className="text-sm font-semibold">{title}</h3>
@@ -207,7 +220,10 @@ function RoleList({ title, rows, onChange, defaults, data, models, loadModels, n
         {rows.length === 0 && (
           <p className="border-b px-3 py-3 text-sm text-muted-foreground">Server default: {defaults.length ? defaults.map((d) => `${nameOf(d.connection)} · ${d.model}`).join(" → ") : "none"}</p>
         )}
-        {rows.map((row, i) => (
+        {rows.map((row, i) => {
+          const list = models[row.connection];
+          const options = list?.length ? list : (row.model ? [row.model] : []);
+          return (
           <div key={i} className="flex flex-col gap-2 border-b px-3 py-3" aria-label={i === 0 ? title : `Fallback ${i}`} role="group">
             <div className="flex items-start justify-between gap-2">
               <div className="min-w-0">
@@ -221,11 +237,17 @@ function RoleList({ title, rows, onChange, defaults, data, models, loadModels, n
               </div>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              <NativeSelect aria-label="Provider" size="sm" value={row.connection} onChange={(e) => set(i, { connection: e.target.value })}>
+              <NativeSelect aria-label="Provider" size="sm" value={row.connection} onChange={(e) => {
+                const connection = e.target.value;
+                set(i, { connection, model: pickModel(connection) });
+              }}>
                 {data.connections.map((c) => <option key={c.id} value={c.id}>{c.label}</option>)}
               </NativeSelect>
-              <Input aria-label="Model" className="h-7 w-48" list={`${id}-${row.connection}`} value={row.model} placeholder="Model" onChange={(e) => set(i, { model: e.target.value })} />
-              <datalist id={`${id}-${row.connection}`}>{(models[row.connection] ?? []).map((m) => <option key={m} value={m} />)}</datalist>
+              <NativeSelect aria-label="Model" size="sm" value={row.model} disabled={!options.length}
+                onChange={(e) => set(i, { model: e.target.value })}>
+                {!options.length && <option value="">Loading models…</option>}
+                {options.map((m) => <option key={m} value={m}>{m}</option>)}
+              </NativeSelect>
               {thinking && i === 0 && (
                 <NativeSelect aria-label="Thinking" size="sm" value={row.thinking ?? ""} onChange={(e) => set(i, { thinking: e.target.value || undefined })}>
                   <option value="">Thinking: default</option>
@@ -234,10 +256,11 @@ function RoleList({ title, rows, onChange, defaults, data, models, loadModels, n
               )}
             </div>
           </div>
-        ))}
+          );
+        })}
         {rows.length <= data.max_fallbacks && (
           <button type="button" className="flex w-full items-center gap-2 px-3 py-3 text-left text-sm text-muted-foreground hover:bg-muted/40 disabled:opacity-50" disabled={!first}
-            onClick={() => onChange([...rows, { connection: rows.at(-1)?.connection ?? first, model: "" }])}>
+            onClick={() => onChange([...rows, { connection: rows.at(-1)?.connection ?? first, model: pickModel(rows.at(-1)?.connection ?? first) }])}>
             {rows.length ? "+ Add fallback" : "Choose model"}
           </button>
         )}

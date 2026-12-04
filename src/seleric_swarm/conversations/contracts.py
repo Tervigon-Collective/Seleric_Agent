@@ -87,6 +87,7 @@ class MessagePartType(StrEnum):
     SOURCE = "SOURCE"
     TOOL_CALL = "TOOL_CALL"
     ARTIFACT = "ARTIFACT"
+    FILE = "FILE"
     CHART = "CHART"
     KPI_GRID = "KPI_GRID"
     AGENT_STATUS = "AGENT_STATUS"
@@ -222,6 +223,15 @@ class ArtifactPartContent(ContractModel):
     artifact_type: str | None = None
 
 
+class FilePartContent(ContractModel):
+    """Agent-built file the operator can download from chat (PDF / Excel report)."""
+
+    attachment_id: str = Field(min_length=1)
+    filename: str = Field(min_length=1)
+    content_type: str = Field(min_length=1)
+    size_bytes: int = Field(ge=0)
+
+
 class ToolCallPartContent(ContractModel):
     tool: str = Field(min_length=1)
     arguments: dict[str, Any] = Field(default_factory=dict)
@@ -248,6 +258,7 @@ class MessagePart(ContractModel):
             MessagePartType.SOURCE,
             MessagePartType.TOOL_CALL,
             MessagePartType.ARTIFACT,
+            MessagePartType.FILE,
             MessagePartType.CHART,
             MessagePartType.APPROVAL,
         } and not isinstance(self.content, dict):
@@ -269,6 +280,12 @@ class MessagePart(ContractModel):
                 self,
                 "content",
                 ArtifactPartContent.model_validate(self.content).model_dump(exclude_none=True),
+            )
+        if self.type is MessagePartType.FILE:
+            object.__setattr__(
+                self,
+                "content",
+                FilePartContent.model_validate(self.content).model_dump(exclude_none=True),
             )
         if self.type is MessagePartType.CHART:
             object.__setattr__(

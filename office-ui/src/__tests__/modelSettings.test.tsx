@@ -37,14 +37,42 @@ describe("Settings → Models", () => {
     await flush();
     expect(document.body.textContent).toContain("Server default: Azure (server) · gpt-5-mini");
     await act(async () => button("Choose model").click());
+    await flush();
     await act(async () => button("Add fallback").click());
-    const inputs = [...document.querySelectorAll<HTMLInputElement>('input[aria-label="Model"]')];
-    expect(inputs).toHaveLength(2);
+    await flush();
+    const modelSelects = [...document.querySelectorAll<HTMLSelectElement>('select[aria-label="Model"]')];
+    expect(modelSelects).toHaveLength(2);
+    expect([...modelSelects[0].options].map((o) => o.value)).toEqual(["gpt-5-mini", "gpt-4o-code"]);
+    expect(modelSelects[0].value).toBe("gpt-5-mini");
     expect(document.querySelectorAll('select[aria-label="Thinking"]')).toHaveLength(1);
     await act(async () => button("Save").click());
     await flush();
-    expect(save).toHaveBeenCalledWith({ version: 3, main: [{ connection: "azure", model: "" }, { connection: "azure", model: "" }], helper: [] });
+    expect(save).toHaveBeenCalledWith({
+      version: 3,
+      main: [{ connection: "azure", model: "gpt-5-mini" }, { connection: "azure", model: "gpt-5-mini" }],
+      helper: [],
+    });
     expect(document.body.textContent).toContain("Saved");
+  });
+
+  it("switches the model dropdown to that provider's list", async () => {
+    vi.spyOn(modelSettingsApi, "get").mockResolvedValue({
+      ...settings,
+      connections: [
+        { id: "claude", provider: "claude-code", label: "Claude subscription", base_url: "", builtin: false, key_hint: "pro" },
+        { id: "azure", provider: "azure", label: "Azure (server)", base_url: "", builtin: true, key_hint: "" },
+      ],
+      main: [{ connection: "claude", model: "gpt-6.2-astra", thinking: "medium" }],
+    });
+    vi.spyOn(modelSettingsApi, "models").mockImplementation(async (id) => (
+      id === "claude" ? { models: ["sonnet", "opus", "haiku", "fable"] } : { models: ["gpt-5-mini", "gpt-4o-code"] }
+    ));
+    await act(async () => root.render(<ModelSettings open onClose={() => {}} />));
+    await flush();
+    await flush();
+    const model = document.querySelector<HTMLSelectElement>('select[aria-label="Model"]')!;
+    expect([...model.options].map((o) => o.value)).toEqual(["sonnet", "opus", "haiku", "fable"]);
+    expect(model.value).toBe("sonnet");
   });
 
   it("offers ChatGPT sign-in and Claude Code instead of an API key", async () => {

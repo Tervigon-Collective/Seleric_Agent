@@ -26,8 +26,8 @@
 #   - customer: new_customer_orders-vs-orders retention ratio needs the
 #     cross-view ratio capability (CROSS_AXIS_RATIO_UNSUPPORTED), not built
 #     yet -- only repeat_rate is in the customer snapshot.
-#   - operations: `refund_count` has no catalogue metric id (only
-#     refunded_amount_excl_tax exists) -- single-metric snapshot.
+#   - operations: P&L Returns (returns_closed) matches the dashboard
+#     Returns card; cash refunded_amount_excl_tax is a different clock.
 
 # `anomaly: true` on an entry opts that metric into the robust z-score block
 # (detectors.py, 28d window) so the ready-store fast path has expected-range /
@@ -168,14 +168,14 @@ domains:
 
   operations:
     title: Operations and inventory
-    description: Refunds, stock on hand and inventory sync.
+    description: P&L returns, stock on hand and inventory sync.
     agent_id: operations_agent
     metrics:
-      - { metric_id: refunded_amount_excl_tax, direction_bad: up, features: [period_delta_pct] }
+      - { metric_id: returns_closed, direction_bad: up, catalogue_metric: returns_closed, features: [period_delta_pct] }
       - { metric_id: available_units, features: [period_delta_pct] }
       - { metric_id: inventory_sync_errors, direction_bad: up, features: [period_delta_pct] }
     health_signals:
-      - { id: refund_spike, metric_id: refunded_amount_excl_tax, rule: period_delta_pct_above, threshold: 30 }
+      - { id: returns_spike, metric_id: returns_closed, rule: period_delta_pct_above, threshold: 30 }
 
 # The 10 cross-domain headline metrics for "How's the business?" — assembled
 # post-resolve into a `business` snapshot by scheduler.build_headline_snapshot

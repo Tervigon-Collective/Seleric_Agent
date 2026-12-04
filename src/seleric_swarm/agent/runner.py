@@ -649,8 +649,8 @@ async def run_v3_mission(
             "run_id": run_id,
             "parts": extra_parts or raw.get("parts") or [],
             "charts": extra_charts,
-            "attachments": [{"name": a["name"], "mime": a["mime"], "size_bytes": len(base64.b64decode(a["content_b64"]))}
-                            for a in attachments],
+            # Keep content_b64 so chat can materialize a downloadable attachment (bots also read this).
+            "attachments": attachments,
             "final_response": result.final_response or raw.get("final_response") or "",
             "status": result.status,
             "limitations": list(result.limitations or []),

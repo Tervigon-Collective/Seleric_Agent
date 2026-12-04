@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import base64
+import json
 import logging
 import os
 from datetime import UTC, datetime
@@ -26,6 +27,7 @@ from seleric_swarm.services.bots import (
     eda,
     finding_handoff,
     hindsight,
+    meter_tool,
     report,
     schedule,
     settings_tools,
@@ -291,6 +293,7 @@ async def execute(runtime: Any, run: dict[str, Any]) -> None:
                                {"r": run["run_id"]}).scalar() or {}
         findings = finding_handoff.load_findings(conn, finding_handoff.finding_ids_from_run(trigger, run.get("merged")))
     decisions: dict[str, dict[str, Any]] = {}
+    meters_seen: list[dict[str, Any]] = []
     mission_id = f"MS3-{uuid4().hex[:10]}"
     status, answer, error, steps, run_attachments = "failed", "", None, [], []
     error_code, caught_exc = None, None
@@ -313,6 +316,7 @@ async def execute(runtime: Any, run: dict[str, Any]) -> None:
             extra_tools=tuple(bot["run_tools"]), policy=policy(bot), brand_id=brand,
             meta_account_id=default_meta_account_id(brand) or None,
             local_tools=(*finding_handoff.recommend_tool(findings, decisions),
+                         *meter_tool.build(bot, meters_seen),
                          *settings_tools.document_tools(bot["bot_id"], run["run_id"], documents, mem=mem),
                          *(settings_tools.build(bot["bot_id"], run["run_id"], mem=mem) if gets_settings_tools(run) else ())),
         )
@@ -355,6 +359,8 @@ async def execute(runtime: Any, run: dict[str, Any]) -> None:
     run_report = await report.build(runtime, run, answer, steps)
     if run_report and decisions:
         run_report = {**run_report, "recommendations": list(decisions.values())}
+    if run_report and meters_seen:
+        run_report = {**run_report, "a06": json.loads(json.dumps(meters_seen[-1], default=str))}
     memory_rows = await _retain(mem, bot, run, outcome, why)
     with engine.begin() as conn:
         for row in calls:

@@ -80,6 +80,6 @@ def test_guardrails_from_finance():
 
 def test_tracking_reference_median():
     pixel = {f"2026-11-{d:02d}": {"purchases": 60.0, "atc": 100.0, "spend": 1.0} for d in range(1, 11)}
-    shop = {"rows": [{"report_date.day": f"2026-11-{d:02d}", "ssot_campaign_orders": 30} for d in range(1, 11)]}
+    shop = {"rows": [{"report_date.day": f"2026-11-{d:02d}", "campaign_orders": 30} for d in range(1, 11)]}
     ref = G.tracking_reference(pixel, shop)
     assert ref["median_ratio"] == 2.0 and len(ref["days"]) == 10

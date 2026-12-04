@@ -122,6 +122,8 @@ services:
       SELERIC_MCP_TOKEN: ${SELERIC_MCP_TOKEN:-}
       # Notifications: Approve runs the previewed Meta change through Seleric MCP (its own policy still applies).
       ADS_ACTIONS_ENABLED: ${ADS_ACTIONS_ENABLED:-false}
+      # Who may enter the planner's figures: "Finance=Asha,Ravi;Warehouse=Meena". Empty = nobody.
+      PLAN_INPUT_OWNERS: ${PLAN_INPUT_OWNERS:-}
       API_KEY: ${API_KEY:-}
       # POST /v1/voice/token (the browser's room join) is served by this service.
       VOICE_ENABLED: ${VOICE_ENABLED:-false}
@@ -390,8 +392,9 @@ services:
       target: runtime
     image: seleric_agent-monitoring-cron:latest
     command: >
-      /bin/sh -c "while true; do python -m seleric_swarm.services.monitoring.runner --brand 20 || true; python -m seleric_swarm.services.planning.run --brand 20 > /dev/null || true; sleep $$(( 3600 - $$(date +%s) % 3600 + 300 )); done"
+      /bin/sh -c "while true; do python -m seleric_swarm.services.monitoring.runner --brand 20 || true; python -m seleric_swarm.services.planning.run --brand 20 --scheduled > /dev/null || true; sleep $$(( 3600 - $$(date +%s) % 3600 + 300 )); done"
     environment:
+      BUSINESS_PLANNER_ENABLED: ${BUSINESS_PLANNER_ENABLED:-false}  # shadow planner: records plans, applies none
       APP_ENV: ${APP_ENV:-production}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       SELERIC_DOMAIN_HEALTH_DIR: ${SELERIC_DOMAIN_HEALTH_DIR:-/app/.data/domain_health_snapshots}

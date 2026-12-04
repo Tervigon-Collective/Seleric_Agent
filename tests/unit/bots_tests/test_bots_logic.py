@@ -93,7 +93,7 @@ def test_tool_steps_become_sidebar_rows():
         {"kind": "tool_return", "tool": "meta_insights_live", "ok": True, "ms": 812, "result": "{\"spend\": 1200}"},
         {"kind": "tool_call", "tool": "google_campaigns_get", "args": {"customer_id": "99"}},
         {"kind": "tool_return", "tool": "google_campaigns_get", "ok": False, "result": "{\"error\": \"PERMISSION_DENIED: google_ads:read\"}"},
-        {"kind": "tool_call", "tool": "metrics_query", "args": {"metrics": ["ssot_net_sales"]}},
+        {"kind": "tool_call", "tool": "metrics_query", "args": {"metrics": ["net_sales"]}},
         {"kind": "tool_return", "tool": "metrics_query", "ok": False, "result": "Tool timed out after 60s"},
     ]
     rows = worker.tool_activity(steps)

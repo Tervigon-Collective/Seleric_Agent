@@ -16,6 +16,7 @@ import { useIsMobile } from "@/hooks/use-mobile";
 import { SafeContent } from "../SafeContent";
 import type { AnswerCheck, BotActivity, BotRun, BotTemplate, EdaCheck, Proposal } from "../../api/bots";
 import { POLL_MS, useBotsStore } from "../../stores/bots";
+import { MeterTable } from "./MeterTable";
 import { BotSettingsPage, humanize, SECTIONS, when, type SectionKey } from "./BotSettingsPage";
 
 export { cronText, triggerText } from "./BotSettingsPage";
@@ -486,6 +487,7 @@ function Decision({ item, onAsk, onBack, backLabel = "All runs", children }: {
             </div>
           </section>
         )}
+        {r.a06 && <MeterTable view={r.a06} />}
         {(r.movers?.length ?? 0) > 0 && (
           <section aria-label="What moved" className="mt-7">
             <h3 className="m-0 mb-1 text-sm font-bold">What moved today</h3>

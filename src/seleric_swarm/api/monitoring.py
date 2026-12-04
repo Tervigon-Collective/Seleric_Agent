@@ -7,6 +7,7 @@
 ``DELETE /v1/monitoring/config/{domain}``  back to the shipped defaults
 ``POST /v1/monitoring/refresh/{domain}``   resolve one domain now instead of waiting for the cron
 ``GET  /v1/monitoring/targets``            target monitoring: open findings, latest value per metric against its band
+``GET  /v1/monitoring/meters``             an agent's metrics against its goal and its own history
 ``GET  /v1/monitoring/plan``               shadow business planner: latest plan and the hand-entered figures it needs
 ``POST /v1/monitoring/plan/inputs``        enter one of those figures, with the date it was true
 ``GET  /v1/monitoring/live/schema``        live ads monitor: rules, params schemas, actions, fields (drives the form)
@@ -22,8 +23,9 @@ from __future__ import annotations
 import asyncio
 import os
 import time
-from datetime import UTC, date, datetime, timedelta
-from typing import Any
+from collections.abc import Awaitable, Callable
+from datetime import UTC, date, datetime
+from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -171,57 +173,92 @@ async def targets(request: Request, brand_id: int | None = None) -> dict[str, An
     return {"brand_id": brand, **await asyncio.to_thread(_read)}
 
 
-@router.get("/plan")
-async def plan(request: Request) -> dict[str, Any]:
-    """The latest shadow plan. Nothing here can change an ad."""
+@router.get("/meters")
+async def agent_meters(request: Request, level: Literal["account", "campaign", "adset", "ad"] = "account",
+                       period: Literal["today", "yesterday", "last_7d", "mtd", "last_30d"] = "last_7d") -> dict[str, Any]:
+    """A06's metrics against its goal and its own history: the same rows the Marketing bot reads."""
     request_principal(request)
-    return await asyncio.to_thread(_plan_view)
+    from seleric_swarm.services.planning import meters
+
+    async def read(reader: Any, objectives: Any) -> dict[str, Any]:
+        brand, inputs = await asyncio.to_thread(_plan_inputs, objectives)
+        return await meters.read(reader, objectives, brand, inputs=inputs, level=level, period=period)
+
+    return await _with_records(read)
 
 
-def _plan_view() -> dict[str, Any]:
+async def _with_records(use: Callable[[Any, Any], Awaitable[dict[str, Any]]]) -> dict[str, Any]:
+    from seleric_swarm.services.planning import records
+
+    reader = records.Reader()
+    try:
+        return await use(reader, await records.load(reader))
+    except records.RecordsUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    finally:
+        await reader.aclose()
+
+
+def _plan_inputs(objectives: Any) -> tuple[int, dict[str, float | None]]:
     from seleric_swarm.exploration.space import default_brand_id
     from seleric_swarm.services.live_monitor.store import engine
-    from seleric_swarm.services.planning import run as planning
+    from seleric_swarm.services.planning import store
+    from seleric_swarm.services.planning.meters import IST
 
     brand = int(default_brand_id())
     with engine().connect() as conn:
-        return {"brand_id": brand, "plan": planning.latest_plan(conn, brand),
-                "inputs": planning.read_inputs(conn, brand, planning.load_config(), planning.today())}
+        return brand, store.known(store.read_inputs(conn, brand, objectives, datetime.now(IST).date()))
+
+
+@router.get("/plan")
+async def plan(request: Request) -> dict[str, Any]:
+    """The latest shadow plan and the figures it needs. Nothing here can change an ad."""
+    request_principal(request)
+    return await _with_records(lambda _, objectives: asyncio.to_thread(_plan_view, objectives))
+
+
+def _plan_view(objectives: Any) -> dict[str, Any]:
+    from seleric_swarm.exploration.space import default_brand_id
+    from seleric_swarm.services.live_monitor.store import engine
+    from seleric_swarm.services.planning import store
+    from seleric_swarm.services.planning.meters import IST
+
+    brand = int(default_brand_id())
+    with engine().connect() as conn:
+        return {"brand_id": brand, "plan": store.latest_plan(conn, brand),
+                "inputs": store.read_inputs(conn, brand, objectives, datetime.now(IST).date())}
 
 
 class PlanInput(BaseModel):
     key: str
     value: float = Field(allow_inf_nan=False)
+    entered_by: str = Field(min_length=2, max_length=120)
+    source: str = Field(min_length=3, max_length=200)
     as_of: date | None = None
+    for_date: date | None = None
 
 
 @router.post("/plan/inputs")
 async def add_plan_input(body: PlanInput, request: Request) -> dict[str, Any]:
-    principal = request_principal(request)
+    """``entered_by`` is a name from PLAN_INPUT_OWNERS. There is no login yet (B9): it is recorded, not verified."""
+    request_principal(request)
 
-    def _save() -> dict[str, Any]:
-        from sqlalchemy import text
-
+    def _save(objectives: Any) -> dict[str, Any]:
         from seleric_swarm.exploration.space import default_brand_id
         from seleric_swarm.services.live_monitor.store import engine
-        from seleric_swarm.services.planning import run as planning
+        from seleric_swarm.services.planning import store
+        from seleric_swarm.services.planning.meters import IST
 
-        spec, today = planning.load_config()["inputs"].get(body.key), planning.today()
-        as_of = body.as_of or today
-        if spec is None:
-            raise HTTPException(status_code=422, detail="no such figure")
-        if body.value < spec["min"]:
-            raise HTTPException(status_code=422, detail=f"must be at least {spec['min']:,}")
-        if as_of > today:
-            raise HTTPException(status_code=422, detail="the date is in the future")
-        with engine().begin() as conn:
-            conn.execute(text("""INSERT INTO monitor.plan_inputs(brand_id, key, value, as_of, valid_until, entered_by)
-                                 VALUES (:b, :k, :v, :a, :u, :e)"""),
-                         {"b": int(default_brand_id()), "k": body.key, "v": body.value, "a": as_of,
-                          "u": as_of + timedelta(days=int(spec["valid_days"])), "e": principal.user_id})
-        return _plan_view()
+        try:
+            with engine().begin() as conn:
+                store.add_input(conn, int(default_brand_id()), objectives, datetime.now(IST).date(), **body.model_dump())
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return _plan_view(objectives)
 
-    return await asyncio.to_thread(_save)
+    return await _with_records(lambda _, objectives: asyncio.to_thread(_save, objectives))
 
 
 @router.get("/config")
