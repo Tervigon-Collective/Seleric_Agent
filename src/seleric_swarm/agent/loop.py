@@ -302,7 +302,7 @@ async def run_turn(
     tools = [*build_mcp_tools(gateway, tool_defs, state),
              *build_local_tools(state, snapshot_loader=snapshot_loader, is_cancelled=is_cancelled, figures=email_figures,
                                only=policy.local_tools),
-             *(_tracked(state, fn, quotable=False) for fn in local_tools)]  # a caller's own tools (bots: its settings), outside the allowlist
+             *(_tracked(state, fn, quotable=getattr(fn, "quotable", False)) for fn in local_tools)]  # a caller's own tools (bots: its settings), outside the allowlist
     llm_calls: list[dict[str, Any]] = []
     agent: Agent[SelericDeps, str] = Agent(
         model=_TimedModel(model, llm_calls, turn_started=started, timing=timing),

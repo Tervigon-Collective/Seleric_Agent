@@ -296,6 +296,13 @@ def load(base_dir: str | Path | None = None) -> tuple[LiveMonitorConfig, dict[st
     return validate(defaults()), meta
 
 
+def meta_tenant(brand_id: int) -> Tenant | None:
+    """The brand's Meta account and limits alone. ``load`` also registers every ad action, which planning must never import."""
+    saved = (store().get(DOMAIN) or {}).get("config") or defaults()
+    tenants = (Tenant.model_validate(t) for t in saved["tenants"])
+    return next((t for t in tenants if t.enabled and t.platform == "meta" and t.brand_id == brand_id), None)
+
+
 def save(payload: Any, *, expected_version: int | None, updated_by: str, base_dir: str | Path | None = None) -> dict[str, Any]:
     cfg = validate(payload)
     return store(base_dir).save(DOMAIN, {"config": cfg.model_dump(mode="json")}, expected_version=expected_version, updated_by=updated_by)

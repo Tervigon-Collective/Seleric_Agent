@@ -57,4 +57,19 @@ describe("typed message part rendering", () => {
       expect(container.querySelector("script")).toBeNull();
     },
   );
+
+  it("renders a FILE download button", () => {
+    const container = draw({
+      type: "FILE",
+      content: {
+        attachment_id: "attachment_1",
+        filename: "brief.pdf",
+        content_type: "application/pdf",
+        size_bytes: 2048,
+      },
+    });
+    const button = container.querySelector("button");
+    expect(button?.getAttribute("aria-label")).toBe("Download brief.pdf");
+    expect(button?.textContent).toContain("brief.pdf");
+  });
 });

@@ -274,7 +274,8 @@ def _loads_json(raw: Any, *, context: str) -> Any | None:
     try:
         return json.loads(text)
     except json.JSONDecodeError as exc:
-        raise RuntimeError(f"seleric mcp returned invalid JSON ({context}): {exc}") from exc
+        # A tool error comes back as plain text (e.g. an unknown argument); keep its start so the caller can act on it.
+        raise RuntimeError(f"seleric mcp returned invalid JSON ({context}): {exc}; text: {text[:300]!r}") from exc
 
 
 def _parse_jsonrpc_response(resp: httpx.Response) -> dict[str, Any]:

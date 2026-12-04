@@ -15,6 +15,9 @@
 ``GET    /v1/bots/inbox?days=1``                  every bot's non-chat runs since local midnight (D-253 inbox)
 ``POST   /v1/bots/runs/{run_id}/dismiss``         a person dismisses a run from "Needs you" (``{"undo": true}`` brings it back)
 ``GET    /v1/bots/{id}/activity``                 the right-sidebar timeline
+``GET    /v1/bots/{id}/proposals``                the bot's proposed ad changes (D-262) + who may approve
+``POST   /v1/bots/{id}/proposals/{rid}/approve``  ``{"approver": ...}`` runs the change on Meta (ADS_ACTIONS_ENABLED)
+``POST   /v1/bots/{id}/proposals/{rid}/reject``   ``{"approver": ...}``
 ``PUT    /v1/bots/{id}/skills``                   create (no skill_id) or replace a skill; ``DELETE .../skills/{sid}``
 ``GET    /v1/bots/{id}/memory?bank=bot|shared``  what Hindsight holds (``q``, ``offset``); ``POST`` adds a note
 ``DELETE /v1/bots/{id}/memory/{document_id}``    forget a run's learning or a note, with every fact taken from it
@@ -43,17 +46,24 @@ from typing import Any, Literal
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 
 from seleric_swarm.api.mission_access import request_principal
 from seleric_swarm.config.settings import get_settings
-from seleric_swarm.conversations.blobs import ClamAVMalwareScanner, MalwareScanStatus
+from seleric_swarm.conversations.blobs import (
+    BlobValidationError,
+    ClamAVMalwareScanner,
+    MalwareScanStatus,
+    normalize_content_type,
+)
 from seleric_swarm.conversations.contracts import Principal
-from seleric_swarm.services.bots import hindsight, schedule, store
+from seleric_swarm.services.bots import creatives, hindsight, schedule, store
 
 router = APIRouter(prefix="/v1/bots")
 hooks_router = APIRouter(prefix="/hooks/bots")
+creatives_router = APIRouter(prefix="/public/creatives")  # D-267: no API key; the signed link is the key
 WEBHOOK_MAX_BYTES = 64 * 1024
 DOC_MAX_BYTES = 20 * 1024 * 1024
 # What Hindsight can read (its file converters, OCR for images). Checked by extension; ClamAV scans the bytes.
@@ -106,6 +116,10 @@ class SkillBody(BaseModel):
 class NewNote(BaseModel):
     text: str = Field(min_length=1, max_length=4000)
     bank: Literal["bot", "shared"] = "bot"
+
+
+class Decision(BaseModel):
+    approver: str = Field(min_length=3, max_length=120)
 
 
 class NewRun(BaseModel):
@@ -478,3 +492,122 @@ async def list_documents(bot_id: str, _: Principal = Depends(request_principal))
 async def delete_document(bot_id: str, document_id: str, shared: bool = False, _: Principal = Depends(request_principal)) -> None:
     mem, bank = await asyncio.to_thread(_memory_bank, bot_id, "shared" if shared else "bot")
     await _hindsight(mem.forget(bank, document_id))
+
+
+@router.get("/{bot_id}/proposals")
+def get_proposals(bot_id: str, _: Principal = Depends(request_principal)) -> dict[str, Any]:
+    from seleric_swarm.services.bots import proposals
+    from seleric_swarm.services.live_monitor.actions import actions_enabled
+
+    with store.engine().begin() as conn:
+        return {"proposals": proposals.list_requests(conn, bot_id), "approvers": proposals.approvers(),
+                "enabled": actions_enabled()}
+
+
+@router.post("/{bot_id}/proposals/{request_id}/approve")
+async def approve_proposal(bot_id: str, request_id: str, body: Decision, _: Principal = Depends(request_principal)) -> dict[str, Any]:
+    """No login yet (B9): the approver is a name chosen from ADS_APPROVERS, recorded on the request, not verified."""
+    from seleric_swarm.api.notifications import _with_client
+    from seleric_swarm.services.bots import proposals
+    from seleric_swarm.services.live_monitor import actions
+
+    try:
+        who = proposals.check_approver(body.approver)
+    except proposals.ProposalError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    out = await _with_client(lambda c: actions.approve(c, request_id, who, bot_id=bot_id))
+    with store.engine().begin() as conn:
+        run_id = proposals.run_of(conn, bot_id, request_id)
+        if run_id:  # a main-chat proposal (D-267) has no bot run to log against
+            store.add_activity(conn, run_id, bot_id, kind="note", tool="approve_ad_change", target=request_id,
+                               outcome="completed" if out["status"] == "executed" else "failed", scope="meta_ads:write",
+                               decision=f"approved by {who}", summary=f"{out['summary']}: {out['status']}"
+                               + (f" ({out['error']})" if out.get("error") else ""), detail=out)
+    return out
+
+
+@router.post("/{bot_id}/proposals/{request_id}/reject")
+def reject_proposal(bot_id: str, request_id: str, body: Decision, _: Principal = Depends(request_principal)) -> dict[str, Any]:
+    from seleric_swarm.services.bots import proposals
+
+    try:
+        with store.engine().begin() as conn:
+            run_id = proposals.reject(conn, bot_id, request_id, body.approver)
+            if run_id:
+                store.add_activity(conn, run_id, bot_id, kind="note", tool="approve_ad_change", target=request_id,
+                                   outcome="completed", decision=f"rejected by {body.approver.strip().lower()}", summary="Rejected")
+    except proposals.ProposalError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"request_id": request_id, "status": "rejected"}
+
+
+# ---------------------------------------------------------------- creatives (D-267)
+
+def _blob_store(request: Request) -> Any:
+    provider = getattr(request.app.state, "runtime_provider", None)
+    blob = getattr(provider(), "blob_store", None) if callable(provider) else None
+    if blob is None:
+        raise HTTPException(status_code=503, detail="file storage is not configured")
+    return blob
+
+
+def _stream(blob: Any, key: str, found: dict[str, Any], head: bool) -> StreamingResponse:
+    headers = {"Content-Length": str(found["size_bytes"]), "Cache-Control": "private, max-age=300",
+               "Content-Disposition": f'inline; filename="{PurePath(str(found["filename"])).name.replace(chr(34), "")}"'}
+    body = iter(()) if head else blob.iter_bytes(key)
+    return StreamingResponse(body, media_type=str(found["content_type"]), headers=headers)
+
+
+@router.post("/{bot_id}/creatives", status_code=201)
+async def upload_creative(bot_id: str, request: Request, name: str, who: Principal = Depends(request_principal)) -> dict[str, Any]:
+    """An image or video for an ad, as the raw body with its Content-Type. Virus-scanned; kept for this bot's chat."""
+    def _exists() -> None:
+        with store.engine().begin() as conn:
+            store.get_bot(conn, bot_id)
+
+    try:
+        await asyncio.to_thread(_exists)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="no such bot") from exc
+    try:
+        content_type = normalize_content_type(request.headers.get("content-type") or "")
+    except BlobValidationError as exc:
+        raise HTTPException(status_code=415, detail=str(exc)) from exc
+    if not content_type.startswith(("image/", "video/")):
+        raise HTTPException(status_code=415, detail="only images and videos can be ad creatives")
+    name = PurePath(name.replace("\\", "/")).name.strip()[:200] or "creative"
+    size = int(request.headers.get("content-length") or 0) or None
+    blob, key = _blob_store(request), creatives.new_key()
+    try:
+        result = await blob.put(key, request.stream(), content_type=content_type, expected_size=size)
+    except BlobValidationError as exc:
+        raise HTTPException(status_code=413 if "size" in str(exc).lower() else 415, detail=str(exc)) from exc
+    if result.scan.status is not MalwareScanStatus.CLEAN:
+        await asyncio.to_thread(blob.delete, key)
+        raise HTTPException(status_code=422 if result.scan.status is MalwareScanStatus.QUARANTINED else 503,
+                            detail=f"virus scan: {result.scan.status.value.lower()}; the file was not kept")
+    with store.engine().begin() as conn:
+        creatives.remember(conn, key, bot_id, name, content_type, result.size_bytes, result.checksum_sha256, who.user_id)
+    return {"key": key, "filename": name, "content_type": content_type, "size_bytes": result.size_bytes}
+
+
+@router.api_route("/{bot_id}/creatives/{key}", methods=["GET", "HEAD"])
+def get_creative(bot_id: str, key: str, request: Request, _: Principal = Depends(request_principal)) -> StreamingResponse:
+    """The file behind a proposal's creative, for the approval card (bot or main-chat upload)."""
+    with store.engine().begin() as conn:
+        found = creatives.any_stored(conn, key) if creatives.KEY_RE.match(key) else None
+    if found is None:
+        raise HTTPException(status_code=404, detail="no such file")
+    return _stream(_blob_store(request), key, found, request.method == "HEAD")
+
+
+@creatives_router.api_route("/{exp}/{sig}/{key}", methods=["GET", "HEAD"])
+def public_creative(exp: int, sig: str, key: str, request: Request) -> StreamingResponse:
+    """What Meta and the Seleric MCP fetch after an approval. Same 404 for a bad, expired or unknown link."""
+    if not creatives.verify(key, exp, sig):
+        raise HTTPException(status_code=404, detail="not found")
+    with store.engine().begin() as conn:
+        found = creatives.any_stored(conn, key)
+    if found is None:
+        raise HTTPException(status_code=404, detail="not found")
+    return _stream(_blob_store(request), key, found, request.method == "HEAD")

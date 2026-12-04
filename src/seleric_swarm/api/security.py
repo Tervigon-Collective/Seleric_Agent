@@ -39,6 +39,9 @@ def _is_exempt(path: str) -> bool:
     # Bot webhooks (D-244): the caller has no API key; the per-trigger secret header is checked by the route.
     if normalized.startswith("/hooks/bots/"):
         return True
+    # D-267 ad creatives for Meta: the route checks the signed, expiring link itself.
+    if normalized.startswith("/public/creatives/"):
+        return True
     # ChatGPT returns the browser here with no API key. The state value is the secret.
     return normalized in {
         "/",

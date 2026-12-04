@@ -52,13 +52,13 @@ def test_drivers_skip_ended_campaigns_and_rank_by_gap():
             {"campaign_id": "B", "campaign_name": "b", "report_date": y, "ad_spend": 100, "impressions": 10, "link_clicks": 1, LPV: 1},
             {"campaign_id": "Z", "campaign_name": "ended", "report_date": old, "ad_spend": 5000, "impressions": 10, "link_clicks": 1, LPV: 1}]
     live = [{"campaign_id": "B", "campaign_name": "b", "spend": "300", "impressions": "10", "inline_link_clicks": "1"}]
-    out = [{"campaign_id": "B", "report_date": str(TODAY), "ssot_campaign_ad_spend": 300, "ssot_campaign_orders": 2, "ssot_campaign_gross_sales": 900}]
+    out = [{"campaign_id": "B", "report_date": str(TODAY), "campaign_ad_spend": 300, "campaign_orders": 2, "campaign_gross_sales": 900}]
     rows, n, conc = eda.drivers(live, hist, out, 0.5, TODAY)
     assert [r["campaign_id"] for r in rows] == ["A", "B"] and n == 2  # Z ended; A stopped today: gap -500 beats B's +250
     assert rows[0]["gap_to_expected"] == -500.0 and rows[1]["cpa_today"] == 150.0 and rows[1]["roas_today"] == 3.0
     assert conc["top_share_today"] == 1.0
-    a_hist = [{"campaign_id": "A", "campaign_name": "a", "report_date": y, "ssot_campaign_ad_spend": 1000,
-               "ssot_campaign_orders": 1, "ssot_campaign_gross_sales": 1}]
+    a_hist = [{"campaign_id": "A", "campaign_name": "a", "report_date": y, "campaign_ad_spend": 1000,
+               "campaign_orders": 1, "campaign_gross_sales": 1}]
     live_a = [{"campaign_id": "A", "campaign_name": "a", "spend": "2000", "impressions": "10", "inline_link_clicks": "1"}]
     row = eda.drivers(live_a, hist, a_hist, 0.5, TODAY)[0][0]
     assert row["expected_orders_by_now"] == 2.0 and row["p_zero_orders_at_28d_rate"] == 0.135  # e^-2
@@ -83,7 +83,7 @@ def test_run_survives_a_failed_source_and_registers_tables():
             return {"success": True, "data": [_hour(h, 100) for h in range(11)]}, False
         if name == "meta_insights_live":
             return {"success": True, "data": []}, False
-        if "ssot_campaign_orders" in args["measures"]:
+        if "campaign_orders" in args["measures"]:
             return {"error": "Cube down"}, True
         if args.get("granularity") == "hour":
             return {"rows": [r for i in range(1, 8) for r in _wh_hours(TODAY - timedelta(days=i), 100)]}, False

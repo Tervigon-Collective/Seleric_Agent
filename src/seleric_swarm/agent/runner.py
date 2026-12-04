@@ -448,6 +448,17 @@ def _snapshot_loader(runtime: SwarmRuntime) -> Callable[[], Any]:
 
 
 # --- the mission --------------------------------------------------------------------------------
+async def _chat_ad_tools(thread_id: str | None, owner_user_id: str | None, brand_id: str | None) -> tuple[Any, ...]:
+    """D-267: main chat may propose ad changes (and launches from uploads) for approval; a lookup failure never breaks chat."""
+    try:
+        from seleric_swarm.services.bots import proposals
+
+        return tuple(await asyncio.to_thread(proposals.for_chat, thread_id, owner_user_id, brand_id))
+    except Exception:
+        _log.warning("chat_ad_tools_unavailable", exc_info=True)
+        return ()
+
+
 async def run_v3_mission(
     runtime: SwarmRuntime,
     *,
@@ -553,6 +564,8 @@ async def run_v3_mission(
                 catalogue=catalogue, metrics=getattr(runtime, "metrics", None), date_axis=date_axis,
                 brand_id=scoped_brand, meta_account_id=scoped_account,
             )
+            if not bot_brief and not str(owner_user_id or "").startswith("bot:"):
+                local_tools = (*local_tools, *await _chat_ad_tools(thread_id, owner_user_id, scoped_brand))
             loop_result = await asyncio.wait_for(
                 run_turn(
                     deps=deps,
@@ -649,8 +662,8 @@ async def run_v3_mission(
             "run_id": run_id,
             "parts": extra_parts or raw.get("parts") or [],
             "charts": extra_charts,
-            "attachments": [{"name": a["name"], "mime": a["mime"], "size_bytes": len(base64.b64decode(a["content_b64"]))}
-                            for a in attachments],
+            # Keep content_b64 so chat can materialize a downloadable attachment (bots also read this).
+            "attachments": attachments,
             "final_response": result.final_response or raw.get("final_response") or "",
             "status": result.status,
             "limitations": list(result.limitations or []),

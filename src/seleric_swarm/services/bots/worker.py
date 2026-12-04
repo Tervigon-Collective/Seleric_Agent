@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import base64
+import json
 import logging
 import os
 from datetime import UTC, datetime
@@ -20,15 +21,20 @@ from uuid import uuid4
 
 from sqlalchemy import text
 
+from seleric_swarm.agent import report_tools
 from seleric_swarm.mail.send import Attachment
 from seleric_swarm.services.bots import (
     delivery,
     eda,
     finding_handoff,
     hindsight,
+    creatives,
+    meter_tool,
+    proposals,
     report,
     schedule,
     settings_tools,
+    tracking,
     store,
 )
 from seleric_swarm.services.bots.settings_tools import gets_settings_tools
@@ -290,7 +296,10 @@ async def execute(runtime: Any, run: dict[str, Any]) -> None:
         trigger = conn.execute(text("SELECT detail FROM bots.activity WHERE run_id = :r AND kind = 'trigger' ORDER BY id LIMIT 1"),
                                {"r": run["run_id"]}).scalar() or {}
         findings = finding_handoff.load_findings(conn, finding_handoff.finding_ids_from_run(trigger, run.get("merged")))
+        uploads = (creatives.recent(conn, bot["bot_id"])
+                   if run["trigger_kind"] == "chat" and proposals.TOOL in bot["run_tools"] else [])
     decisions: dict[str, dict[str, Any]] = {}
+    meters_seen: list[dict[str, Any]] = []
     mission_id = f"MS3-{uuid4().hex[:10]}"
     status, answer, error, steps, run_attachments = "failed", "", None, [], []
     error_code, caught_exc = None, None
@@ -298,6 +307,23 @@ async def execute(runtime: Any, run: dict[str, Any]) -> None:
     recalled, recall_rows = await _recall(mem, bot, run, trig)
     documents = await settings_tools.knowledge(mem, bot)
     format_text, format_row = await _format_doc(mem, bot, trig)
+    specs = ((trig or {}).get("config") or {}).get("snapshot") or []  # D-268: track the last brief's decisions live
+    live = await tracking.snapshot(runtime.mcp, specs) if specs else {}
+    track, impact_data = "", {}
+    if specs:
+        with engine.begin() as conn:
+            prev_brief = tracking.previous(conn, bot["bot_id"], run["run_id"])
+        track = "\n\n" + tracking.block(prev_brief, live)
+        account = next((s["args"].get("account_id") for s in specs if s["args"].get("account_id")), "")
+        try:  # measured in code; a failure leaves the tracking without impact, never an invented one
+            impact_text, impact_data = await tracking.impact(runtime.mcp, prev_brief, live, account)
+            if impact_text:  # the PDF tool puts this exact block where the model writes [[IMPACT]]
+                report_tools.PDF_INSERTS.set({"[[IMPACT]]": impact_text})
+                track += ("\n\nIMPACT (computed in code; the system inserts this exact block into the PDF at a line "
+                          "containing only [[IMPACT]]; read it, never retype it):\n" + impact_text)
+        except Exception as exc:
+            _log.warning("bot_impact_failed run=%s", run["run_id"], exc_info=True)
+            track += f"\n\nIMPACT: could not be computed ({type(exc).__name__}); write 'Impact not measured' on the page."
     if format_row:
         recall_rows.append(format_row)
     with engine.begin() as conn:  # before the run, so the sidebar shows it first
@@ -308,11 +334,14 @@ async def execute(runtime: Any, run: dict[str, Any]) -> None:
 
         brand = str(bot["brand_id"])
         dispatched = await run_v3_mission(
-            runtime, query=question(run, trig, format_text), mission_id=mission_id, thread_id=thread_of(bot, run),
+            runtime, query=question(run, trig, format_text) + track + creatives.describe(uploads), mission_id=mission_id, thread_id=thread_of(bot, run),
             owner_user_id=f"bot:{bot['bot_id']}", bot_brief=brief(bot, run, history, recalled, documents, findings),
-            extra_tools=tuple(bot["run_tools"]), policy=policy(bot), brand_id=brand,
+            extra_tools=tuple(t for t in bot["run_tools"] if t != proposals.TOOL), policy=policy(bot), brand_id=brand,
             meta_account_id=default_meta_account_id(brand) or None,
-            local_tools=(*finding_handoff.recommend_tool(findings, decisions),
+            local_tools=(*(proposals.build(bot, run["run_id"], default_meta_account_id(brand))
+                           if proposals.TOOL in bot["run_tools"] else ()),
+                         *finding_handoff.recommend_tool(findings, decisions),
+                         *meter_tool.build(bot, meters_seen),
                          *settings_tools.document_tools(bot["bot_id"], run["run_id"], documents, mem=mem),
                          *(settings_tools.build(bot["bot_id"], run["run_id"], mem=mem) if gets_settings_tools(run) else ())),
         )
@@ -353,8 +382,12 @@ async def execute(runtime: Any, run: dict[str, Any]) -> None:
         answer = with_outcome(answer, outcome, why)
     calls = tool_activity(steps)
     run_report = await report.build(runtime, run, answer, steps)
+    if specs:  # the next brief diffs against this
+        run_report = {**(run_report or {}), "live_state": live, "impact": json.loads(json.dumps(impact_data, default=str))}
     if run_report and decisions:
         run_report = {**run_report, "recommendations": list(decisions.values())}
+    if run_report and meters_seen:
+        run_report = {**run_report, "a06": json.loads(json.dumps(meters_seen[-1], default=str))}
     memory_rows = await _retain(mem, bot, run, outcome, why)
     with engine.begin() as conn:
         for row in calls:

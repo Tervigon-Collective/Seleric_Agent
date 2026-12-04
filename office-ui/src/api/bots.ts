@@ -99,10 +99,35 @@ export interface Bot {
 /** D-253: the run's answer as data. eda_checks are computed in code from bot_eda; the rest is read out of the answer. */
 export interface EdaCheck { metric: string; label: string; unit: "inr" | "count" | "pct"; now: number; p10: number; p50: number | null; p90: number; read: "Low" | "Normal" | "High" }
 export interface Proposal { entity: string; field: string; current: number | null; proposed: number | null; condition: string; reason: string }
+/** D-262: a Meta change the bot filed; a named person approves it here, then it runs through the MCP guardrails. */
+export interface BotCreative { key: string; filename: string; content_type: string; size_bytes: number }
+
+export interface AdChangeRequest {
+  request_id: string;
+  bot_run_id: string | null;
+  status: "previewed" | "executing" | "executed" | "failed" | "expired" | "rejected" | "unconfirmed";
+  summary: string;
+  reason: string;
+  change: string | null;
+  calls: { tool: string; arguments: Record<string, unknown> }[];
+  /** D-267: uploaded files this change puts on Meta, shown before anyone approves. */
+  creatives?: BotCreative[];
+  approved_by: string | null;
+  result: { error?: string | null } | null;
+  created_at: string;
+  expires_at: string;
+}
 export interface Mover { entity: string; figure: string; note: string }
 export interface AnswerCheck { label: string; now: string; normal: string; read: string }
+/** A06's account meters, as the planner and the API read them. ``null`` band = no target or too little data, never "healthy". */
+export interface MeterView {
+  period: string;
+  entities: { name: string; meters: { id: string; label: string; unit: string; value: number | null; normal: number | null; reason: string | null; vs_goal: string | null; vs_normal: string | null }[] }[];
+  worst_campaigns: { campaign_id: string; name: string; profit: number; spend: number; orders: number }[];
+}
 export interface RunReport {
   version: number;
+  a06?: MeterView;
   eda_checks: EdaCheck[];
   headline?: string;
   proposals?: Proposal[];
@@ -196,6 +221,12 @@ export class BotsApi {
     return this.http.request(`/v1/bots/runs/${enc(runId)}/dismiss`, json("POST", { undo }));
   }
   activity(id: string): Promise<{ activity: BotActivity[] }> { return this.http.request(`/v1/bots/${enc(id)}/activity`); }
+  proposals(id: string): Promise<{ proposals: AdChangeRequest[]; approvers: string[]; enabled: boolean }> {
+    return this.http.request(`/v1/bots/${enc(id)}/proposals`);
+  }
+  decideProposal(id: string, requestId: string, approve: boolean, approver: string): Promise<{ status: string; error?: string | null }> {
+    return this.http.request(`/v1/bots/${enc(id)}/proposals/${enc(requestId)}/${approve ? "approve" : "reject"}`, json("POST", { approver }));
+  }
   saveSkill(id: string, skill: { skill_id?: string; name: string; body: string; enabled: boolean }): Promise<{ skills: BotSkill[] }> {
     return this.http.request(`/v1/bots/${enc(id)}/skills`, json("PUT", skill));
   }
@@ -211,6 +242,19 @@ export class BotsApi {
   }
   knowledge(id: string): Promise<{ documents: KnowledgeDoc[]; storage: string; max_mb: number; types: string[] }> {
     return this.http.request(`/v1/bots/${enc(id)}/knowledge`);
+  }
+  /** D-267: an image or video for an ad, raw body; virus-scanned and kept for this bot's chat. */
+  uploadCreative(id: string, file: File): Promise<BotCreative> {
+    return this.http.request(`/v1/bots/${enc(id)}/creatives?name=${enc(file.name)}`, {
+      method: "POST", body: file, headers: { "Content-Type": file.type || "application/octet-stream" },
+    });
+  }
+  /** The file as a blob URL (the route needs the API key, so an <img src> cannot load it directly). */
+  async creativeUrl(id: string, key: string): Promise<string> {
+    const response = await this.http.fetchImpl(`${this.http.baseUrl}/v1/bots/${enc(id)}/creatives/${enc(key)}`,
+      { headers: this.http.headers() });
+    if (!response.ok) throw new Error(`${response.status} ${response.statusText}`);
+    return URL.createObjectURL(await response.blob());
   }
   /** One file per request, sent as the raw body (the server takes no multipart). */
   upload(id: string, file: File, shared: boolean): Promise<{ document_id: string; name: string; status: string }> {

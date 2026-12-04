@@ -7,6 +7,7 @@ import { MonitoringConfig } from "../components/ops/MonitoringConfig";
 import { OpsDashboard } from "../components/ops/OpsDashboard";
 import { formatMove, formatValue, thresholdUnit } from "../components/ops/format";
 import { draftFromConfig, isDirty, toBody, useMonitoringStore } from "../stores/monitoring";
+import { useShellStore } from "../stores/shell";
 
 const metric = (over: Partial<MetricView> = {}): MetricView => ({
   metric_id: "orders", name: "Orders", label: null, unit: "count", display: "count", shape: "additive", value: 40, observed_on: "2026-10-28", status: "alert",
@@ -130,6 +131,21 @@ describe("screens", () => {
     act(() => root.render(<OpsDashboard />));
     expect(container.textContent).toContain("No numbers yet");
     expect(container.textContent).toContain("switched off");
+  });
+
+  it("keeps the section when a tab is clicked again, including after Activity", () => {
+    useMonitoringStore.setState({ state: stateWith(domain()) });
+    useShellStore.setState({ workspace: "ops", opsPage: "notifications" });
+    act(() => root.render(<OpsDashboard />));
+    const tab = (name: string) => [...container.querySelectorAll('[role="tab"]')].find((el) => el.textContent?.includes(name)) as HTMLButtonElement;
+    const press = (el: HTMLElement) => el.dispatchEvent(new MouseEvent("mousedown", { button: 0, bubbles: true }));
+    expect(tab("Activity").getAttribute("data-state")).toBe("active");
+    act(() => { press(tab("Domains")); press(tab("Domains")); });
+    expect(tab("Domains").getAttribute("data-state")).toBe("active");
+    expect(useShellStore.getState().opsPage).toBe("dashboard");
+    act(() => { press(tab("Anomalies")); press(tab("Anomalies")); });
+    expect(tab("Anomalies").getAttribute("data-state")).toBe("active");
+    expect(tab("Overview").getAttribute("data-state")).toBe("inactive");
   });
 
   it("monitoring page shows the selection per domain and enables Save only after an edit", () => {

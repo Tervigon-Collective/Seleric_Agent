@@ -26,6 +26,8 @@ export const ALLOWED_ATTACHMENT_TYPES = new Set([
   "image/jpeg",
   "image/png",
   "image/webp",
+  "video/mp4", // D-267: ad creatives
+  "video/quicktime",
 ]);
 
 export function validateAttachment(file: File): void {
@@ -132,6 +134,21 @@ export class ConversationApi {
       method: "POST",
       body: JSON.stringify({ checksum_sha256: checksumSha256 }),
     });
+  }
+  /** Authenticated download of an agent-built or user-uploaded attachment. */
+  async downloadAttachment(attachmentId: string, filename: string): Promise<void> {
+    const response = await this.http.fetchImpl(
+      `${this.http.baseUrl}/v1/attachments/${enc(attachmentId)}/download`,
+      { headers: this.http.headers() },
+    );
+    if (!response.ok) throw new ApiError(response.status, `Download failed (${response.status})`);
+    const blob = await response.blob();
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = filename || "download";
+    link.click();
+    URL.revokeObjectURL(url);
   }
   listThreadEvents(threadId: string, afterSequence = 0): Promise<ActivityEvent[]> {
     return this.http.request(

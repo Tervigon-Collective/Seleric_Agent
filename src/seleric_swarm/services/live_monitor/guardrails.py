@@ -74,7 +74,7 @@ def finance_query(brand_id: int, as_of: date) -> dict[str, Any]:
 
 def store_orders_query(brand_id: int, as_of: date, days: int) -> dict[str, Any]:
     return {
-        "measures": ["ssot_campaign_orders"],
+        "measures": ["campaign_orders"],
         "time_range": {"start": (as_of - timedelta(days=days)).isoformat(), "end": (as_of - timedelta(days=1)).isoformat()},
         "granularity": "day",
         "filters": [{"dimension": "brand_id", "operator": "equals", "values": [str(brand_id)]},
@@ -87,8 +87,8 @@ def tracking_reference(pixel: dict[str, dict[str, float]], store_resp: dict[str,
     store: dict[str, float] = {}
     for r in store_resp.get("rows") or []:
         d = str(r.get("report_date.day") or r.get("report_date") or "")[:10]
-        if d and r.get("ssot_campaign_orders") not in (None, ""):
-            store[d] = store.get(d, 0.0) + float(r["ssot_campaign_orders"])
+        if d and r.get("campaign_orders") not in (None, ""):
+            store[d] = store.get(d, 0.0) + float(r["campaign_orders"])
     days = []
     for d in sorted(set(pixel) & set(store)):
         days.append({"date": d, "pixel_purchases": pixel[d]["purchases"], "pixel_atc": pixel[d]["atc"], "store_orders": store[d]})

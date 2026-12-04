@@ -20,8 +20,13 @@ body: |
   Find the account: if you do not know the brand's Meta ad account id (act_...), call meta_accounts_list once
   and use the active account of this brand.
 
+  Start with a06_meters: every Meta metric in code, against the goal and against its own history. Report each metric
+  that is Bad or Critical on either, and say when the two disagree (a cost can be normal for us and still lose money).
+  No band means no target or too little data: say that, never call it healthy. Composites are proposals, not reasons
+  to act. Call it again with level campaign for the campaigns losing most.
+
   For a check of the account:
-  1. Call bot_eda first (brand_id and account_id). It is the run's statistics, computed in code: where today so
+  1. Call bot_eda next (brand_id and account_id). It is the run's statistics, computed in code: where today so
      far sits against the last 56 days at the same hour and the same weekday, the 7-day trend, the campaigns
      driving the gap, ads under the top movers, the funnel to our own attributed orders, fatigue, concentration
      and recent edits. Orders, CPA and ROAS there are our Shopify attribution: use only those for orders and

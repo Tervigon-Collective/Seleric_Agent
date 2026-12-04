@@ -4,120 +4,112 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { NativeSelect } from "@/components/ui/native-select";
-import { monitoringApi, type PlanBody, type PlanDecision, type PlanInput, type PlanOption, type PlanView } from "../../api/monitoring";
+import { monitoringApi, type PlanBody, type PlanDecision, type PlanInput, type PlanView } from "../../api/monitoring";
 import { formatValue } from "./format";
 
 const inr = (v: number | null | undefined) => formatValue(v, "INR");
 const REPLY = { approve: "approves", veto: "refuses", needs_evidence: "needs evidence" } as const;
 const ended = (s: string) => (s.endsWith(".") ? s : `${s}.`);
 
-function Changes({ option }: { option: PlanOption }) {
-  return (
-    <ul className="m-0 grid list-none gap-0.5 p-0">
-      {option.changes.map((c) => (
-        <li key={c.campaign_id} className="flex gap-2">
-          <span className="min-w-0 truncate">{c.step === "raise" ? "Raise" : "Cut"} {c.name}</span>
-          <span className="ml-auto shrink-0 tabular-nums">{inr(c.spend_per_day)} a day</span>
-        </li>
-      ))}
-    </ul>
-  );
-}
-
-function Outcome({ title, decision }: { title: string; decision: PlanDecision }) {
+function Outcome({ decision }: { decision: PlanDecision }) {
   const { best, wanted } = decision;
   const stops = wanted.replies.filter((r) => r.reply !== "approve");
   return (
-    <section aria-label={title} className="flex min-w-0 flex-col gap-1.5 text-sm">
-      <h4 className="m-0 text-sm font-semibold">{title}</h4>
+    <section aria-label="Best plan" className="flex min-w-0 flex-col gap-1.5 text-sm">
+      <h4 className="m-0 text-sm font-semibold">Best plan every department accepts</h4>
       {best.changes.length > 0 ? (
         <>
-          <Changes option={best} />
+          <ul className="m-0 grid list-none gap-0.5 p-0">
+            {best.changes.map((c) => (
+              <li key={c.owner} className="flex gap-2">
+                <span className="min-w-0 truncate">{c.step === "raise" ? "Raise" : "Cut"} {c.name}</span>
+                <span className="ml-auto shrink-0 tabular-nums">{inr(Math.abs(c.spend_per_day))} a day</span>
+              </li>
+            ))}
+          </ul>
           <p className="m-0 text-xs text-muted-foreground">Expected profit over the test: {inr(best.profit)} (bad case {inr(best.adverse)}).</p>
         </>
       ) : <p className="m-0">Change nothing.</p>}
-      {stops.map((r) => <p key={r.role} className="m-0 text-xs text-[var(--warning)]">{r.role} {REPLY[r.reply]} for a larger plan: {ended(r.reason)}</p>)}
-      {decision.left_out > 0 && <p className="m-0 text-xs text-muted-foreground">{decision.left_out} smaller campaigns were not compared.</p>}
+      {stops.map((r) => <p key={r.role} className="m-0 text-xs text-[var(--warning)]">{r.role} {REPLY[r.reply]} for a more profitable plan: {ended(r.reason)}</p>)}
     </section>
   );
 }
 
-function MetaShare({ body }: { body: PlanBody }) {
-  const { share, meters } = body.a06;
+/** Feasibility, eligibility and evidence are separate questions: a plan can be worth doing and still not be ours to apply. */
+export function Answers({ body }: { body: PlanBody }) {
+  const { any, eligible } = body;
+  const rows: [string, string][] = [
+    ["Goal", { feasible: "The best plan reaches the goal.", none_among_compared: `None of the ${any.search.compared} plans compared reaches the goal.`, insufficient_evidence: "Not known yet: figures are missing." }[any.feasibility]],
+    ["Can be applied", eligible.best.changes.length > 0 ? `${eligible.best.changes.length} changes are within every limit. ${body.applied_by}` : `Nothing by Seleric. ${body.applied_by}`],
+    ["Evidence", `An estimate: ${body.evidence_quality.why}.${body.evidence_quality.missing.length ? ` Missing figures: ${body.evidence_quality.missing.length}.` : ""}`],
+  ];
   return (
-    <details className="text-sm">
-      <summary className="cursor-pointer font-medium">Meta ads against its history and its share of the goal</summary>
-      <p className="my-1.5">
-        {share.meets_share === null ? "Unknown whether Meta does enough: its monthly budget and profit target are not entered."
-          : share.meets_share ? "At today's costs Meta meets its assigned share." : `At today's costs Meta falls ${inr(share.shortfall)} a month short of its profit target.`}
-        {share.company_sales_short_if_met ? ` Even with Meta on target the company would be ${inr(share.company_sales_short_if_met)} a day short on sales.` : ""}
-        {share.cpa != null && ` An order costs ${inr(share.cpa)} in ads and breaks even at ${inr(share.break_even_cpa)}.`}
-      </p>
-      <div className="overflow-x-auto">
-        <table className="w-full text-xs tabular-nums">
-          <thead><tr className="border-b text-left text-muted-foreground"><th className="py-1 font-normal">Last 7 days</th><th className="font-normal">Now</th><th className="font-normal">Usual</th><th className="font-normal">Against history</th><th className="font-normal">Against goal</th></tr></thead>
-          <tbody>
-            {meters.map((m) => {
-              const show = (v: number | null) => formatValue(v, m.unit, m.unit === "multiple" ? "multiple" : null);
-              return (
-                <tr key={m.id} className="border-b last:border-b-0">
-                  <th scope="row" className="py-1 text-left font-normal">{m.label}</th>
-                  <td>{show(m.value)}</td><td>{show(m.normal)}</td>
-                  <td>{m.vs_normal.band ?? (m.reason ? "Not enough data" : "–")}</td><td>{m.vs_goal.band ?? "–"}</td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-      </div>
-    </details>
+    <dl className="m-0 grid content-start gap-x-3 gap-y-1 text-sm sm:grid-cols-[auto_1fr]">
+      {rows.map(([k, v]) => <div key={k} className="contents"><dt className="text-muted-foreground">{k}</dt><dd className="m-0">{v}</dd></div>)}
+    </dl>
   );
 }
 
-function Inputs({ inputs, onSaved }: { inputs: PlanInput[]; onSaved: (v: PlanView) => void }) {
+export function PlanInputs({ inputs, onSaved, bare = false }: { inputs: PlanInput[]; onSaved: (v: PlanView) => void; bare?: boolean }) {
   const [key, setKey] = useState(inputs[0]?.key ?? "");
-  const [value, setValue] = useState("");
-  const [asOf, setAsOf] = useState(() => new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" }));
+  const [form, setForm] = useState({ value: "", as_of: new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" }), for_date: "", entered_by: "", source: "" });
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const chosen = inputs.find((i) => i.key === key);
+  const set = (k: keyof typeof form) => (e: { target: { value: string } }) => setForm((f) => ({ ...f, [k]: e.target.value }));
   const save = async (e: FormEvent) => {
     e.preventDefault();
     setSaving(true);
     setError(null);
     try {
-      onSaved(await monitoringApi.addPlanInput({ key, value: Number(value), as_of: asOf }));
-      setValue("");
+      onSaved(await monitoringApi.addPlanInput({ ...form, key, value: Number(form.value), for_date: chosen?.dated ? form.for_date : null }));
+      setForm((f) => ({ ...f, value: "" }));
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not save the figure");
     } finally {
       setSaving(false);
     }
   };
-  return (
-    <details className="text-sm" open={inputs.some((i) => !i.current)}>
-      <summary className="cursor-pointer font-medium">Figures entered by hand</summary>
+  const state = (i: PlanInput) => {
+    if (i.dated) return i.entries.length ? i.entries.map((e) => `${e.for_date}: ${formatValue(e.value, i.unit)}${e.current ? "" : " (out of date)"}`).join(" · ") : "not entered";
+    return i.value === null ? "not entered" : `${formatValue(i.value, i.unit)} on ${i.as_of}${i.current ? "" : " · out of date"}`;
+  };
+  const fields = (
+    <>
       <ul className="my-1.5 grid list-none gap-1 p-0 text-xs">
         {inputs.map((i) => (
           <li key={i.key} className="flex flex-wrap gap-x-2">
             <span>{i.label} <span className="text-muted-foreground">({i.owner})</span></span>
-            <span className={i.current ? "ml-auto tabular-nums" : "ml-auto text-[var(--warning)] tabular-nums"}>
-              {i.value === null ? "not entered" : `${formatValue(i.value, i.unit)} on ${i.as_of}${i.current ? "" : " · out of date"}`}
-            </span>
+            <span className={i.current ? "ml-auto tabular-nums" : "ml-auto text-[var(--warning)] tabular-nums"}>{state(i)}</span>
           </li>
         ))}
       </ul>
+      {chosen && chosen.people.length === 0
+        ? <p className="m-0 text-xs text-muted-foreground">Nobody is set up to enter {chosen.owner} figures yet (PLAN_INPUT_OWNERS).</p> : null}
       <form className="flex flex-wrap items-end gap-2" onSubmit={(e) => void save(e)}>
         <div className="grid gap-1"><Label htmlFor="plan-key">Figure</Label>
-          <NativeSelect id="plan-key" value={key} onChange={(e) => setKey(e.target.value)}>{inputs.map((i) => <option key={i.key} value={i.key}>{i.label}</option>)}</NativeSelect></div>
+          <NativeSelect id="plan-key" value={key} onChange={(e) => { setKey(e.target.value); setForm((f) => ({ ...f, entered_by: "" })); }}>{inputs.map((i) => <option key={i.key} value={i.key}>{i.label}</option>)}</NativeSelect></div>
+        {chosen?.dated && <div className="grid gap-1"><Label htmlFor="plan-for">Balance on</Label>
+          <Input id="plan-for" type="date" required value={form.for_date} onChange={set("for_date")} className="w-40" /></div>}
         <div className="grid gap-1"><Label htmlFor="plan-value">Value</Label>
-          <Input id="plan-value" type="number" step="any" required value={value} onChange={(e) => setValue(e.target.value)} className="w-36" /></div>
+          <Input id="plan-value" type="number" step="any" required value={form.value} onChange={set("value")} className="w-36" /></div>
         <div className="grid gap-1"><Label htmlFor="plan-date">True on</Label>
-          <Input id="plan-date" type="date" required value={asOf} onChange={(e) => setAsOf(e.target.value)} className="w-40" /></div>
-        <Button type="submit" variant="outline" disabled={saving}>{saving ? "Saving…" : "Save"}</Button>
+          <Input id="plan-date" type="date" required value={form.as_of} onChange={set("as_of")} className="w-40" /></div>
+        <div className="grid gap-1"><Label htmlFor="plan-person">Entered by</Label>
+          <NativeSelect id="plan-person" required value={form.entered_by} onChange={set("entered_by")}><option value="">Choose</option>{chosen?.people.map((n) => <option key={n}>{n}</option>)}</NativeSelect></div>
+        <div className="grid gap-1"><Label htmlFor="plan-source">Source</Label>
+          <Input id="plan-source" required minLength={3} placeholder="Bank statement" value={form.source} onChange={set("source")} className="w-44" /></div>
+        <Button type="submit" variant="outline" disabled={saving || !chosen?.people.length}>{saving ? "Saving…" : "Save"}</Button>
       </form>
       {chosen?.help && <p className="mt-1 mb-0 text-xs text-muted-foreground">{chosen.help}</p>}
       {error && <p role="alert" className="mt-1 mb-0 text-xs text-destructive">{error}</p>}
+    </>
+  );
+  if (bare) return <div className="text-sm">{fields}</div>;
+  return (
+    <details className="text-sm" open={inputs.some((i) => !i.current)}>
+      <summary className="cursor-pointer font-medium">Figures entered by hand</summary>
+      {fields}
     </details>
   );
 }
@@ -132,34 +124,38 @@ export function PlanPanel() {
     return () => { cancelled = true; };
   }, []);
   const body = view?.plan?.body;
-  const left = body?.decision.goal.remaining;
+  const left = body?.any.goal.remaining;
+  const share = body?.meta_share;
   return (
     <section aria-label="Business plan" className="flex min-w-0 flex-col gap-3 rounded-xl border bg-card p-3">
       <header className="flex flex-wrap items-center gap-2">
-        <h3 className="m-0 text-sm font-semibold">Business plan{body ? `: ${inr(body.goal.net_sales_per_day)} a day` : ""}</h3>
+        <h3 className="m-0 text-sm font-semibold">Business plan{body ? `: ${inr(body.goal.net_sales)} a day` : ""}</h3>
         <Badge variant="secondary">Record only, nothing is applied</Badge>
         {body && <span className="ml-auto text-xs text-muted-foreground">Data to {body.data_until} · review on {body.review_on}</span>}
       </header>
       {error && <p role="alert" className="m-0 text-sm text-destructive">{error}</p>}
-      {view && !body && <p className="m-0 text-sm text-muted-foreground">No plan yet. One is made every hour.</p>}
-      {body && left && (
+      {view && !body && <p className="m-0 text-sm text-muted-foreground">No plan yet.</p>}
+      {body && left && share && (
         <>
           <p className="m-0 text-sm">
-            Net sales average {inr(body.position.net_sales_per_day)} a day over 7 days ({inr(body.position.net_sales_per_day_28d)} over 28).{" "}
-            {body.decision.goal.reached ? "The best plan reaches the goal."
-              : body.decision.goal.reached === null ? "Whether the best plan reaches the goal is not known yet."
-              : <><strong>No plan compared reaches the goal.</strong> Still short after the best one: {inr(left.sales)} of sales and {body.gap.profit_is_minimum ? "at least " : ""}{inr(left.profit)} of profit a day{left.cash ? `, and ${inr(left.cash)} of cash` : ""}.</>}
-            {body.decision.next && <> Next: <strong>{body.decision.next.owner}</strong>, because {ended(body.decision.next.why)}</>}
+            If nothing changes, net sales stay near {inr(body.no_change.sales_per_day.central)} a day (recent weeks {inr(body.no_change.sales_per_day.low)} to {inr(body.no_change.sales_per_day.high)}).{" "}
+            {(left.sales > 0 || left.profit > 0) && <>Still short after the best plan: <strong>{inr(left.sales)} of sales and {body.bridge.company_profit === null && "at least "}{inr(left.profit)} of profit a day</strong>{body.bridge.company_profit === null && ", before overhead"}. </>}
+            {body.any.next && <>Next: <strong>{body.any.next.owner}</strong>, because {ended(body.any.next.why)}</>}
           </p>
-          <div className="grid gap-4 md:grid-cols-2">
-            <Outcome title="Within today's budget rules" decision={body.within_rules} />
-            <Outcome title="If the budget cap were lifted" decision={body.decision} />
-          </div>
-          <MetaShare body={body} />
-          <ul className="m-0 grid gap-0.5 pl-4 text-xs text-muted-foreground">{body.assumptions.map((a) => <li key={a}>{a}</li>)}</ul>
+          <div className="grid gap-4 md:grid-cols-2"><Answers body={body} /><Outcome decision={body.any} /></div>
+          <p className="m-0 text-sm">
+            Meta ads: {{ met: "on track for the profit asked of them.", short: `${inr(share.shortfall)} a month short of the profit asked of them.`, needs_evidence: "no monthly budget and profit target is entered, so whether they do enough is unknown." }[share.verdict]}
+            {share.cpa != null && ` An order costs ${inr(share.cpa)} in ads and breaks even at ${inr(share.break_even_cpa)}.`}
+          </p>
+          <ul className="m-0 grid gap-0.5 pl-4 text-xs text-muted-foreground">
+            {body.no_change.not_approved.length > 0 && <li>The goal&apos;s dates and accounting basis are not approved yet, so no result can be certified.</li>}
+            {body.any.search.left_out.length > 0 && <li>Not compared: {body.any.search.left_out.join(", ")}.</li>}
+            {body.omitted.map((o) => <li key={o.name + o.why}>{o.name}: {o.why}.</li>)}
+            {body.assumptions.map((a) => <li key={a}>{a}</li>)}
+          </ul>
         </>
       )}
-      {view && <Inputs inputs={view.inputs} onSaved={setView} />}
+      {view && <PlanInputs inputs={view.inputs} onSaved={setView} />}
     </section>
   );
 }

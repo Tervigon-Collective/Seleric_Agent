@@ -9,6 +9,7 @@ Every request and its result are kept in monitor.live_action_requests and noted 
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import uuid
@@ -17,6 +18,7 @@ from typing import Any
 
 from sqlalchemy import text
 
+from seleric_swarm.services.bots import creatives
 from seleric_swarm.services.live_monitor import config as C
 from seleric_swarm.services.live_monitor import store
 from seleric_swarm.services.live_monitor.core.model import Snapshot
@@ -24,6 +26,7 @@ from seleric_swarm.services.live_monitor.core.registry import ACTIONS, ActionDef
 from seleric_swarm.services.live_monitor.mcp import McpClient
 
 PREVIEW_TTL = timedelta(minutes=10)
+VIDEO_WAIT_TRIES, VIDEO_WAIT_S = 12, 20  # D-267: up to ~4 min for Meta to process a new video
 EXECUTING_STALE = timedelta(minutes=20)  # preview life + longest run: after that a crashed request stops blocking its target
 
 
@@ -173,30 +176,63 @@ async def _replayed(client: McpClient, tool: str, sent: dict[str, Any]) -> bool:
         return False
 
 
+_GET_TOOL = {"campaign": "meta_campaigns_get", "adset": "meta_adsets_get", "ad": "meta_ads_get"}
+_ID_ARG = {"campaign": "campaign_id", "adset": "adset_id", "ad": "ad_id"}
+
+
+_CHECKED = ("status", "daily_budget", "lifetime_budget")  # values a call sets that the live entity must then show
+
+
+async def _read_back(client: McpClient, calls: list[dict[str, Any]], results: list[dict[str, Any]]) -> bool:
+    """Every campaign / ad set / ad the chain created or changed exists on Meta and shows the status and budgets the
+    calls set (D-264: done = the platform's success AND the new value read back)."""
+    want: dict[tuple[str, str], dict[str, str]] = {}
+    for call, res in zip(calls, results, strict=False):
+        ent = res.get("entity") or {}
+        if ent.get("type") not in _GET_TOOL or not ent.get("id"):
+            continue
+        fields = want.setdefault((ent["type"], str(ent["id"])), {})
+        if not call["tool"].endswith("_create"):  # a create is PAUSED by policy; later calls say what it should show
+            fields.update({k: str(call["arguments"][k]) for k in _CHECKED if call["arguments"].get(k) is not None})
+    if not want:
+        return False
+    account = calls[0]["arguments"].get("account_id")
+    for (kind, eid), fields in want.items():
+        try:
+            live = (await client.call(_GET_TOOL[kind], {_ID_ARG[kind]: eid, "account_id": account})).get("entity") or {}
+        except Exception:
+            return False
+        if str(live.get("id")) != eid or any(str(live.get(k)) != v for k, v in fields.items()):
+            return False
+    return True
+
+
 def _set_status(request_id: str, status: str) -> None:
     with store.engine().begin() as conn:
         conn.execute(text("UPDATE monitor.live_action_requests SET status = :s WHERE request_id = :r"), {"s": status, "r": request_id})
 
 
-async def approve(client: McpClient | None, request_id: str, user: str) -> dict[str, Any]:
+async def approve(client: McpClient | None, request_id: str, user: str, bot_id: str | None = None) -> dict[str, Any]:
+    """``bot_id``: approve a bot's proposal (D-262); without it only finding requests are approvable here."""
     if not actions_enabled():
         raise ActionError(403, "one-click actions are switched off (ADS_ACTIONS_ENABLED)")
     if client is None:
         raise ActionError(503, "Seleric MCP is not configured here (SELERIC_MCP_URL / SELERIC_MCP_TOKEN)")
     refused: ActionError | None = None
     with store.engine().begin() as conn:
-        row = conn.execute(text("""SELECT request_id, finding_id, action_id, plan, status, expires_at
+        row = conn.execute(text("""SELECT request_id, finding_id, action_id, plan, status, expires_at, bot_id
                                    FROM monitor.live_action_requests WHERE request_id = :r FOR UPDATE"""),
                            {"r": request_id}).mappings().first()
-        if row is None:
+        if row is None or row.get("bot_id") != bot_id:
             raise ActionError(404, "no such action request")
         if row["status"] != "previewed":
             raise ActionError(409, f"this request is already {row['status']}")
-        plan, finding = row["plan"], _load_finding(conn, row["finding_id"])
+        plan = row["plan"]
+        finding = _load_finding(conn, row["finding_id"]) if row["finding_id"] else None  # D-262: a bot proposal has none
         read = plan.get("read")
         if row["expires_at"] < datetime.now(UTC):
             refused = ActionError(410, "the preview expired; preview again")
-        elif finding["state"] == "resolved":
+        elif finding and finding["state"] == "resolved":
             refused = ActionError(409, "this finding is resolved; nothing was changed")
         elif read and _target_busy(conn, read):
             raise ActionError(409, "another change to the same target is running; try again when it has finished")
@@ -224,13 +260,21 @@ async def approve(client: McpClient | None, request_id: str, user: str) -> dict[
                 break
         if error:
             break
-        args["idempotency_key"] = f"{request_id}:{i}"
-        sent = args
+        if "creative" in args:  # D-267: the uploaded file, as a fresh short-lived public link only Meta and the MCP fetch
+            args["file_url"] = creatives.signed_url(args.pop("creative"))
         try:
-            env = await client.raw(call["tool"], args)
-            if env.get("status") == "APPROVAL_REQUIRED" and env.get("confirmation_token"):
-                sent = {**args, "confirmation_token": env["confirmation_token"]}
-                env = await client.raw(call["tool"], sent)
+            # A new video is still processing on Meta for a minute or two; its creative is refused until then.
+            for attempt in range(VIDEO_WAIT_TRIES if call["tool"] == "meta_creatives_create_video" else 1):
+                if attempt:
+                    await asyncio.sleep(VIDEO_WAIT_S)
+                args["idempotency_key"] = f"{request_id}:{i}" + (f":{attempt}" if attempt else "")
+                sent = args
+                env = await client.raw(call["tool"], args)
+                if env.get("status") == "APPROVAL_REQUIRED" and env.get("confirmation_token"):
+                    sent = {**args, "confirmation_token": env["confirmation_token"]}
+                    env = await client.raw(call["tool"], sent)
+                if env.get("success") is True:
+                    break
         except Exception as exc:
             error, unconfirmed = f"{call['tool']}: {type(exc).__name__}: {exc}", True  # it may have landed
             break
@@ -243,7 +287,12 @@ async def approve(client: McpClient | None, request_id: str, user: str) -> dict[
             break
 
     # Done = the provider's own success and the new value read back.
-    if unconfirmed or not error:
+    if (unconfirmed or not error) and not read and finding is None:
+        # D-267: a bot proposal has no single target; read back every entity it created or switched.
+        shows = await _read_back(client, plan["calls"], results)
+        error, unconfirmed = (error, unconfirmed) if shows else (error or "the platform accepted it but it could not be read back", True)
+        error = error if unconfirmed else None
+    elif unconfirmed or not error:
         shows = bool(read) and await _matches(client, read, plan["change"], plan["change"])
         if shows and unconfirmed and call is plan["calls"][-1]:
             unconfirmed = not await _replayed(client, call["tool"], sent)
@@ -253,10 +302,12 @@ async def approve(client: McpClient | None, request_id: str, user: str) -> dict[
     status = "unconfirmed" if unconfirmed else "failed" if error else "executed"
     outcome = {"status": status, "error": error, "results": results}
     note = f"{plan['summary']}: {'done' if not error else f'{status}: {error}'}"[:500]
-    entity = (finding.get("diagnosis") or {}).get("entity") or plan.get("entity") or {}
+    entity = ((finding or {}).get("diagnosis") or {}).get("entity") or plan.get("entity") or {}
     with store.engine().begin() as conn:
         conn.execute(text("""UPDATE monitor.live_action_requests SET status = :s, result = CAST(:res AS jsonb), executed_at = NOW()
                              WHERE request_id = :r"""), {"s": status, "res": _json(outcome), "r": request_id})
+        if finding is None:
+            return {"request_id": request_id, **outcome, "summary": plan["summary"]}
         store.add_event(conn, finding["finding_id"], finding["state"], finding["state"], f"action by {user}: {note}",
                         {"kind": "action", "actor": user, "actor_type": "user", "at": datetime.now(UTC).isoformat(),
                          "entity_level": entity.get("level"), "entity_id": entity.get("id"),

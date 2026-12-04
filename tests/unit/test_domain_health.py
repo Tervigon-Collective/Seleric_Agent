@@ -122,7 +122,7 @@ ALL_METRIC_STATES = {
     "product_net_revenue": _state("product_net_revenue", 30000.0, period_delta_pct=1.5),
     "product_gross_margin_pct": _state("product_gross_margin_pct", 38.0),
     "repeat_rate": _state("repeat_rate", 22.0),
-    "refunded_amount_excl_tax": _state("refunded_amount_excl_tax", 4000.0, period_delta_pct=40.0),
+    "returns_closed": _state("returns_closed", 4000.0, period_delta_pct=40.0),
 }
 
 
@@ -142,13 +142,13 @@ async def test_resolve_every_domain_produces_a_snapshot(domain):
 
 
 @pytest.mark.asyncio
-async def test_refund_spike_uses_above_threshold_rule():
+async def test_returns_spike_uses_above_threshold_rule():
     resolver = DomainStateResolver(_FakeBusinessState(ALL_METRIC_STATES))
 
     snapshot = await resolver.resolve("operations", time_range=TIME_RANGE)
 
     assert snapshot.headline_signals == [
-        "refund_spike: refunded_amount_excl_tax period_delta_pct 40.0% above threshold 30.0%"
+        "returns_spike: returns_closed period_delta_pct 40.0% above threshold 30.0%"
     ]
 
 

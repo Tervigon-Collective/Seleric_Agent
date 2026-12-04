@@ -21,9 +21,10 @@ from seleric_swarm.services.bots import eda
 TEMPLATES_DIR = Path("config/bots")  # relative to the working dir, like config/live_monitor.yaml (/app in the image)
 SKILLS_DIR = TEMPLATES_DIR / "skills"  # D-257 skill library: what a skill knows how to do + the read tools it needs
 
-# Phase 1 is read-only: a bot may only add these Seleric MCP tools to the agent's base (catalogue/metrics) set.
-# Write tools reach bots in Phase 3, through per-bot D-239 keys, never through this list.
-READ_TOOLS: frozenset[str] = frozenset({*ADS_READ_TOOLS, eda.TOOL})
+# A bot may add these to the agent's base (catalogue/metrics) set. No write tool is ever on this list: D-262 bots get
+# propose_ad_change, which only files a change for a named person to approve (services/bots/proposals.py).
+PROPOSE_TOOL = "propose_ad_change"
+READ_TOOLS: frozenset[str] = frozenset({*ADS_READ_TOOLS, eda.TOOL, PROPOSE_TOOL})
 TRIGGER_KINDS = ("cron", "signal", "watch", "webhook")
 # Triggers with no person waiting: they merge into a queued run and count toward max_scheduled_runs_per_day.
 AUTO_KINDS = ("cron", "signal", "watch", "webhook")
@@ -131,6 +132,14 @@ def check_schedule(config: dict[str, Any]) -> dict[str, Any]:
             raise BotError("format_doc needs bank and document_id")
         out["format_doc"] = {"bank": str(doc["bank"]), "document_id": str(doc["document_id"]),
                              "name": str(doc.get("name") or doc["document_id"])[:200]}
+    if config.get("snapshot"):  # D-268: live state read before each run so the brief can track its last decisions
+        specs = config["snapshot"]
+        if not isinstance(specs, list) or not all(
+                isinstance(x, dict) and x.get("tool") in ADS_READ_TOOLS and x.get("fields") and isinstance(x.get("args") or {}, dict)
+                for x in specs):
+            raise BotError("snapshot needs a list of {tool: a live ad read tool, args, fields}")
+        out["snapshot"] = [{"tool": x["tool"], "args": dict(x.get("args") or {}), "fields": [str(f) for f in x["fields"]]}
+                           for x in specs]
     if config.get("email"):
         out["email"] = check_notify({"email": list(config["email"])})["email"]
     return out

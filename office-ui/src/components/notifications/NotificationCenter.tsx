@@ -211,7 +211,7 @@ export function FindingCard({ item, now, actionsEnabled }: { item: NotificationI
   }, [open, item.finding_id, item.level, item.entity_id]);
 
   return (
-    <article aria-label={`${SEVERITY[item.severity].label}: ${item.title}`} className={cn("relative overflow-hidden rounded-lg border bg-card p-3", resolved ? "opacity-70" : SEVERITY[item.severity].frame)}>
+    <article aria-label={`${SEVERITY[item.severity].label}: ${item.title}`} className={cn("relative border-b bg-card px-4 py-4 last:border-b-0", resolved && "opacity-70")}>
       <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
         {resolved ? <span className="inline-flex h-5 items-center rounded-full bg-[var(--success-soft)] px-2 text-[11px] font-medium text-[var(--success)]">Resolved</span> : <SeverityPill severity={item.severity} />}
         <span>{item.title}</span>
@@ -311,14 +311,14 @@ export function FindingCard({ item, now, actionsEnabled }: { item: NotificationI
 }
 
 function ActivityList({ activity, now }: { activity: ActivityEntry[]; now: string }) {
-  if (!activity.length) return <p className="text-sm text-muted-foreground">Nothing has changed yet.</p>;
+  if (!activity.length) return <p className="m-0 px-4 py-6 text-sm text-muted-foreground">Nothing has changed yet.</p>;
   return (
-    <ol className="m-0 flex list-none flex-col gap-2 p-0">
+    <ol className="m-0 flex list-none flex-col divide-y p-0">
       {activity.map((a, i) => (
-        <li key={`${a.finding_id}-${a.at}-${i}`} className="flex gap-2 text-xs">
-          <span aria-hidden="true" className={cn("mt-1 size-1.5 shrink-0 rounded-full", a.to_state === "resolved" ? "bg-[var(--success)]" : SEVERITY[a.severity]?.bar)} />
+        <li key={`${a.finding_id}-${a.at}-${i}`} className="flex gap-3 px-4 py-3 text-sm">
+          <span aria-hidden="true" className={cn("mt-1.5 size-2 shrink-0 rounded-full", a.to_state === "resolved" ? "bg-[var(--success)]" : SEVERITY[a.severity]?.bar)} />
           <span className="min-w-0 flex-1"><span className="font-medium">{a.title}</span>{a.entity_name ? ` · ${a.entity_name}` : ""}<br /><span className="text-muted-foreground">{a.note}</span></span>
-          <span className="shrink-0 text-muted-foreground tabular-nums">{since(a.at, now)}</span>
+          <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{since(a.at, now)}</span>
         </li>
       ))}
     </ol>
@@ -411,7 +411,7 @@ export function ActionDialog() {
 }
 
 export function BotReports({ reports, now }: { reports: BotReport[]; now: string }) {
-  if (!reports.length) return <p className="text-sm text-muted-foreground">No bot reports in the last 48 hours.</p>;
+  if (!reports.length) return <p className="m-0 px-4 py-6 text-sm text-muted-foreground">No bot reports in the last 48 hours.</p>;
   const open = (r: BotReport) => {
     const url = new URL(location.href);
     url.searchParams.set("run", r.run_id); // read by the Bots page on mount: it opens this run, on its bot's screen
@@ -420,40 +420,42 @@ export function BotReports({ reports, now }: { reports: BotReport[]; now: string
     void useBotsStore.getState().select(r.bot_id);
   };
   return (
-    <ol className="m-0 flex list-none flex-col gap-2 p-0">
+    <ol className="m-0 flex list-none flex-col divide-y p-0">
       {reports.map((r) => (
         <li key={`${r.run_id}-${r.at}`}>
-          <button type="button" onClick={() => open(r)} className="flex w-full gap-2 rounded-md px-1 py-1 text-left text-xs hover:bg-accent">
-            <span aria-hidden="true" className={cn("mt-1 size-1.5 shrink-0 rounded-full", r.outcome === "action_needed" ? "bg-destructive" : "bg-muted-foreground/50")} />
-            <span className="min-w-0 flex-1"><span className="font-medium">{r.bot_name}</span> · {r.reason}<br /><span className="text-muted-foreground">{r.summary}</span></span>
-            <span className="shrink-0 text-muted-foreground tabular-nums">{since(r.at, now)}</span>
-          </button>
+          <Button type="button" variant="ghost" onClick={() => open(r)} className="h-auto w-full justify-start gap-3 rounded-none px-4 py-3 text-left font-normal whitespace-normal hover:bg-accent">
+            <span aria-hidden="true" className={cn("mt-1 size-2 shrink-0 rounded-full", r.outcome === "action_needed" ? "bg-destructive" : "bg-muted-foreground/50")} />
+            <span className="min-w-0 flex-1 text-sm"><span className="font-medium">{r.bot_name}</span> · {r.reason}<br /><span className="text-muted-foreground">{r.summary}</span></span>
+            <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{since(r.at, now)}</span>
+          </Button>
         </li>
       ))}
     </ol>
   );
 }
 
+const SUBNAV = "h-auto flex-none rounded-none bg-transparent px-3 py-2 text-sm font-normal text-muted-foreground shadow-none select-none hover:bg-transparent hover:text-foreground data-active:bg-transparent! data-active:font-medium data-active:text-foreground data-active:shadow-none after:bottom-0! after:h-0.5! after:bg-brand! after:transition-none dark:bg-transparent dark:text-muted-foreground dark:data-active:border-transparent! dark:data-active:bg-transparent! dark:data-active:text-foreground";
+
 export function NotificationList({ feed }: { feed: Feed }) {
   const open = feed.items.filter((i) => i.state !== "resolved");
   const resolved = feed.items.filter((i) => i.state === "resolved");
   return (
-    <Tabs defaultValue="open" className="min-h-0 flex-1">
-      <TabsList>
-        <TabsTrigger value="open">Open{open.length ? ` (${open.length})` : ""}</TabsTrigger>
-        <TabsTrigger value="activity">Activity</TabsTrigger>
-        <TabsTrigger value="bots">Bots{feed.bots?.length ? ` (${feed.bots.length})` : ""}</TabsTrigger>
-        <TabsTrigger value="resolved">Resolved</TabsTrigger>
+    <Tabs defaultValue="open" className="gap-0 overflow-hidden rounded-lg border bg-card">
+      <TabsList variant="line" className="h-auto w-full justify-start gap-1 rounded-none border-b bg-transparent p-0">
+        <TabsTrigger value="open" className={SUBNAV}>Open{open.length ? ` ${open.length}` : ""}</TabsTrigger>
+        <TabsTrigger value="activity" className={SUBNAV}>Log</TabsTrigger>
+        <TabsTrigger value="bots" className={SUBNAV}>Bots{feed.bots?.length ? ` ${feed.bots.length}` : ""}</TabsTrigger>
+        <TabsTrigger value="resolved" className={SUBNAV}>Resolved</TabsTrigger>
       </TabsList>
-      <TabsContent value="open" className="flex flex-col gap-2">
+      <TabsContent value="open">
         {open.length ? open.map((i) => <FindingCard key={i.finding_id} item={i} now={feed.server_time} actionsEnabled={feed.actions_enabled} />)
-          : <p className="text-sm text-muted-foreground">All clear. The monitor checks every 5 minutes and will post here when something changes.</p>}
+          : <p className="m-0 px-4 py-6 text-sm text-muted-foreground">All clear. The monitor checks every 5 minutes and will post here when something changes.</p>}
       </TabsContent>
       <TabsContent value="activity"><ActivityList activity={feed.activity} now={feed.server_time} /></TabsContent>
       <TabsContent value="bots"><BotReports reports={feed.bots ?? []} now={feed.server_time} /></TabsContent>
-      <TabsContent value="resolved" className="flex flex-col gap-2">
+      <TabsContent value="resolved">
         {resolved.length ? resolved.map((i) => <FindingCard key={i.finding_id} item={i} now={feed.server_time} actionsEnabled={false} />)
-          : <p className="text-sm text-muted-foreground">Nothing resolved in the last 24 hours.</p>}
+          : <p className="m-0 px-4 py-6 text-sm text-muted-foreground">Nothing resolved in the last 24 hours.</p>}
       </TabsContent>
     </Tabs>
   );
@@ -469,13 +471,13 @@ export function NotificationsPanel({ onConfigure }: { onConfigure?: () => void }
     return () => setOpen(false);
   }, [setOpen]);
   return (
-    <div className="flex max-w-5xl flex-col gap-4">
-      <header className="flex flex-wrap items-end justify-between gap-2">
+    <div className="flex flex-col gap-6">
+      <header className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h3 className="m-0 text-sm font-semibold">Live ads alerts</h3>
-          <p className="mt-0.5 mb-0 text-xs text-muted-foreground">Checked every 5 minutes. Each change is explained as it happens.</p>
+          <h2 className="m-0 text-lg font-medium">Live ads</h2>
+          <p className="mt-1 mb-0 text-sm text-muted-foreground">Checked every 5 minutes. Each change is explained as it happens.</p>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-3">
           {feed && <Counts feed={feed} />}
           {onConfigure && <Button variant="outline" size="sm" onClick={onConfigure}>Configure brands</Button>}
         </div>

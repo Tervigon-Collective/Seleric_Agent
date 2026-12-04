@@ -86,7 +86,7 @@ def test_brief_says_goal_skills_documents_and_loads_the_bot_playbook():
     text = worker.brief(BOT, CRON, [], None, docs)
     assert "Your goal, from the operator (version 2):\nWatch our Meta ads" in text
     assert "Your skills" in text and "### Meta Ads" in text and "format.pdf (this bot, id doc_1)" in text
-    assert "OUTCOME:" in text and "read-only for ads" in text
+    assert "OUTCOME:" in text and "never change ads yourself" in text
     assert "save_schedule" in text  # settings guidance lives in the playbook for every bot run
     assert "RULES =" not in text  # no hardcoded worker string constants in the brief
 

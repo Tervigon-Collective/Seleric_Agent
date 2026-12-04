@@ -1,10 +1,11 @@
 import { Skeleton } from "@/components/ui/skeleton";
-import { ArrowUpRightIcon, GlobeIcon, WrenchIcon } from "lucide-react";
+import { ArrowUpRightIcon, FileDownIcon, GlobeIcon, WrenchIcon } from "lucide-react";
 import { Trace, TraceIcon, TraceLine, TraceTitle } from "@/components/ui/trace";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { useMemo, useState } from "react";
 import type { MessagePart } from "../api/contracts";
+import { conversationsApi } from "../api/conversations";
 import { useShellStore } from "../stores/shell";
 import { useConversationStore } from "../stores/conversation";
 import { DataTable } from "./DataTable";
@@ -120,6 +121,28 @@ export function MessagePartRenderer({ part }: { part: MessagePart }) {
     }
     case "TOOL_CALL": return <ToolLine tool={text(value.tool)} status={text(value.status ?? "")} />;
     case "ARTIFACT": return <Button type="button" variant="outline" size="sm" className="justify-start" onClick={() => showArtifact({ ...value, ...record(value.provenance) })}><strong>Artifact</strong><span>{text(value.title ?? value.artifact_id)}</span></Button>;
+    case "FILE": {
+      const filename = text(value.filename ?? "Download");
+      const attachmentId = text(value.attachment_id ?? "");
+      const size = typeof value.size_bytes === "number" ? value.size_bytes : null;
+      const label = size != null && size > 0
+        ? `${filename} (${size < 1024 ? `${size} B` : `${Math.round(size / 1024)} KB`})`
+        : filename;
+      return (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          className="justify-start gap-2"
+          disabled={!attachmentId}
+          aria-label={`Download ${filename}`}
+          onClick={() => { if (attachmentId) void conversationsApi.downloadAttachment(attachmentId, filename); }}
+        >
+          <FileDownIcon className="size-4" />
+          <span>{label}</span>
+        </Button>
+      );
+    }
     case "CHART": {
       const spec = value.data ?? value;
       if (value.state === "loading") return <Skeleton className="h-72 w-full" role="status" aria-busy="true" aria-label="Loading chart" />;
