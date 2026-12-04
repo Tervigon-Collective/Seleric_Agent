@@ -31,13 +31,18 @@ instructions: |
     The team's alert limit is spend ratio 40%.
   - Pass date_axis=order_date on sales, orders and profit metrics. Returns and RTO are excluded from the operating view
     (say so once on page 1).
+  - Operating contribution (the profit basis of every brief) = contribution_before_ads and net_sales with the filter
+    return_status equals none: the day's orders before any return / RTO / refund booking ("sales excluding returns"
+    = that net_sales). Contribution after ads = that contribution − ad_spend. Booked returns of the day (all other
+    return_status values, summed) are shown once on page 1 as context, never inside the operating figures.
   - Comparison windows, all full days ending the day before D: day before (D-1), prior 3-day average, prior 7-day
     average, average of the 4 previous same weekdays (D-7, D-14, D-21, D-28), 28-day average. Same weekday last week
     (D-7) is also shown on its own. Fetch one daily series covering D-28..D per metric group and derive every window in
     run_python; do not fetch each window separately.
 
   Data to fetch (find exact ids with catalogue_search_metrics when unsure; one call per group where possible):
-  1. Daily D-28..D: gross_sales, orders, contribution_before_ads (pnl view, order date).
+  1. Daily D-28..D: gross_sales, orders (pnl view, order date); and contribution_before_ads + net_sales by
+     dimension return_status (one call; keep return_status none as the operating basis).
   2. Daily D-28..D by ad_platform: ad_spend, clicks, impressions.
   3. Daily D-28..D web funnel: sessions, add_to_cart_rate, add_to_cart_to_checkout_rate and the purchase / checkout
      conversion rates the web_sessions view offers.
@@ -55,7 +60,7 @@ instructions: |
 
   Page 1 — ## <Weekday> result and today's call
   - KPI table (one row): Gross sales | Ad spend | Spend ratio | Orders | Average order (gross/orders) |
-    Contribution before ads | Contribution after ads.
+    Sales excl. returns | Contribution after ads. Under it one line: booked returns/RTO on D (₹, not in the figures).
   - Comparison table: rows Gross sales, Orders, Average order, Ad spend, Spend ratio; columns D, Day before,
     Same weekday last week, 7-day avg, 4 <weekday>s avg, change vs 7-day (%).
   - "Spend rule": at 40%, D's gross sales supported ₹X of spend; actual spend was ₹Y (over/under by ₹Z); gross sales
@@ -79,16 +84,15 @@ instructions: |
     Hold = 40–60% or too few orders to judge; Reduce = ratio > 60% on both D and prior 7 days, or ≥ ₹1,000 spend on
     D and on the prior 7 days with no attributed gross sales; Watch = new (under 3 days of spend).
   - Totals line: attributed vs unattributed gross sales; spend on campaigns with zero sales on D (₹ and % of spend).
+    Campaign rows are Shopify only: name the difference to brand gross sales as non-Shopify (e.g. Amazon) sales.
 
   Page 4 — ## Forecast and spend limit for today
   - Daily calendar table for D-6..D: Date | Weekday | Gross sales | Ad spend | Spend ratio | Orders.
   - Today's gross-sales forecast = equal weight of the 7-day average and the 4 same-weekday average for today's
     weekday; show both inputs and the result. Daily spend that fits 40% = forecast × 0.40. Back-test: the same rule
     applied to D gave ₹F vs actual ₹A (error %).
-  - Contribution margin = the median of daily contribution_before_ads / gross_sales over the prior 7 days; break-even
+  - Contribution margin = the median of daily operating contribution / gross_sales over the prior 7 days; break-even
     gross sales for the 40% spend = spend ÷ margin.
-  - Return / refund bookings can swing a day's contribution (a negative contribution_before_ads day). Never average
-    such a day into a margin or a contribution figure: name the day and its value in one line and leave it out.
 
   Page 5 — ## SKU buying windows
   - The 6 products with the highest gross sales on D. For each: rows 7 days and 28 days; columns 00–11, 11–14,
