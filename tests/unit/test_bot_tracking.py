@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime
 
 from seleric_swarm.services.bots import tracking
@@ -67,6 +68,28 @@ def test_describe_row_and_missing_source_reads_na() -> None:
     row, said = tracking.describe("CrabDash", "none", m, "15:00–15:59", {"current": 4000, "proposed": 0})
     assert row == "| CrabDash | none | 15:00–15:59 | ₹1,200 | -50% | -20% | 80 | ₹15 | 1 (2.0) | ₹3,000 |"
     assert "in line (1 vs 2.0 usual)" in said and "₹1,200 spent that it would have saved" in said
-    row, said = tracking.describe("CrabDash", "daily budget ₹4,000→₹0", m, "15:00–15:59", None, sales_ok=False)
-    assert row.endswith("| n/a | n/a |") and "orders: n/a" in said and "saved" not in said
+    row, said = tracking.describe("CrabDash", "daily budget ₹4,000→₹0", m, "15:00–15:59", None, "pending, order data has not reached these hours yet")
+    assert row.endswith("| pending | pending |") and "orders: pending" in said and "saved" not in said
     assert tracking._rs(1234567.4) == "₹12,34,567" and tracking._rs(-674) == "−₹674"
+
+
+def test_impact_never_reports_unloaded_hours_as_zero_orders(monkeypatch) -> None:
+    async def meta(*_a, **_k):
+        return [{"campaign_id": "1", "date_start": "2026-12-04", "spend": "100", "clicks": "5", "impressions": "50",
+                 "hourly_stats_aggregated_by_advertiser_time_zone": f"{h}:00:00 - {h}:59:59"} for h in (14, 15, 16)]
+
+    newest = {"hour": 15}
+
+    async def cube(*_a, **_k):
+        return [{"order_created_at.hour": f"2026-12-04T{newest['hour']}:00:00.000", "ad_platform": "google",
+                 "campaign_name": "g", "total_sales": "900", "payment_orders": "1"}]
+
+    monkeypatch.setattr(tracking, "_meta_hourly", meta)
+    monkeypatch.setattr(tracking, "_cube_hourly", cube)
+    prev = {"finished_at": datetime(2026, 12, 4, 16, 5, tzinfo=tracking.IST), "report": {}}
+    now = datetime(2026, 12, 4, 17, 15, tzinfo=tracking.IST)
+    text, _ = asyncio.run(tracking.impact(None, prev, {}, "act_1", now))
+    assert "| pending | pending |" in text  # 16:00 is after the newest loaded order (15:00)
+    newest["hour"] = 17
+    text, _ = asyncio.run(tracking.impact(None, prev, {}, "act_1", now))
+    assert "| 0 (0.0) | ₹0 |" in text  # 16:00 is loaded: a real zero
