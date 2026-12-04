@@ -442,15 +442,14 @@ async def impact(mcp: Any, prev: dict[str, Any] | None, live: dict[str, Any], ac
                          "judge it on the platform rows.")
     text_out = (
 HEAD + "\n" + "\n".join(rows) + "\n\n- "
-        + "\n- ".join(lines) + "\n\n*How to read:* hours are IST clock hours from the hour of the decision or of the live "
+        + "\n- ".join(lines) + "\n\n**How to read:** hours are IST clock hours from the hour of the decision or of the live "
         "change (Meta's own change time) through the last complete hour; 'vs before' = the same number of hours just "
         "before; 'vs yday' = the same hours yesterday; '(part)' = the current hour so far, its baselines "
         "pro-rated to the same minutes; '(lag)' = Google is not loaded for the hours since the last brief yet, so "
         "the row shows the latest fully loaded hours (before that brief); live change 'none' = no budget or status "
         "change; 'usual' orders = the 7-day average for these hours. Meta delivery "
         "is live from Meta (minutes behind, may be revised); Google spend comes from the warehouse (about an hour "
-        "behind, so Google and brand-total rows stop at the last hour it fully holds; a row marked 'latest loaded' "
-        "shows those hours instead of the hours since the last brief); orders and order value are Shopify orders "
+        "behind, so Google and brand-total rows stop at the last hour it fully holds; see '(lag)'); orders and order value are Shopify orders "
         "credited to the campaign or platform (order value incl. GST; brand total includes uncredited orders)."
         + ("\nData notes: " + " ".join(notes) if notes else ""))
     return text_out, {"sources": sources, "notes": notes, "entities": data}
