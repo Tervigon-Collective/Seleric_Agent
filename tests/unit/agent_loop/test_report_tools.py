@@ -162,3 +162,11 @@ def test_build_report_pdf_inserts_computed_block_at_marker() -> None:
         PDF_INSERTS.reset(token)
     plain = markdown_to_pdf("T", "## Impact\n| Campaign | Spend |\n|---|---:|\n| CrabDash | ₹163 |\nText after.")
     assert len(state.attachments[0].content) == len(plain)  # the block, rendered as a real table
+
+
+def test_markdown_to_pdf_wide_table_with_long_names_fits_the_page() -> None:
+    head = ("| Campaign | Live change | Hours (IST) | Spend | vs before | vs yday | Clicks · CTR · CPC | Orders (usual) | "
+            "Order value | Spend/sales |\n|---|---|---|---:|---:|---:|---|---:|---:|---:|")
+    row = ("| TH-487-COMFYCLIMBSTAIRS-25NOV-WITH-A-VERY-LONG-SUFFIX | no change in budget or status | 15:00–15:44 (first 44 "
+           "min; baselines pro-rated) | ₹87 | -39% | — | 6 · 4.11% · ₹14 | 0 (0.4) | ₹0 | — |")
+    assert markdown_to_pdf("T", head + "\n" + row)

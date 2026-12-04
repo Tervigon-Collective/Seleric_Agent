@@ -124,7 +124,8 @@ def _table(pdf: _Report, lines: list[str]) -> None:
     ncol = max(len(r) for r in rows)
     rows = [r + [""] * (ncol - len(r)) for r in rows]
     align = ["RIGHT" if i and all(_numeric(r[i]) for r in rows[1:] if r[i]) else "LEFT" for i in range(ncol)]
-    pdf.set_font(pdf.family, "B", 8.5 if ncol <= 6 else 7.5)  # bold: the widest a word gets (headings)
+    size = 8.5 if ncol <= 6 else 7.5 if ncol <= 8 else 6.5
+    pdf.set_font(pdf.family, "B", size)  # bold: the widest a word gets (headings)
     # A column is never narrower than its longest word ("₹26,554" or "Orders" must not split); the rest of the page
     # width goes by the longest cell, capped so one long name cannot squeeze the figures.
     floor = [max(pdf.get_string_width(pdf.text_of(w)) for r in rows for w in (r[i].replace("*", "").split() or [""])) + 4
@@ -136,7 +137,9 @@ def _table(pdf: _Report, lines: list[str]) -> None:
     slack = sum(max(w - f, 0) for f, w in zip(floor, widths))
     if short and slack:  # take the shortfall from columns with room, in proportion to their room
         widths = [f if w < f else w - (w - f) * min(short / slack, 1) for f, w in zip(floor, widths)]
-    pdf.set_font(pdf.family, "", 8.5 if ncol <= 6 else 7.5)
+    if sum(widths) > page:  # long unbreakable words (campaign names) overflow: fit the page, the longest may wrap
+        widths = [w * page / sum(widths) for w in widths]
+    pdf.set_font(pdf.family, "", size)
     pdf.set_x(pdf.l_margin)
     with pdf.table(col_widths=widths, width=sum(widths), text_align=align, borders_layout="HORIZONTAL_LINES", line_height=5.4,
                    headings_style=_HEAD, cell_fill_color=(246, 246, 246), cell_fill_mode="ROWS",

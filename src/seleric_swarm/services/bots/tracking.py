@@ -198,7 +198,7 @@ def describe(name: str, change: str, m: dict[str, Any], hours: str, decision: di
     said.append(f"{_pct(a['spend'], y['spend'])} vs the same hours yesterday; orders "
                 + (poisson_read(a["orders"], w["orders"]) if have.get("sales", True) else "n/a (source unavailable)"))
     cur, prop = (decision or {}).get("current"), (decision or {}).get("proposed")
-    if change.startswith("no change") and cur and prop is not None and float(prop) < float(cur):
+    if change == "none" and cur and prop is not None and float(prop) < float(cur):
         said.append(f"not cutting cost about {_rs(a['spend'] * (1 - float(prop) / float(cur)))} over these hours")
     if not have.get("sales", True):
         cells = row.split(" | ")
@@ -270,6 +270,15 @@ async def _cube_hourly(mcp: Any, measures: list[str], since: str, until: str, di
     return payload["rows"]
 
 
+def _moved(field: str, old: Any, new: Any) -> str:
+    """'daily budget ₹4,000→₹3,000' / 'status ACTIVE→PAUSED' for the table."""
+    if "budget" in field:
+        def show(v: Any) -> str:
+            return "none" if v in (None, "") else _rs(_f(v))
+        return f"{field.replace('_', ' ')} {show(old)}→{show(new)}"
+    return f"{field.replace('effective_', '').replace('_', ' ')} {old}→{new}"
+
+
 def _changed_keys(before: dict[str, Any] | None, after: dict[str, Any] | None) -> dict[str, str]:
     """key -> what changed, from the same rows diff() reads."""
     b, a = (before or {}).get("rows") or {}, (after or {}).get("rows") or {}
@@ -280,7 +289,7 @@ def _changed_keys(before: dict[str, Any] | None, after: dict[str, Any] | None) -
         elif key not in a:
             out[key] = "paused / removed"
         else:
-            moved = [f"{f} {b[key].get(f)}→{a[key].get(f)}" for f in a[key] if b[key].get(f) != a[key].get(f)]
+            moved = [_moved(f, b[key].get(f), a[key].get(f)) for f in a[key] if b[key].get(f) != a[key].get(f)]
             if moved:
                 out[key] = ", ".join(moved)
     return out
@@ -391,11 +400,11 @@ async def impact(mcp: Any, prev: dict[str, Any] | None, live: dict[str, Any], ac
             before = list(range(max(0, after[0] - len(after)), after[0]))
         hours = f"{after[0]:02d}:00–{after[-1]:02d}:59" + (" (so far)" if partial else "")
         if lagged:
-            hours += " (latest loaded; before the last brief)"
+            hours += " (lag)"
         m = measure(series.get(entity, {}), today.isoformat(), past, after, before)
         if partial:  # only part of the current hour has happened: compare it with the same share of the baselines
             frac = max(now.minute, 1) / 60
-            hours = f"{after[0]:02d}:00–{after[0]:02d}:{now.minute:02d} (first {now.minute} min; baselines pro-rated)"
+            hours = f"{after[0]:02d}:00–{after[0]:02d}:{now.minute:02d} (part)"
             m = {k: (v if k == "now" or v is None else {f: x * frac for f, x in v.items()}) for k, v in m.items()}
         spend_ok = sources["google"] if entity.startswith("google:") else sources["meta"]
         if entity == ACCOUNT:
@@ -421,21 +430,24 @@ async def impact(mcp: Any, prev: dict[str, Any] | None, live: dict[str, Any], ac
                 start = max(start_default - timedelta(hours=3), datetime.strptime(meta_now["times"][key], "%Y-%m-%dT%H:%M:%S%z"))
             except ValueError:
                 pass
-        one(key, names.get(key) or key, changed.get(key, "no change in budget or status"), picked[key], start)
+        one(key, names.get(key) or key, changed.get(key, "none"), picked[key], start)
     for d in loose:
         ent = str(d.get("entity") or "")
         g = matched(ent, {n: n for n in google_names})
         if g:
             one("google:" + g, g, "not readable (Google: spend-inferred)", d, start_default, cap=g_last)
         elif not _norm(ent).startswith("account"):
-            rows.append(f"| {ent} | no live campaign has this name | — |" + " — |" * 7)
+            rows.append(f"| {ent} | no live campaign by this name | — |" + " — |" * 7)
             lines.append(f"{ent}: no Meta or Google campaign is named this, so it has no row of its own; "
                          "judge it on the platform rows.")
     text_out = (
 HEAD + "\n" + "\n".join(rows) + "\n\n- "
         + "\n- ".join(lines) + "\n\n*How to read:* hours are IST clock hours from the hour of the decision or of the live "
         "change (Meta's own change time) through the last complete hour; 'vs before' = the same number of hours just "
-        "before; 'vs yday' = the same hours yesterday; 'usual' orders = the 7-day average for these hours. Meta delivery "
+        "before; 'vs yday' = the same hours yesterday; '(part)' = the current hour so far, its baselines "
+        "pro-rated to the same minutes; '(lag)' = Google is not loaded for the hours since the last brief yet, so "
+        "the row shows the latest fully loaded hours (before that brief); live change 'none' = no budget or status "
+        "change; 'usual' orders = the 7-day average for these hours. Meta delivery "
         "is live from Meta (minutes behind, may be revised); Google spend comes from the warehouse (about an hour "
         "behind, so Google and brand-total rows stop at the last hour it fully holds; a row marked 'latest loaded' "
         "shows those hours instead of the hours since the last brief); orders and order value are Shopify orders "
