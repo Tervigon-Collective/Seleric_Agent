@@ -7,9 +7,10 @@ No fixed report outline: the caller supplies title + body markdown or query ids.
 from __future__ import annotations
 
 import re
+from pathlib import Path
 from typing import Any
 
-from fpdf import FPDF
+from fpdf import FPDF, FontFace
 from fpdf.enums import XPos, YPos, WrapMode
 from pydantic_ai import RunContext
 
@@ -23,64 +24,159 @@ from seleric_swarm.mail.send import Attachment
 _SAFE = re.compile(r"[^A-Za-z0-9._-]+")
 PDF_MIME = "application/pdf"
 XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+_HEAD = FontFace(emphasis="BOLD", fill_color=(228, 232, 238))
 
 
 def _slug(title: str, fallback: str) -> str:
-    return (_SAFE.sub("-", (title or "").strip()).strip("-")[:48] or fallback)
+    return (_SAFE.sub("-", (title or "").strip()).strip("-")[:90] or fallback)
+
+
+def _font_dir() -> Path | None:
+    """DejaVu ships inside matplotlib (already in the image); without it the PDF falls back to Latin-1 Helvetica."""
+    try:
+        import matplotlib
+    except ImportError:
+        return None
+    path = Path(matplotlib.get_data_path()) / "fonts" / "ttf"
+    return path if (path / "DejaVuSans.ttf").is_file() else None
+
+
+_LATIN1 = {"₹": "Rs ", "•": "-", "→": "->", "–": "-", "—": "-", "−": "-", "·": "-"}
+
+
+class _Report(FPDF):
+    """A4 report: brand/title header and 'Seleric · title · n/N' footer on every page (the brief layout)."""
+
+    def __init__(self, title: str) -> None:
+        super().__init__(format="A4")
+        self.report_title = title
+        fonts = _font_dir()
+        self.unicode = fonts is not None
+        if fonts is not None:
+            self.add_font("Body", "", str(fonts / "DejaVuSans.ttf"))
+            self.add_font("Body", "B", str(fonts / "DejaVuSans-Bold.ttf"))
+            self.add_font("Body", "I", str(fonts / "DejaVuSans-Oblique.ttf"))
+            self.add_font("Body", "BI", str(fonts / "DejaVuSans-BoldOblique.ttf"))
+        self.family = "Body" if self.unicode else "Helvetica"
+
+    def text_of(self, value: str) -> str:
+        value = value or ""
+        if self.unicode:
+            return value
+        for k, v in _LATIN1.items():
+            value = value.replace(k, v)
+        return value.encode("latin-1", "replace").decode("latin-1")
+
+    def header(self) -> None:
+        self.set_font(self.family, "B", 8)
+        self.set_text_color(90, 90, 90)
+        self.set_xy(self.l_margin, 8)
+        self.cell(0, 5, self.text_of(self.report_title.upper()), new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+        self.set_draw_color(200, 200, 200)
+        self.line(self.l_margin, 14, self.w - self.r_margin, 14)
+        self.set_text_color(0, 0, 0)
+        self.set_y(18)
+
+    def footer(self) -> None:
+        self.set_y(-12)
+        self.set_font(self.family, "", 7.5)
+        self.set_text_color(110, 110, 110)
+        self.cell(0, 5, self.text_of(f"Seleric · {self.report_title}"), align="L")
+        self.set_x(self.l_margin)
+        self.cell(0, 5, f"{self.page_no()}/{{nb}}", align="R")
+        self.set_text_color(0, 0, 0)
 
 
 def _pdf_text(value: str) -> str:
-    """Core PDF fonts are Latin-1; keep rupees and dashes readable without embedding a font."""
-    return (value or "").replace("₹", "Rs ").replace("•", "-").replace("→", "->").replace("–", "-").replace("—", "-").encode(
-        "latin-1", "replace").decode("latin-1")
+    """Latin-1 text for the core fonts (kept for callers that print without the report font)."""
+    for k, v in _LATIN1.items():
+        value = (value or "").replace(k, v)
+    return value.encode("latin-1", "replace").decode("latin-1")
 
 
-def _write(pdf: FPDF, text: str, height: float = 6) -> None:
+def _write(pdf: _Report, text: str, height: float = 5.6) -> None:
     """Write a full-width paragraph. Always reset X — a mid-page cursor made body text stack on the right edge."""
-    text = _pdf_text(text)
+    text = pdf.text_of(text)
     if not text:
         return
     pdf.set_x(pdf.l_margin)
-    pdf.multi_cell(0, height, text, new_x=XPos.LMARGIN, new_y=YPos.NEXT, wrapmode=WrapMode.CHAR)
+    pdf.multi_cell(0, height, text, new_x=XPos.LMARGIN, new_y=YPos.NEXT, wrapmode=WrapMode.WORD, markdown=True)
+
+
+def _cells(line: str) -> list[str]:
+    return [c.strip() for c in line.strip().strip("|").split("|")]
+
+
+def _numeric(cell: str) -> bool:
+    """A figure cell (₹1,234 / 12.5% / −₹687 / —) is right-aligned like the briefs' number columns."""
+    stripped = cell.replace("*", "").strip()
+    return stripped in ("—", "-", "–") or (any(ch.isdigit() for ch in stripped)
+                                           and not any(ch.isalpha() for ch in stripped.replace("x", "")))
+
+
+def _table(pdf: _Report, lines: list[str]) -> None:
+    rows = [_cells(ln) for ln in lines if not set(ln.strip()) <= set("|-: ")]
+    if not rows:
+        return
+    ncol = max(len(r) for r in rows)
+    rows = [r + [""] * (ncol - len(r)) for r in rows]
+    # Column widths follow the longest cell, capped so one long name cannot squeeze the figures.
+    weight = [min(max(len(r[i].replace("*", "")) for r in rows), 38) + 3 for i in range(ncol)]
+    align = ["RIGHT" if i and all(_numeric(r[i]) for r in rows[1:] if r[i]) else "LEFT" for i in range(ncol)]
+    pdf.set_font(pdf.family, "", 8.5 if ncol <= 6 else 7.5)
+    pdf.set_x(pdf.l_margin)
+    with pdf.table(col_widths=weight, text_align=align, borders_layout="HORIZONTAL_LINES", line_height=5.4,
+                   headings_style=_HEAD, cell_fill_color=(246, 246, 246), cell_fill_mode="ROWS",
+                   markdown=True, padding=(1.2, 1.5)) as table:
+        for r in rows:
+            row = table.row()
+            for c in r:
+                row.cell(pdf.text_of(c))
+    pdf.ln(3)
 
 
 def markdown_to_pdf(title: str, body: str) -> bytes:
-    """Minimal markdown → PDF (headings, bullets, paragraphs, pipe tables as monospace lines). No fixed sections."""
-    pdf = FPDF(format="A4")
+    """Markdown → A4 report PDF: headings, paragraphs with **bold**, bullets, real pipe tables, ``---`` = new page.
+    No fixed sections: the caller's markdown decides the outline."""
+    title = (title or "").strip() or "Report"
+    pdf = _Report(title)
     pdf.set_margins(15, 15, 15)
-    pdf.set_auto_page_break(auto=True, margin=15)
+    pdf.set_auto_page_break(auto=True, margin=16)
     pdf.add_page()
-    pdf.set_font("Helvetica", "B", 16)
-    _write(pdf, title.strip() or "Report", 8)
-    pdf.ln(4)
-    pdf.set_font("Helvetica", size=11)
-    for raw in (body or "").replace("\r\n", "\n").split("\n"):
-        line = raw.rstrip()
-        if not line.strip():
-            pdf.ln(3)
+    pdf.set_font(pdf.family, "B", 17)
+    _write(pdf, title, 8)
+    pdf.ln(2)
+    pdf.set_font(pdf.family, size=10)
+    lines = (body or "").replace("\r\n", "\n").split("\n")
+    i = 0
+    while i < len(lines):
+        line = lines[i].rstrip()
+        stripped = line.strip()
+        if stripped.startswith("|"):
+            j = i
+            while j < len(lines) and lines[j].strip().startswith("|"):
+                j += 1
+            _table(pdf, lines[i:j])
+            pdf.set_font(pdf.family, size=10)
+            i = j
             continue
-        if set(line.strip()) <= set("|-: "):  # markdown table rule row
-            continue
-        if line.startswith("### "):
-            pdf.set_font("Helvetica", "B", 12)
-            _write(pdf, line[4:].strip(), 7)
-            pdf.set_font("Helvetica", size=11)
-        elif line.startswith("## "):
-            pdf.set_font("Helvetica", "B", 13)
-            _write(pdf, line[3:].strip(), 7)
-            pdf.set_font("Helvetica", size=11)
-        elif line.startswith("# "):
-            pdf.set_font("Helvetica", "B", 14)
-            _write(pdf, line[2:].strip(), 8)
-            pdf.set_font("Helvetica", size=11)
-        elif line.lstrip().startswith("|"):
-            pdf.set_font("Courier", size=8)
-            _write(pdf, line.strip(), 5)
-            pdf.set_font("Helvetica", size=11)
-        elif line.lstrip().startswith(("- ", "* ")):
-            _write(pdf, f"  - {line.lstrip()[2:].strip()}")
+        i += 1
+        if not stripped:
+            pdf.ln(2.5)
+        elif set(stripped) <= set("-") and len(stripped) >= 3:
+            if pdf.get_y() > 45:  # a section that spilled a line onto a fresh page keeps the next one there
+                pdf.add_page()
+        elif stripped.startswith("#"):
+            level = len(stripped) - len(stripped.lstrip("#"))
+            size, gap = {1: (15, 7.5), 2: (13, 7)}.get(level, (11, 6))
+            pdf.ln(1.5)
+            pdf.set_font(pdf.family, "B", size)
+            _write(pdf, stripped.lstrip("#").strip().replace("**", ""), gap)
+            pdf.set_font(pdf.family, size=10)
+        elif stripped.startswith(("- ", "* ")):
+            _write(pdf, f"  •  {stripped[2:].strip()}")
         else:
-            _write(pdf, re.sub(r"\*\*([^*]+)\*\*", r"\1", line))
+            _write(pdf, stripped)
     out = pdf.output()
     return out if isinstance(out, (bytes, bytearray)) else bytes(out)
 

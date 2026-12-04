@@ -42,7 +42,23 @@ def test_markdown_to_pdf_keeps_body_under_headings_not_right_margin(tmp_path) ->
     assert "Seven-day trend" in text and "spend fell 19.9%" in text
     # Broken layout left ~40 spaces then a mid-word fragment (e.g. "convertin").
     import re
-    assert not re.search(r" {20,}\S{3,}$", text, re.M)
+    body_text = "\n".join(ln for ln in text.splitlines() if not ln.startswith("Seleric ·"))  # footer page number sits right
+    assert not re.search(r" {20,}\S{3,}$", body_text, re.M)
+
+
+def test_markdown_to_pdf_tables_rupees_and_page_breaks(tmp_path) -> None:
+    import subprocess
+    from pathlib import Path
+
+    body = ("Gross sales were **₹1,28,853**.\n\n| Campaign | Spend | Gross sales |\n|---|---:|---:|\n"
+            "| Seasonal PMax | ₹8,672 | ₹31,200 |\n| Stairs · 25 Nov | ₹1,878 | — |\n\n---\n\n## Funnel\n\nSessions held.\n")
+    path = Path(tmp_path) / "brief.pdf"
+    path.write_bytes(markdown_to_pdf("Tilting Heads · Daily brief", body))
+    text = subprocess.check_output(["pdftotext", "-layout", str(path), "-"], text=True)
+    pages = text.split("\f")
+    assert "₹1,28,853" in pages[0] and "Seasonal PMax" in pages[0] and "₹31,200" in pages[0]
+    assert "|" not in pages[0].replace("Seleric ·", "")  # a real table, not pipe text
+    assert "Funnel" in pages[1] and "2/2" in pages[1]
 
 
 @pytest.mark.asyncio
