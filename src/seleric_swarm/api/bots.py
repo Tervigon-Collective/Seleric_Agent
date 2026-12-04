@@ -18,6 +18,7 @@
 ``GET    /v1/bots/{id}/proposals``                the bot's proposed ad changes (D-262) + who may approve
 ``POST   /v1/bots/{id}/proposals/{rid}/approve``  ``{"approver": ...}`` runs the change on Meta (ADS_ACTIONS_ENABLED)
 ``POST   /v1/bots/{id}/proposals/{rid}/reject``   ``{"approver": ...}``
+``POST   /v1/bots/{id}/runs/{run_id}/proposals/{index}/approve``  file-from-report if needed, then run on Meta
 ``PUT    /v1/bots/{id}/skills``                   create (no skill_id) or replace a skill; ``DELETE .../skills/{sid}``
 ``GET    /v1/bots/{id}/memory?bank=bot|shared``  what Hindsight holds (``q``, ``offset``); ``POST`` adds a note
 ``DELETE /v1/bots/{id}/memory/{document_id}``    forget a run's learning or a note, with every fact taken from it
@@ -539,6 +540,29 @@ def reject_proposal(bot_id: str, request_id: str, body: Decision, _: Principal =
     except proposals.ProposalError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"request_id": request_id, "status": "rejected"}
+
+
+@router.post("/{bot_id}/runs/{run_id}/proposals/{index}/approve")
+async def approve_report_proposal(bot_id: str, run_id: str, index: int, body: Decision,
+                                  _: Principal = Depends(request_principal)) -> dict[str, Any]:
+    """Needs-action card Approve: reuse a filed request, or resolve the report proposal → file → run on Meta."""
+    from seleric_swarm.api.notifications import _with_client
+    from seleric_swarm.exploration.space import default_meta_account_id
+    from seleric_swarm.services.bots import proposals
+
+    try:
+        with store.engine().begin() as conn:
+            bot = store.get_bot(conn, bot_id)
+            run = store.get_run(conn, bot_id, run_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="bot or run not found") from exc
+    account = default_meta_account_id(bot.get("brand_id"))
+    if not account:
+        raise HTTPException(status_code=400, detail="this brand has no Meta ad account configured")
+    try:
+        return await _with_client(lambda c: proposals.approve_report_proposal(c, bot, run, index, body.approver, account))
+    except proposals.ProposalError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 # ---------------------------------------------------------------- creatives (D-267)

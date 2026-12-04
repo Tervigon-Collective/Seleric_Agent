@@ -12,7 +12,7 @@ import { useBotsStore } from "../stores/bots";
 const bot: Bot = {
   bot_id: "bot_1", brand_id: 20, name: "Marketing", template: "marketing", role: "Paid media watch (Meta)", enabled: true,
   instructions: "Watch Meta.", instructions_version: 2, tools: ["meta_insights_live"],
-  limits: { max_scheduled_runs_per_day: 24, max_tool_calls: 40, max_pending_proposals: 5 }, version: 3,
+  limits: { max_scheduled_runs_per_day: 24, max_tool_calls: 40, max_pending_proposals: 5, auto_apply: 0 }, version: 3,
   updated_at: "2026-11-21T10:00:00Z", updated_by: "me",
   triggers: [{ trigger_id: "trg_1", kind: "cron", config: { cron: "0 9 * * *", timezone: "Asia/Kolkata" }, enabled: true,
     next_run_at: "2026-11-22T03:30:00Z", last_fired_at: null }],
@@ -140,6 +140,7 @@ function mockBots(bots: Bot[] = [bot], inbox: BotRun[] = [action, calm]) {
   vi.spyOn(botsApi, "get").mockImplementation(async (id) => bots.find((b) => b.bot_id === id) ?? bot);
   vi.spyOn(botsApi, "runs").mockResolvedValue({ runs: [] });
   vi.spyOn(botsApi, "activity").mockResolvedValue({ activity: [act_(1, "run_b", { kind: "trigger", summary: "Campaign list changed" })] });
+  vi.spyOn(botsApi, "proposals").mockResolvedValue({ proposals: [], approvers: ["a@x.com"], enabled: true });
   return vi.spyOn(botsApi, "inbox").mockResolvedValue({ runs: inbox });
 }
 const button = (label: string) => [...document.body.querySelectorAll("button")].find((b) => b.textContent?.trim() === label || b.getAttribute("aria-label") === label)!;
@@ -200,8 +201,9 @@ describe("bots page", () => {
     await act(async () => root.render(<BotsWorkspace />));
     await settle();
     expect(container.textContent).toContain("1 run, nothing to do");
-    const pick = container.querySelector<HTMLSelectElement>('select[aria-label="Bot"]')!;
-    await act(async () => { pick.value = "bot_2"; pick.dispatchEvent(new Event("change", { bubbles: true })); });
+    const list = container.querySelector('[aria-label="Bot list"]')!;
+    const pick = [...list.querySelectorAll("button")].find((b) => b.textContent?.includes("Marketing 2"))!;
+    await act(async () => { pick.click(); });
     await settle();
     expect(useBotsStore.getState().selectedId).toBe("bot_2");
     expect(container.textContent).toContain("Nothing needs you right now.");
@@ -235,6 +237,43 @@ describe("bots page", () => {
     expect(useShellStore.getState().workspace).toBe("conversation");
   });
 
+  it("Approve on a Needs action card files-from-report when nothing is pending", async () => {
+    mockBots();
+    const approve = vi.spyOn(botsApi, "approveReportProposal").mockResolvedValue({ status: "executed" });
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    await act(async () => root.render(<BotsWorkspace />));
+    await settle();
+    expect(container.textContent).toContain("Approve runs this change on Meta now");
+    expect(button("Approve").disabled).toBe(true);
+    const select = [...container.querySelectorAll("select")].find((s) => s.getAttribute("aria-label") === "Approver")!;
+    await act(async () => { select.value = "a@x.com"; select.dispatchEvent(new Event("change", { bubbles: true })); });
+    expect(button("Approve").disabled).toBe(false);
+    await act(async () => { button("Approve").click(); });
+    await settle();
+    expect(approve).toHaveBeenCalledWith("bot_1", "run_b", 0, "a@x.com");
+  });
+
+  it("Approve uses a filed pending request when one matches the run", async () => {
+    mockBots();
+    vi.spyOn(botsApi, "proposals").mockResolvedValue({
+      proposals: [{
+        request_id: "lar_9", bot_run_id: "run_b", status: "previewed", summary: "Cut TH-149-SCRATCHLOUNGE-6OCT daily budget",
+        reason: "x", change: "daily_budget: ₹5,000 → ₹3,000", calls: [{ tool: "meta_campaigns_update_budget", arguments: {} }],
+        approved_by: null, result: null, created_at: new Date().toISOString(), expires_at: new Date(Date.now() + 3600e3).toISOString(),
+      }],
+      approvers: ["a@x.com"], enabled: true,
+    });
+    const decide = vi.spyOn(botsApi, "decideProposal").mockResolvedValue({ status: "executed" });
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    await act(async () => root.render(<BotsWorkspace />));
+    await settle();
+    const select = [...container.querySelectorAll("select")].find((s) => s.getAttribute("aria-label") === "Approver")!;
+    await act(async () => { select.value = "a@x.com"; select.dispatchEvent(new Event("change", { bubbles: true })); });
+    await act(async () => { button("Approve").click(); });
+    await settle();
+    expect(decide).toHaveBeenCalledWith("bot_1", "lar_9", true, "a@x.com");
+  });
+
   it("opens the bot named in the URL, deletes it after confirming, then opens its neighbour", async () => {
     const second: Bot = { ...bot, bot_id: "bot_2", name: "Marketing 2" };
     const third: Bot = { ...bot, bot_id: "bot_3", name: "Marketing 3" };
@@ -245,6 +284,7 @@ describe("bots page", () => {
     vi.spyOn(botsApi, "runs").mockResolvedValue({ runs: [] });
     vi.spyOn(botsApi, "activity").mockResolvedValue({ activity: [] });
     vi.spyOn(botsApi, "inbox").mockResolvedValue({ runs: [] });
+    vi.spyOn(botsApi, "proposals").mockResolvedValue({ proposals: [], approvers: [], enabled: true });
     const remove = vi.spyOn(botsApi, "remove").mockImplementation(async (id) => { listed = listed.filter((b) => b.bot_id !== id); });
     vi.spyOn(window, "confirm").mockReturnValue(true);
     history.replaceState({}, "", "/?bots=1&bot=bot_2");

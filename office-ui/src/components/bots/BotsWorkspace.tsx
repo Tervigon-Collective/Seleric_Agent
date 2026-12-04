@@ -2,12 +2,12 @@ import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { cn } from "cn";
 import { AppFrame } from "../AppFrame";
 import { AlertIcon, BotIcon, ChevronLeftIcon, MessageIcon, PlayIcon, PlusIcon, SettingsIcon, XIcon } from "../icons";
-import { ThreadSidebar } from "../ThreadSidebar";
 import { openInAgent } from "../notifications/NotificationCenter";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
+import { ScrollArea } from "@/components/ui/scroll-area";
 import { Switch } from "@/components/ui/switch";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -16,6 +16,8 @@ import { useIsMobile } from "@/hooks/use-mobile";
 import { SafeContent } from "../SafeContent";
 import type { AnswerCheck, BotActivity, BotRun, BotTemplate, EdaCheck, Proposal } from "../../api/bots";
 import { POLL_MS, useBotsStore } from "../../stores/bots";
+import { useShellStore } from "../../stores/shell";
+import { BotProposalsProvider, useBotProposals } from "../../hooks/useBotProposals";
 import { MeterTable } from "./MeterTable";
 import { BotSettingsPage, humanize, SECTIONS, when, type SectionKey } from "./BotSettingsPage";
 import { PendingChanges } from "./PendingChanges";
@@ -291,9 +293,46 @@ function NewBotDialog({ open, onOpenChange, templates }: {
   );
 }
 
-/** Same shape as the Monitoring header: title and subtitle on the left, the page's buttons on the right. */
-function PageHead({ onSettings, onSwitch }: { onSettings: () => void; onSwitch: (id: string) => void }) {
+/** Bot list for the app sidebar — pick a bot here instead of a header dropdown. */
+function BotsSidebar({ onSwitch }: { onSwitch: (id: string) => void }) {
   const bots = useBotsStore((s) => s.bots);
+  const selectedId = useBotsStore((s) => s.selectedId);
+  const inbox = useBotsStore((s) => s.inbox);
+  const toggleSidebar = useShellStore((s) => s.toggleSidebar);
+  const needs = (botId: string) =>
+    inbox.reduce((n, r) => n + (r.bot_id === botId && r.outcome === "action_needed" && !r.dismissed_at
+      ? Math.max(1, r.report?.proposals?.length ?? 0) : 0), 0);
+  const choose = (id: string) => {
+    onSwitch(id);
+    if (window.matchMedia?.("(max-width: 1023px)").matches) toggleSidebar();
+  };
+  return (
+    <div data-slot="bots-sidebar" className="flex min-h-0 flex-1 flex-col gap-2">
+      <ScrollArea className="min-h-0 flex-1 [&_[data-radix-scroll-area-viewport]>div]:!block">
+        <nav aria-label="Bot list" className="flex flex-col gap-0.5">
+          {bots.map((b) => {
+            const selected = selectedId === b.bot_id;
+            const n = needs(b.bot_id);
+            return (
+              <Button key={b.bot_id} variant="ghost" size="sm"
+                className={cn("h-auto min-w-0 justify-start gap-2 rounded-lg px-2.5 py-2 text-[13.5px] font-normal", selected && "bg-accent")}
+                onClick={() => choose(b.bot_id)} aria-current={selected ? "page" : undefined} title={b.name}>
+                <BotIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+                <span className="min-w-0 flex-1 truncate text-left">{b.name}</span>
+                {!b.enabled && <span className="shrink-0 text-xs text-muted-foreground">Paused</span>}
+                {n > 0 && <span className="shrink-0 tabular-nums text-xs text-[var(--danger)]" aria-label={`${n} need your decision`}>{n}</span>}
+              </Button>
+            );
+          })}
+          {!bots.length && <p className="px-2.5 text-sm text-muted-foreground">No bots yet. Create one with New bot.</p>}
+        </nav>
+      </ScrollArea>
+    </div>
+  );
+}
+
+/** Same shape as the Monitoring header: title and subtitle on the left, the page's buttons on the right. */
+function PageHead({ onSettings }: { onSettings: () => void }) {
   const bot = useBotsStore((s) => s.bot);
   const save = useBotsStore((s) => s.save);
   const templates = useBotsStore((s) => s.templates);
@@ -306,11 +345,7 @@ function PageHead({ onSettings, onSwitch }: { onSettings: () => void; onSwitch: 
       <div className="min-w-0">
         <h2 className="m-0 font-serif text-2xl leading-tight font-normal tracking-tight">Bots</h2>
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-muted-foreground">
-          {bots.length > 1
-            ? <NativeSelect aria-label="Bot" size="sm" value={bot?.bot_id ?? ""} onChange={(e) => onSwitch(e.target.value)}>
-                {bots.map((b) => <NativeSelectOption key={b.bot_id} value={b.bot_id}>{b.name}</NativeSelectOption>)}
-              </NativeSelect>
-            : <span className="flex items-center gap-1.5"><BotIcon aria-hidden />{bot?.name ?? "No bot yet"}</span>}
+          <span className="flex items-center gap-1.5"><BotIcon aria-hidden />{bot?.name ?? "No bot yet"}</span>
           {bot && (
             <label className="flex items-center gap-1.5 pointer-coarse:min-h-11">
               <Switch checked={bot.enabled} onCheckedChange={(v) => void save({ enabled: v })} aria-label="Bot on" />{bot.enabled ? "On" : "Paused"}
@@ -319,7 +354,7 @@ function PageHead({ onSettings, onSwitch }: { onSettings: () => void; onSwitch: 
         </div>
       </div>
       <div className="flex flex-wrap gap-2">
-        {bot && <Button className="bg-brand text-[var(--on-accent)] hover:bg-[var(--brand-hover)] pointer-coarse:h-11" disabled={busy || !bot.enabled || running} onClick={() => void runNow()}>
+        {bot && <Button className="bg-brand text-[var(--on-accent)] hover:bg-[var(--brand-hover)] pointer-coarse:h-11" disabled={busy || !bot.enabled || running} onClick={() => void runNow()} aria-busy={running || undefined}>
           <PlayIcon />{running ? "Running…" : "Run now"}
         </Button>}
         {bot && <Button variant="outline" className="pointer-coarse:h-11" aria-label="Bot settings" onClick={onSettings}><SettingsIcon />Settings</Button>}
@@ -445,6 +480,7 @@ function Decision({ item, onAsk, onBack, backLabel = "All runs", children }: {
 }) {
   const dismiss = useBotsStore((s) => s.dismiss);
   const busy = useBotsStore((s) => s.busy);
+  const { approvers, enabled, approver, setApprover, busy: proposeBusy, message, approveDecision, rejectDecision, matchFor } = useBotProposals();
   const { run, proposal } = item;
   const r = run.report && !run.report.extract_failed ? run.report : null;
   const v = verdictOf(run);
@@ -452,6 +488,17 @@ function Decision({ item, onAsk, onBack, backLabel = "All runs", children }: {
   const why = proposal ? [proposal.condition && `${capital(proposal.condition)}.`, proposal.reason].filter(Boolean).join(" ") : r?.headline || reason;
   const checks = [...(run.report?.eda_checks ?? [])];
   const unverified = r?.unverified ?? [];
+  const needsAction = run.outcome === "action_needed" && !run.dismissed_at;
+  const pending = needsAction ? matchFor(run.run_id, proposal) : null;
+  const field = (proposal?.field || "").trim().toLowerCase();
+  const canApprove = needsAction && !!proposal && (!!pending
+    || (["daily budget", "lifetime budget"].includes(field) && proposal.proposed != null)
+    || field === "status");
+  const approveLabel = proposal
+    ? [proposal.entity, proposal.field,
+      proposal.current != null && proposal.proposed != null ? `${inr(proposal.current)} → ${inr(proposal.proposed)}` : proposal.proposed != null ? String(proposal.proposed) : null,
+      pending?.change].filter(Boolean).join(" · ")
+    : "";
   return (
     <article className="mx-auto flex w-full max-w-[1240px] flex-col px-7 pt-5 pb-8 max-md:px-4 min-[96rem]:px-10">
       {onBack && <Button variant="ghost" className="-ml-2 mb-2 self-start pointer-coarse:h-11" onClick={onBack}><ChevronLeftIcon />{backLabel}</Button>}
@@ -472,12 +519,30 @@ function Decision({ item, onAsk, onBack, backLabel = "All runs", children }: {
           </p>)}
       {why && <p className="m-0 mt-3 max-w-[66ch] text-[15px] text-foreground/85">{why}</p>}
       {item.total > 1 && <p className="m-0 mt-1 text-xs text-muted-foreground tabular-nums">Change {item.index + 1} of {item.total} in this run</p>}
+      {canApprove && (
+        <div className="mt-4 flex flex-wrap items-center gap-2">
+          <NativeSelect aria-label="Approver" value={approver} onChange={(e) => setApprover(e.target.value)} className="w-auto min-w-[10rem]">
+            <NativeSelectOption value="">Approve as…</NativeSelectOption>
+            {approvers.map((a) => <NativeSelectOption key={a} value={a}>{a}</NativeSelectOption>)}
+          </NativeSelect>
+          {!enabled && <span className="text-xs text-[var(--warning)]">Ad actions off (ADS_ACTIONS_ENABLED)</span>}
+        </div>
+      )}
       <div className="mt-4 flex flex-wrap gap-2 max-sm:grid max-sm:grid-cols-2">
+        {canApprove && (
+          <Button className="pointer-coarse:h-11" disabled={!approver || !enabled || proposeBusy !== null}
+            onClick={() => void approveDecision(run.run_id, item.index, proposal, approveLabel)}>Approve</Button>
+        )}
+        {canApprove && pending && (
+          <Button variant="outline" className="pointer-coarse:h-11" disabled={!approver || proposeBusy !== null}
+            onClick={() => void rejectDecision(run.run_id, proposal)}>Reject</Button>
+        )}
         <Button variant="outline" className="pointer-coarse:h-11" onClick={onAsk}><MessageIcon />Ask Seleric</Button>
         {run.outcome === "action_needed" && (run.dismissed_at
           ? <Button variant="ghost" className="pointer-coarse:h-11" disabled={busy} onClick={() => void dismiss(run.run_id, true)}>Bring back</Button>
           : <Button variant="ghost" className="pointer-coarse:h-11" disabled={busy} onClick={() => void dismiss(run.run_id)}><XIcon />{item.total > 1 ? `Dismiss all ${item.total}` : "Dismiss"}</Button>)}
       </div>
+      {message && canApprove && <p role="status" className="m-0 mt-2 text-[12.5px] text-muted-foreground">{message}</p>}
       {r ? <>
         {(checks.length > 0 || (r.checks?.length ?? 0) > 0) && (
           <section aria-label="Checks" className="mt-7">
@@ -512,7 +577,12 @@ function Decision({ item, onAsk, onBack, backLabel = "All runs", children }: {
       {(unverified.length > 0 || proposal) && (
         <p className="m-0 mt-6 flex gap-2 rounded-md bg-[var(--warning-soft)] px-3 py-2 text-[12.5px] text-[var(--warning)]">
           <AlertIcon className="mt-0.5 size-4 shrink-0" />
-          <span>{unverified.length > 0 && `Not checked against live data: ${unverified.join("; ")}. `}{proposal && "The bot only proposes; a person makes the change. Changes it filed for approval are listed under Waiting for approval."}</span>
+          <span>
+            {unverified.length > 0 && `Not checked against live data: ${unverified.join("; ")}. `}
+            {proposal && (canApprove
+              ? "Approve runs this change on Meta now (guardrails re-checked)."
+              : "The bot only proposes; a person makes the change. Changes it filed for approval are listed under Waiting for approval.")}
+          </span>
         </p>
       )}
       {children}
@@ -642,17 +712,18 @@ export function BotsWorkspace() {
 
   const detailOnly = narrow && !!item;
   return (
-    <AppFrame workspace="bots" sidebarLabel="Bots navigation" toggleLabel="Toggle navigation" sidebarBody={<ThreadSidebar />}>
+    <AppFrame workspace="bots" sidebarLabel="Bots navigation" toggleLabel="Toggle navigation" sidebarBody={<BotsSidebar onSwitch={switchBot} />}>
       {error && <p role="alert" className="m-0 border-b bg-[var(--danger-soft)] px-4 py-2 text-sm text-destructive">{error}</p>}
       {bot && settings ? <BotSettingsPage bot={bot} section={settings} onSection={openSettings} onBack={closeSettings}
         onDeleted={() => { writeUrl("settings", null, false); setSettings(null); }} /> : <Tabs value={tab} onValueChange={setTab} className="min-h-0 flex-1 gap-0">
         <div className={cn("px-4 max-md:px-3", detailOnly && "hidden")}>
-          <PageHead onSettings={() => openSettings("goal")} onSwitch={switchBot} />
+          <PageHead onSettings={() => openSettings("goal")} />
           <TabsList variant="line" className="h-auto w-full justify-start gap-1 rounded-none border-b p-0" aria-label="Bot runs">
             <TabsTrigger value="needs" className="flex-none rounded-none px-3 py-2 data-active:border-b-brand pointer-coarse:py-3">Needs you <span className="tabular-nums text-muted-foreground">{badge}</span></TabsTrigger>
             <TabsTrigger value="all" className="flex-none rounded-none px-3 py-2 data-active:border-b-brand pointer-coarse:py-3">All runs <span className="tabular-nums text-muted-foreground">{mine.length}</span></TabsTrigger>
           </TabsList>
         </div>
+        <BotProposalsProvider botId={selectedId}>
         <div className="grid min-h-0 flex-1 md:grid-cols-[minmax(280px,320px)_minmax(0,1fr)] min-[80rem]:grid-cols-[300px_minmax(0,1fr)_280px] min-[96rem]:grid-cols-[340px_minmax(0,1fr)_340px]">
           <InboxList onTab={setTab} current={item?.key ?? null} onOpen={open}
             className={cn("min-h-0 overflow-y-auto md:border-r", detailOnly && "hidden")} />
@@ -666,6 +737,7 @@ export function BotsWorkspace() {
           </main>
           {item && <aside aria-label="Campaign history" className="hidden min-h-0 overflow-y-auto border-l p-[18px] min-[80rem]:block"><CampaignHistory item={item} /></aside>}
         </div>
+        </BotProposalsProvider>
       </Tabs>}
     </AppFrame>
   );

@@ -364,10 +364,34 @@ function Memory({ bot }: { bot: Bot }) {
 
 /* ------------------------------------------------------------------ Schedules */
 
-function ScheduleEditor({ bot, trigger, onDone }: { bot: Bot; trigger?: BotTrigger; onDone: () => void }) {
+const liveRun = (r: BotRun) => r.status === "queued" || r.status === "running";
+
+/** Keeps the schedule's Run now button on "Running…" from click until the bot's live run finishes. */
+function useScheduleRun(botId: string) {
+  const runTrigger = useBotsStore((s) => s.runTrigger);
+  const busy = useBotsStore((s) => s.busy);
+  const inbox = useBotsStore((s) => s.inbox);
+  const [active, setActive] = useState<string | null>(null);
+  const live = inbox.some((r) => r.bot_id === botId && liveRun(r));
+  useEffect(() => {
+    if (active && !busy && !live) setActive(null);
+  }, [active, busy, live]);
+  const start = async (triggerId: string) => {
+    setActive(triggerId);
+    await runTrigger(triggerId);
+    const still = useBotsStore.getState().inbox.some((r) => r.bot_id === botId && liveRun(r));
+    if (!still) setActive(null);
+  };
+  const running = (triggerId: string) => active === triggerId && (busy || live);
+  return { start, running, busy };
+}
+
+function ScheduleEditor({ bot, trigger, onDone, onRun, running }: {
+  bot: Bot; trigger?: BotTrigger; onDone: () => void;
+  onRun?: (triggerId: string) => void; running?: boolean;
+}) {
   const addTrigger = useBotsStore((s) => s.addTrigger);
   const editTrigger = useBotsStore((s) => s.editTrigger);
-  const runTrigger = useBotsStore((s) => s.runTrigger);
   const busy = useBotsStore((s) => s.busy);
   const c = trigger?.config ?? {};
   const [parts, setParts] = useState<CronParts>(() => (c.cron ? parseCron(c.cron) : { freq: "weekly", days: [1], dom: 1, time: "09:00" }));
@@ -443,9 +467,10 @@ function ScheduleEditor({ bot, trigger, onDone }: { bot: Bot; trigger?: BotTrigg
       <div className="flex flex-wrap items-center gap-2">
         <Button disabled={busy || !cron || (parts.freq === "weekly" && !parts.days.length)} onClick={() => void save()}>{trigger ? "Save schedule" : "Add schedule"}</Button>
         {trigger && (
-          <Button variant="outline" disabled={busy || !bot.enabled} onClick={() => void runTrigger(trigger.trigger_id)}
-            title={bot.enabled ? "Run this schedule once now (saved settings)" : "Turn the bot on to run"}>
-            <PlayIcon />Run now
+          <Button variant="outline" disabled={busy || !bot.enabled || !!running} onClick={() => onRun?.(trigger.trigger_id)}
+            title={bot.enabled ? "Run this schedule once now (saved settings)" : "Turn the bot on to run"}
+            aria-busy={running || undefined}>
+            <PlayIcon />{running ? "Running…" : "Run now"}
           </Button>
         )}
         <Button variant="ghost" onClick={onDone}>Cancel</Button>
@@ -458,8 +483,7 @@ function ScheduleEditor({ bot, trigger, onDone }: { bot: Bot; trigger?: BotTrigg
 function Schedules({ bot }: { bot: Bot }) {
   const setTrigger = useBotsStore((s) => s.setTrigger);
   const deleteTrigger = useBotsStore((s) => s.deleteTrigger);
-  const runTrigger = useBotsStore((s) => s.runTrigger);
-  const busy = useBotsStore((s) => s.busy);
+  const { start, running, busy } = useScheduleRun(bot.bot_id);
   const [editing, setEditing] = useState<string | null>(null);
   const schedules = (bot.triggers ?? []).filter((t) => t.kind === "cron");
   const defaults = (bot.notify?.email ?? []).join(", ") || "nobody yet";
@@ -468,7 +492,7 @@ function Schedules({ bot }: { bot: Bot }) {
       <Block title="Your schedules" hint={<>Each runs with everything this bot knows. You can also ask in Chat: “Every Monday at 9, email me last week's Meta report laid out like weekly-format.pdf.”</>}>
         <ul className="m-0 flex list-none flex-col gap-2 p-0">
           {schedules.map((t) => editing === t.trigger_id
-            ? <Row key={t.trigger_id}><ScheduleEditor bot={bot} trigger={t} onDone={() => setEditing(null)} /></Row>
+            ? <Row key={t.trigger_id}><ScheduleEditor bot={bot} trigger={t} onDone={() => setEditing(null)} onRun={(id) => void start(id)} running={running(t.trigger_id)} /></Row>
             : (
               <Row key={t.trigger_id}>
                 <Switch checked={t.enabled} onCheckedChange={(v) => void setTrigger(t.trigger_id, v)} aria-label={`${t.config.title || "Schedule"} on`} className="mt-0.5" />
@@ -480,9 +504,10 @@ function Schedules({ bot }: { bot: Bot }) {
                     {t.config.format_doc ? `Laid out like ${t.config.format_doc.name}` : "Usual layout"} · Emails {(t.config.email ?? []).join(", ") || defaults} · {triggerDetail(t)}
                   </p>
                 </div>
-                <Button variant="ghost" size="sm" disabled={busy || !bot.enabled} onClick={() => void runTrigger(t.trigger_id)}
-                  title={bot.enabled ? "Run this schedule once now" : "Turn the bot on to run"}>
-                  <PlayIcon />Run now
+                <Button variant="ghost" size="sm" disabled={busy || !bot.enabled || running(t.trigger_id)} onClick={() => void start(t.trigger_id)}
+                  title={bot.enabled ? "Run this schedule once now" : "Turn the bot on to run"}
+                  aria-busy={running(t.trigger_id) || undefined}>
+                  <PlayIcon />{running(t.trigger_id) ? "Running…" : "Run now"}
                 </Button>
                 <Button variant="ghost" size="sm" onClick={() => setEditing(t.trigger_id)}>Edit</Button>
                 <Button variant="ghost" size="sm" onClick={() => window.confirm("Delete this schedule?") && void deleteTrigger(t.trigger_id)}>Delete</Button>
@@ -694,6 +719,17 @@ function Advanced({ bot, onDeleted }: { bot: Bot; onDeleted: () => void }) {
           ))}
           <Button disabled={busy || JSON.stringify(limits) === JSON.stringify(bot.limits)} onClick={() => void save({ limits })}>Save limits</Button>
         </div>
+      </Block>
+      <Block title="Auto-apply Meta changes" hint="When on, a change this bot files with propose_ad_change runs on Meta immediately (same guardrails as Approve). Off by default — a person approves each change. ADS_ACTIONS_ENABLED must be on.">
+        <label className="flex items-center gap-2 text-sm">
+          <Switch checked={Number(limits.auto_apply ?? 0) === 1} disabled={busy}
+            onCheckedChange={(on) => {
+              const next = { ...limits, auto_apply: on ? 1 : 0 };
+              setLimits(next);
+              void save({ limits: next });
+            }} />
+          Apply filed Meta changes without waiting for Approve
+        </label>
       </Block>
       <section className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-destructive/30 px-4 py-3">
         <div>

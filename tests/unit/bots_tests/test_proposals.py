@@ -155,3 +155,72 @@ def test_a_refusal_shows_the_platforms_own_explanation():
     env = {"error": {"message": "Invalid parameter", "details": {"user_message": "standard enhancements has been deprecated"}}}
     assert actions._error_text(env) == "standard enhancements has been deprecated"
     assert actions._error_text({"error": {"message": "Invalid parameter", "details": None}}) == "Invalid parameter"
+
+
+def test_calls_from_report_budget_in_paise():
+    out = proposals.calls_from_report(
+        {"entity": "TH-1", "field": "daily budget", "current": 3000, "proposed": 2400, "condition": "", "reason": "x"},
+        "camp_1")
+    assert out == [{"tool": "meta_campaigns_update_budget", "arguments": {"campaign_id": "camp_1", "daily_budget": 240000}}]
+
+
+def test_calls_from_report_status_from_reason():
+    out = proposals.calls_from_report(
+        {"entity": "TH-1", "field": "status", "current": None, "proposed": None, "condition": "", "reason": "Pause it"},
+        "camp_1")
+    assert out[0]["arguments"]["status"] == "PAUSED"
+
+
+def test_calls_from_report_rejects_unknown_field():
+    with pytest.raises(ProposalError, match="only daily budget"):
+        proposals.calls_from_report(
+            {"entity": "TH-1", "field": "bid", "current": 1, "proposed": 2, "condition": "", "reason": ""}, "1")
+
+
+def test_auto_apply_on():
+    assert proposals.auto_apply_on({"limits": {"auto_apply": 1}}) is True
+    assert proposals.auto_apply_on({"limits": {"auto_apply": 0}}) is False
+    assert proposals.auto_apply_on({}) is False
+
+
+def test_campaign_id_from_key():
+    assert proposals._campaign_id_from_key("campaign_id=123,account_id=act") == "123"
+    assert proposals._campaign_id_from_key("id=99") == "99"
+    assert proposals._campaign_id_from_key("name=x") is None
+
+
+@pytest.mark.asyncio
+async def test_maybe_auto_apply_skips_when_off(monkeypatch):
+    monkeypatch.setenv("ADS_ACTIONS_ENABLED", "true")
+    filed = {"status": "awaiting_approval", "request_id": "lar_1"}
+    out = await proposals.maybe_auto_apply(None, {"bot_id": "bot_1", "limits": {"auto_apply": 0}}, "run_1", filed)
+    assert out is filed
+
+
+@pytest.mark.asyncio
+async def test_maybe_auto_apply_runs_approve(monkeypatch):
+    monkeypatch.setenv("ADS_ACTIONS_ENABLED", "true")
+    calls = []
+
+    async def approve(client, request_id, user, bot_id=None):
+        calls.append((request_id, user, bot_id))
+        return {"status": "executed", "summary": "ok", "error": None}
+
+    monkeypatch.setattr("seleric_swarm.services.live_monitor.actions.approve", approve)
+    monkeypatch.setattr("seleric_swarm.services.live_monitor.actions.actions_enabled", lambda: True)
+
+    class FakeConn:
+        def __enter__(self): return self
+        def __exit__(self, *a): pass
+
+    class FakeEngine:
+        def begin(self): return FakeConn()
+
+    monkeypatch.setattr(proposals.store, "engine", FakeEngine)
+    monkeypatch.setattr(proposals.store, "add_activity", lambda *a, **k: None)
+
+    filed = {"status": "awaiting_approval", "request_id": "lar_1", "message": "wait"}
+    out = await proposals.maybe_auto_apply(None, {"bot_id": "bot_1", "limits": {"auto_apply": 1}}, "run_1", filed)
+    assert calls == [("lar_1", "bot:bot_1:auto", "bot_1")]
+    assert out["status"] == "executed"
+    assert "Auto-applied" in out["message"]

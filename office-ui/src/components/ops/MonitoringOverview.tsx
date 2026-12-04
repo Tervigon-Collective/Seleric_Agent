@@ -181,8 +181,9 @@ export function standLine(domains: DomainView[]): string {
   const alerts = countOf(domains, "alert");
   const bits: string[] = [];
   if (profit && profit.metric.value != null) {
-    const when = shortDay(profit.metric.observed_on ?? profit.domain.snapshot?.as_of);
-    const on = when ? ` on ${when}` : "";
+    const iso = (profit.metric.observed_on ?? profit.domain.snapshot?.as_of ?? "").slice(0, 10);
+    const today = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+    const on = !iso ? "" : iso === today ? " so far today" : ` on ${shortDay(iso)}`;
     const amount = formatValue(Math.abs(profit.metric.value), profit.metric.unit, profit.metric.display);
     bits.push(profit.metric.value < 0 ? `You lost ${amount}${on}.` : `Net profit is ${formatValue(profit.metric.value, profit.metric.unit, profit.metric.display)}${on}.`);
   }

@@ -1,8 +1,9 @@
-import { act } from "react";
+import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { botsApi, type AdChangeRequest } from "../api/bots";
 import { PendingChanges } from "../components/bots/PendingChanges";
+import { BotProposalsProvider, matchPending } from "../hooks/useBotProposals";
 
 const req: AdChangeRequest = {
   request_id: "lar_1", bot_run_id: "run_a", status: "previewed", summary: "Cut Snugsuit daily budget",
@@ -22,12 +23,15 @@ beforeEach(() => {
 afterEach(() => { act(() => root.unmount()); host.remove(); vi.restoreAllMocks(); });
 
 const button = (name: string) => [...host.querySelectorAll("button")].find((b) => b.textContent === name)!;
+const render = (ui: ReactNode) => act(async () => root.render(
+  <BotProposalsProvider botId="bot_1">{ui}</BotProposalsProvider>,
+));
 
 it("approves only with a chosen approver, after confirming", async () => {
   vi.spyOn(botsApi, "proposals").mockResolvedValue({ proposals: [req], approvers: ["parveen@tervigon.com"], enabled: true });
   const decide = vi.spyOn(botsApi, "decideProposal").mockResolvedValue({ status: "executed" });
   vi.spyOn(window, "confirm").mockReturnValue(true);
-  await act(async () => root.render(<PendingChanges botId="bot_1" />));
+  await render(<PendingChanges botId="bot_1" />);
   expect(host.textContent).toContain("₹20,000.00 → ₹15,000.00");
   expect(button("Approve").disabled).toBe(true);
   const select = host.querySelector("select")!;
@@ -39,7 +43,7 @@ it("approves only with a chosen approver, after confirming", async () => {
 
 it("blocks Approve when ad actions are off on the server", async () => {
   vi.spyOn(botsApi, "proposals").mockResolvedValue({ proposals: [req], approvers: ["a@x.com"], enabled: false });
-  await act(async () => root.render(<PendingChanges botId="bot_1" />));
+  await render(<PendingChanges botId="bot_1" />);
   const select = host.querySelector("select")!;
   await act(async () => { select.value = "a@x.com"; select.dispatchEvent(new Event("change", { bubbles: true })); });
   expect(button("Approve").disabled).toBe(true);
@@ -55,9 +59,30 @@ it("shows the uploaded creative before anyone approves (D-267)", async () => {
   };
   vi.spyOn(botsApi, "proposals").mockResolvedValue({ proposals: [launch], approvers: ["a@x.com"], enabled: true });
   const url = vi.spyOn(botsApi, "creativeUrl").mockResolvedValue("blob:winter");
-  await act(async () => root.render(<PendingChanges botId="bot_1" />));
+  await render(<PendingChanges botId="bot_1" />);
   expect(url).toHaveBeenCalledWith("bot_1", "creative_abc123");
   const video = host.querySelector("video")!;
   expect(video.getAttribute("src")).toBe("blob:winter");
   expect(host.textContent).toContain("winter.mp4 (3.0 MB)");
+});
+
+it("labels small creatives in KB, not 0.0 MB", async () => {
+  const launch: AdChangeRequest = {
+    ...req, request_id: "lar_3", summary: "Launch SEL-TEST-20261204",
+    calls: [{ tool: "meta_assets_upload_image", arguments: {} }],
+    creatives: [{ key: "creative_tiny", filename: "sel-test-20261204.png", content_type: "image/png", size_bytes: 7163 }],
+  };
+  vi.spyOn(botsApi, "proposals").mockResolvedValue({ proposals: [launch], approvers: ["a@x.com"], enabled: true });
+  vi.spyOn(botsApi, "creativeUrl").mockResolvedValue("blob:tiny");
+  await render(<PendingChanges botId="bot_1" />);
+  expect(host.textContent).toContain("sel-test-20261204.png (7.0 KB)");
+  expect(host.textContent).not.toContain("0.0 MB");
+});
+
+it("matchPending picks the only pending row for a run, else the entity hit", () => {
+  const a = { ...req, request_id: "lar_a", summary: "Cut TH-149 daily budget" };
+  const b = { ...req, request_id: "lar_b", summary: "Cut DOG TOY daily budget", change: "DOG TOY CS-23NOV-NEW" };
+  expect(matchPending([a], "run_a", { entity: "other", field: "daily budget", current: 1, proposed: 2, condition: "", reason: "" })?.request_id).toBe("lar_a");
+  expect(matchPending([a, b], "run_a", { entity: "DOG TOY CS-23NOV-NEW", field: "daily budget", current: 1, proposed: 2, condition: "", reason: "" })?.request_id).toBe("lar_b");
+  expect(matchPending([a, b], "run_a", { entity: "unknown", field: "daily budget", current: 1, proposed: 2, condition: "", reason: "" })).toBeNull();
 });

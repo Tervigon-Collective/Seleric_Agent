@@ -31,7 +31,8 @@ AUTO_KINDS = ("cron", "signal", "watch", "webhook")
 WATCH_MIN_INTERVAL = 5  # minutes; live-monitor-cron already reads the same account every 5
 MAX_NOTIFY = 20
 MAX_TASK_CHARS = 2000  # a schedule's "what to do", in plain words
-DEFAULT_LIMITS: dict[str, int] = {"max_scheduled_runs_per_day": 24, "max_tool_calls": 40, "max_pending_proposals": 5}
+# auto_apply: 0/1 — when 1, a successful propose_ad_change is approved in the same turn (ADS_ACTIONS_ENABLED still gates Meta).
+DEFAULT_LIMITS: dict[str, int] = {"max_scheduled_runs_per_day": 24, "max_tool_calls": 40, "max_pending_proposals": 5, "auto_apply": 0}
 
 
 class BotError(ValueError):
@@ -482,6 +483,14 @@ def list_runs(conn: Connection, bot_id: str, *, kind: str | None = None, limit: 
     return [dict(r) for r in conn.execute(text(
         f"SELECT * FROM bots.runs WHERE {where} ORDER BY created_at DESC LIMIT :n"),
         {"b": bot_id, "k": kind, "n": limit}).mappings()]
+
+
+def get_run(conn: Connection, bot_id: str, run_id: str) -> dict[str, Any]:
+    row = conn.execute(text("SELECT * FROM bots.runs WHERE bot_id = :b AND run_id = :r"),
+                       {"b": bot_id, "r": run_id}).mappings().first()
+    if row is None:
+        raise KeyError(run_id)
+    return dict(row)
 
 
 def inbox(conn: Connection, *, days: int = 1, tz: str = "Asia/Kolkata", limit: int = 200) -> list[dict[str, Any]]:
