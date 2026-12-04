@@ -46,7 +46,7 @@ def test_windows_from_decision_hour_to_last_complete_hour() -> None:
 
 
 def test_poisson_read_is_honest_about_small_samples() -> None:
-    assert tracking.poisson_read(0, 0.4).startswith("too few orders")
+    assert tracking.poisson_read(0, 0.4).startswith("too few to judge")
     assert tracking.poisson_read(0, 6.0).startswith("below normal")
     assert tracking.poisson_read(9, 2.0).startswith("above normal")
     assert tracking.poisson_read(2, 2.5).startswith("in line")
@@ -68,5 +68,5 @@ def test_describe_row_and_missing_source_reads_na() -> None:
     assert row == "| CrabDash | none | 15:00–15:59 | ₹1,200 | -50% | -20% | 80 | ₹15 | 1 (2.0) | ₹3,000 |"
     assert "in line (1 vs 2.0 usual)" in said and "₹1,200 spent that it would have saved" in said
     row, said = tracking.describe("CrabDash", "daily budget ₹4,000→₹0", m, "15:00–15:59", None, sales_ok=False)
-    assert row.endswith("| n/a | n/a |") and "orders n/a" in said and "saved" not in said
+    assert row.endswith("| n/a | n/a |") and "orders: n/a" in said and "saved" not in said
     assert tracking._rs(1234567.4) == "₹12,34,567" and tracking._rs(-674) == "−₹674"

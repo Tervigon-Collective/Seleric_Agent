@@ -97,13 +97,14 @@ def _pdf_text(value: str) -> str:
     return value.encode("latin-1", "replace").decode("latin-1")
 
 
-def _write(pdf: _Report, text: str, height: float = 5.6) -> None:
+def _write(pdf: _Report, text: str, height: float = 5.6, align: str = "J") -> None:
     """Write a full-width paragraph. Always reset X — a mid-page cursor made body text stack on the right edge."""
     text = pdf.text_of(text)
     if not text:
         return
     pdf.set_x(pdf.l_margin)
-    pdf.multi_cell(0, height, text, new_x=XPos.LMARGIN, new_y=YPos.NEXT, wrapmode=WrapMode.WORD, markdown=True)
+    pdf.multi_cell(0, height, text, new_x=XPos.LMARGIN, new_y=YPos.NEXT, wrapmode=WrapMode.WORD, markdown=True,
+                   align=align)
 
 
 def _cells(line: str) -> list[str]:
@@ -192,7 +193,7 @@ def markdown_to_pdf(title: str, body: str) -> bytes:
             _write(pdf, stripped.lstrip("#").strip().replace("**", ""), gap)
             pdf.set_font(pdf.family, size=10)
         elif stripped.startswith(("- ", "* ")):
-            _write(pdf, f"  •  {stripped[2:].strip()}")
+            _write(pdf, f"  •  {stripped[2:].strip()}", align="L")  # justified wraps stretch the bullet indent
         else:
             _write(pdf, stripped)
     out = pdf.output()

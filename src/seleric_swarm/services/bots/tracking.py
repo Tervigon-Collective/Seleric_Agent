@@ -123,7 +123,7 @@ def matched(entity: str, names: dict[str, str]) -> str | None:
 def poisson_read(observed: float, expected: float) -> str:
     """Orders against what the same hours usually bring; a sample this small only supports a coarse read."""
     if expected < 1:
-        return f"too few orders to judge (usually {expected:.1f} in these hours)"
+        return f"too few to judge (usual {expected:.1f} in these hours)"
     k = int(round(observed))
     cdf = sum(math.exp(-expected) * expected ** i / math.factorial(i) for i in range(k + 1))
     low, high = cdf, 1 - cdf + math.exp(-expected) * expected ** k / math.factorial(k)
@@ -188,7 +188,7 @@ def describe(name: str, change: str, m: dict[str, Any], hours: str, decision: di
     row = (f"| {name} | {change} | {hours} | {_rs(a['spend'])} | {_pct(a['spend'], b['spend']) if b else '—'} | "
            f"{_pct(a['spend'], y['spend'])} | {int(a['clicks'])} | {cpc} | {orders} | "
            f"{_rs(a['sales']) if sales_ok else 'n/a'} |")
-    said = ["orders " + (poisson_read(a["orders"], w["orders"]) if sales_ok else "n/a (Shopify read failed)")]
+    said = ["orders: " + (poisson_read(a["orders"], w["orders"]) if sales_ok else "n/a (Shopify read failed)")]
     cur, prop = (decision or {}).get("current"), (decision or {}).get("proposed")
     if change == "none" and cur and prop is not None and float(prop) < float(cur):
         said.append(f"change not made: about {_rs(a['spend'] * (1 - float(prop) / float(cur)))} spent that it would "
