@@ -98,7 +98,7 @@ def effective(bot: dict[str, Any]) -> dict[str, Any]:
 def _matches(rule: str, call: dict[str, Any]) -> bool:
     tool, args = parse(rule)
     given = call.get("arguments") or {}
-    return tool == call.get("tool") and all(k in given and str(given[k]) == v for k, v in args.items())
+    return tool == call.get("tool") and all(k in given and str(given[k]).casefold() == v.casefold() for k, v in args.items())
 
 
 def step(perms: dict[str, Any], call: dict[str, Any]) -> tuple[str, str]:

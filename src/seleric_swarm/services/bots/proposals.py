@@ -199,15 +199,16 @@ def _expire_old(conn: Any, bot_id: str) -> None:
 
 async def propose(client: Any, bot: dict[str, Any], run_id: str | None, account_id: str, calls: Any, summary: str, reason: str,
                   engine: Callable[[], Any] = store.engine, now: Callable[[], datetime] = lambda: datetime.now(UTC),
-                  thread_id: str | None = None, requested_by: str | None = None) -> dict[str, Any]:
-    """``run_id`` is the bot run that proposes; a main-chat proposal (D-267) has none and passes its ``thread_id``."""
+                  thread_id: str | None = None, requested_by: str | None = None, by_person: bool = False) -> dict[str, Any]:
+    """``run_id`` is the bot run that proposes; a main-chat proposal (D-267) has none and passes its ``thread_id``.
+    ``by_person``: a person's click files it (a report's Approve), so the bot's permission settings do not refuse it."""
     if client is None:
         raise ProposalError("Seleric MCP is not configured here (SELERIC_MCP_URL / SELERIC_MCP_TOKEN)")
     if not str(summary).strip() or not str(reason).strip():
         raise ProposalError("summary and reason are required")
     planned = clean_calls(calls, account_id)
     verdict, why = permissions.decide(bot, planned)
-    if verdict == "deny":
+    if verdict == "deny" and not by_person:
         raise ProposalError(f"this bot's permission settings do not allow it: {why}. Describe the change in your answer instead.")
     dedupe = "|".join(_target(c) for c in planned)
     with engine().begin() as conn:
@@ -464,7 +465,7 @@ async def approve_report_proposal(client: Any, bot: dict[str, Any], run: dict[st
             return out
         reason = str(proposal.get("reason") or proposal.get("condition") or "Approved from the Needs action card.")
         filed = await propose(client, bot, run["run_id"], account_id, calls, summary[:300], reason[:1000],
-                              requested_by=f"approve-report:{who}")
+                              requested_by=f"approve-report:{who}", by_person=True)
         if filed.get("status") == "already_pending":
             request_id = filed["request_id"]
         elif filed.get("status") == "awaiting_approval":

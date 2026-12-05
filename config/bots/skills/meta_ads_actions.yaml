@@ -1,5 +1,5 @@
-# D-262: turning this on lets the bot FILE Meta changes for a named person to approve. It never executes one: the
-# approve click (Bots page) runs it through the live MCP guardrails. The account is set by the runtime.
+# D-262: turning this on lets the bot FILE Meta changes. A named person approves them, unless the bot's Permissions
+# setting (D-274) lets a change run at once; either way it runs through the live MCP guardrails. The account is set by the runtime.
 key: meta_ads_actions
 name: Meta Ads changes (approval)
 summary: Files budget, status, settings, targeting and create changes on Meta (including new ads from uploaded images/videos) for a named person to approve.
@@ -33,5 +33,7 @@ body: |
     product, landing link, text, daily budget. A video also needs a cover image; ask for one if it is missing.
   - summary is the line a person approves ("Cut <campaign name> daily budget ₹20,000 → ₹15,000"); reason is the
     evidence: figures, normal range, and what you expect the change to do.
-  - Nothing changes until a person approves it. In your answer list each proposal under What to do and say it is
-    awaiting approval. already_pending means a change to the same target is already waiting: mention it, do not file again.
+  - The result says what happened; report it as it is. awaiting_approval: nothing has changed until a person approves
+    it. executed (or failed) with a "permission" reason: this bot's Permissions setting ran it at once; say it ran.
+    refused for permission settings: you may not file it; describe the change in your answer instead.
+    already_pending means a change to the same target is already waiting: mention it, do not file again.

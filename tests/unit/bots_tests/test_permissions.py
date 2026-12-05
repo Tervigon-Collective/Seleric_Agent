@@ -43,6 +43,7 @@ def test_rules_narrow_by_argument_and_deny_wins():
     b = bot(mode="ask", allow=["meta_campaigns_set_status(status=PAUSED)"])
     assert permissions.decide(b, [PAUSE])[0] == "allow"
     assert permissions.decide(b, [ACTIVE])[0] == "ask"
+    assert permissions.decide(b, [{**PAUSE, "arguments": {"status": "paused"}}])[0] == "allow"  # model-written case
     b = bot(mode="auto_all", ask=["meta_campaigns_update_budget"], deny=["meta_campaigns_set_status(status=ACTIVE)"])
     assert permissions.decide(b, [BUDGET])[0] == "ask"
     assert permissions.decide(b, [PAUSE, ACTIVE]) == ("deny", "step 2 (meta_campaigns_set_status): rule deny: "
@@ -66,3 +67,20 @@ def test_check_refuses_bad_settings(bad):
 def test_check_normalises():
     assert permissions.check({"mode": "auto_edits", "allow": [" meta_ads_set_status ", "", "meta_ads_set_status"]}) == {
         "mode": "auto_edits", "allow": ["meta_ads_set_status"], "ask": [], "deny": []}
+
+
+@pytest.mark.asyncio
+async def test_plan_mode_refuses_the_bot_but_not_a_persons_click():
+    from seleric_swarm.services.bots import proposals
+
+    class Reached(Exception):
+        pass
+
+    def engine():
+        raise Reached
+    b = {"bot_id": "bot_1", "permissions": {"mode": "plan"}, "limits": {"max_pending_proposals": 5}}
+    call = [{"tool": "meta_campaigns_set_status", "arguments": {"campaign_id": "1", "status": "PAUSED"}}]
+    with pytest.raises(proposals.ProposalError, match="plan mode"):
+        await proposals.propose(object(), b, "run_1", "act_1", call, "Pause", "why", engine=engine)
+    with pytest.raises(Reached):  # past the permission gate
+        await proposals.propose(object(), b, "run_1", "act_1", call, "Pause", "why", engine=engine, by_person=True)
