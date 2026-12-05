@@ -58,6 +58,16 @@ instructions: |
   tables. Each page: a ## heading, a one-line italic-free note on basis/windows, the table(s), then 2–4 short
   paragraphs of analysis that name the cause and the decision. Plain business English, no jargon, no hedging filler.
 
+  Colour by meaning in the PDF body (never in the email answer). Wrap the text or a whole table cell:
+  - ==action== (yellow marker): each action to take — the decision line of a page, which then opens its paragraph
+    (e.g. "==Hold further Meta increases.== Booked sales …"), and each "Next" step that asks someone to act.
+  - !!critical!! (red): a figure past a limit or an action that cannot wait — spend ratio above 40%, spend over the
+    40% allowance, negative contribution, spend with zero sales, a sharp drop vs the 7-day average, a decision not
+    implemented that is costing money. A paragraph opening with !!…!! becomes a red box: use it once at most per page.
+  - ++on track++ (green): a figure clearly better than its comparison (ratio under 40%, sales up vs 7-day).
+  Mark only what a reader must notice: at most a few marks per page, never a whole table column. Status and decision
+  words (Implemented, Not implemented, Scale, Reduce, Hold …) are coloured automatically; do not mark them.
+
   Page 1 — ## <Weekday> result and today's call
   - KPI table (one row): Gross sales | Ad spend | Spend ratio | Orders | Average order (gross/orders) |
     Sales excl. returns | Contribution after ads. Under it one line: booked returns/RTO on D (₹, not in the figures).

@@ -44,7 +44,6 @@ def save_local_copy(name: str, content: bytes) -> None:
         log.warning("report PDF local copy failed: %s", name, exc_info=True)
 PDF_MIME = "application/pdf"
 XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-_HEAD = FontFace(emphasis="BOLD", fill_color=(228, 232, 238))
 # D-268: blocks computed in code that a run puts into its PDF verbatim; the model writes only the marker line
 PDF_INSERTS: ContextVar[dict[str, str]] = ContextVar("pdf_inserts", default={})
 
@@ -65,13 +64,34 @@ def _font_dir() -> Path | None:
 
 _LATIN1 = {"₹": "Rs ", "•": "-", "→": "->", "–": "-", "—": "-", "−": "-", "·": "-"}
 
+# Look (D-273): slate band, blue accents; meaning colours: yellow marker = action, red = critical, green = on track.
+INK, MUTED, RULE = (30, 41, 59), (100, 116, 139), (226, 232, 240)
+BAND, BAND_SUB, ACCENT = (15, 23, 42), (147, 197, 253), (37, 99, 235)
+HEAD_FILL, ZEBRA, TILE_FILL, TILE_LINE, INFO_FILL = (51, 65, 85), (248, 250, 252), (239, 246, 255), (191, 219, 254), (239, 246, 255)
+MARKER, ACTION_FILL, ACTION_BAR = (254, 240, 138), (254, 252, 232), (234, 179, 8)
+CRIT, CRIT_FILL, CRIT_BAR = (185, 28, 28), (254, 242, 242), (220, 38, 38)
+GOOD = (21, 128, 61)
+# inline emphasis the writer may use; each toggles a style ("b" bold, "act" yellow marker, "crit" red, "good" green)
+MARKS = {"**": "b", "==": "act", "!!": "crit", "++": "good"}
+# the brief's fixed status / decision words get a coloured chip when they fill a table cell: (text, fill)
+CHIPS = {"implemented": (GOOD, (220, 252, 231)), "scale": (GOOD, (220, 252, 231)),
+         "partly implemented": ((180, 83, 9), (254, 243, 199)), "overtaken": ((180, 83, 9), (254, 243, 199)),
+         "hold": ((71, 85, 105), (241, 245, 249)), "hold kept": ((71, 85, 105), (241, 245, 249)),
+         "watch": ((29, 78, 216), (219, 234, 254)), "cannot verify": ((82, 82, 91), (244, 244, 245)),
+         "not implemented": (CRIT, (254, 226, 226)), "reduce": (CRIT, (254, 226, 226)),
+         "pause": (CRIT, (254, 226, 226))}
+
 
 class _Report(FPDF):
-    """A4 report: brand/title header and 'Seleric · title · n/N' footer on every page (the brief layout)."""
+    """A4 report. Page 1 opens with a title band (title 'Brand · Report · Date' splits into its three lines); later
+    pages carry a slim running header; footer 'Seleric · … Page n of N'."""
 
     def __init__(self, title: str) -> None:
         super().__init__(format="A4")
         self.report_title = title
+        parts = [p.strip() for p in title.split("·")]
+        self.brand, self.name, self.when = (parts[0], parts[1], " · ".join(parts[2:])) if len(parts) >= 3 else (
+            "", title, "")
         fonts = _font_dir()
         self.unicode = fonts is not None
         if fonts is not None:
@@ -90,23 +110,43 @@ class _Report(FPDF):
         return value.encode("latin-1", "replace").decode("latin-1")
 
     def header(self) -> None:
-        self.set_font(self.family, "B", 8)
-        self.set_text_color(90, 90, 90)
-        self.set_xy(self.l_margin, 8)
-        self.cell(0, 5, self.text_of(self.report_title.upper()), new_x=XPos.LMARGIN, new_y=YPos.NEXT)
-        self.set_draw_color(200, 200, 200)
-        self.line(self.l_margin, 14, self.w - self.r_margin, 14)
-        self.set_text_color(0, 0, 0)
-        self.set_y(18)
+        if self.page_no() == 1:
+            self.set_fill_color(*BAND)
+            self.rect(0, 0, self.w, 34, "F")
+            self.set_fill_color(*ACCENT)
+            self.rect(0, 34, self.w, 1.2, "F")
+            self.set_xy(self.l_margin, 9)
+            self.set_font(self.family, "B", 8)
+            self.set_text_color(*BAND_SUB)
+            self.cell(0, 4, self.text_of(self.brand.upper()), new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+            self.set_font(self.family, "B", 17)
+            self.set_text_color(255, 255, 255)
+            self.cell(0, 9, self.text_of(self.name), new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+            self.set_font(self.family, "", 9.5)
+            self.set_text_color(*BAND_SUB)
+            self.cell(0, 5, self.text_of(" · ".join(p for p in (self.when, "Prepared by Seleric") if p)))
+            self.set_y(42)
+        else:
+            self.set_xy(self.l_margin, 9)
+            self.set_font(self.family, "B", 7.5)
+            self.set_text_color(*MUTED)
+            self.cell(self.epw * 0.7, 4, self.text_of(" · ".join(p for p in (self.brand.upper(), self.name) if p)))
+            self.cell(0, 4, self.text_of(self.when), align="R")
+            self.set_fill_color(*ACCENT)
+            self.rect(self.l_margin, 14.5, 12, 0.8, "F")
+            self.set_draw_color(*RULE)
+            self.line(self.l_margin + 12, 14.9, self.w - self.r_margin, 14.9)
+            self.set_y(20)
+        self.set_text_color(*INK)
 
     def footer(self) -> None:
         self.set_y(-12)
         self.set_font(self.family, "", 7.5)
-        self.set_text_color(110, 110, 110)
+        self.set_text_color(*MUTED)
         self.cell(0, 5, self.text_of(f"Seleric · {self.report_title}"), align="L")
         self.set_x(self.l_margin)
-        self.cell(0, 5, f"{self.page_no()}/{{nb}}", align="R")
-        self.set_text_color(0, 0, 0)
+        self.cell(0, 5, f"Page {self.page_no()} of {{nb}}", align="R")
+        self.set_text_color(*INK)
 
 
 def _pdf_text(value: str) -> str:
@@ -116,14 +156,144 @@ def _pdf_text(value: str) -> str:
     return value.encode("latin-1", "replace").decode("latin-1")
 
 
-def _write(pdf: _Report, text: str, height: float = 5.6, align: str = "J") -> None:
-    """Write a full-width paragraph. Always reset X — a mid-page cursor made body text stack on the right edge."""
-    text = pdf.text_of(text)
-    if not text:
-        return
-    pdf.set_x(pdf.l_margin)
-    pdf.multi_cell(0, height, text, new_x=XPos.LMARGIN, new_y=YPos.NEXT, wrapmode=WrapMode.WORD, markdown=True,
-                   align=align)
+def _runs(text: str) -> list[tuple[str, frozenset[str]]]:
+    """Text → (piece, styles) runs. A marker that appears an odd number of times is printed as typed."""
+    usable = [m for m in MARKS if text.count(m) and text.count(m) % 2 == 0]
+    out, state, buf, i = [], set(), "", 0
+    while i < len(text):
+        mark = next((m for m in usable if text.startswith(m, i)), None)
+        if mark is None:
+            buf += text[i]
+            i += 1
+            continue
+        if buf:
+            out.append((buf, frozenset(state)))
+        buf, i = "", i + len(mark)
+        state ^= {MARKS[mark]}
+    if buf:
+        out.append((buf, frozenset(state)))
+    return out
+
+
+def _plain(text: str) -> str:
+    for m in MARKS:
+        text = text.replace(m, "")
+    return text
+
+
+def _flow(pdf: _Report, text: str, x0: float, width: float, height: float = 5.1, size: float = 9.5,
+          colour: tuple[int, int, int] = INK, dry: bool = False) -> int:
+    """Left-aligned paragraph with inline styles (bold, yellow marker, red, green), wrapped at spaces. Returns the
+    number of lines; ``dry`` only counts them. shortcut: a single word wider than the line overflows it."""
+    words: list[list[tuple[str, frozenset[str]]]] = [[]]
+    gaps: list[frozenset[str]] = []  # style of the space after each word (a marked phrase keeps its spaces marked)
+    for piece, style in _runs(pdf.text_of(text)):
+        for k, part in enumerate(piece.split(" ")):
+            if k:
+                gaps.append(style)
+                words.append([])
+            if part:
+                words[-1].append((part, style))
+    pairs = [(w, gaps[i] if i < len(gaps) else frozenset()) for i, w in enumerate(words) if w]
+
+    def font(style: frozenset[str]) -> None:
+        pdf.set_font(pdf.family, "B" if style & {"b", "act", "crit", "good"} else "", size)
+
+    def wide(word: list[tuple[str, frozenset[str]]]) -> float:
+        total = 0.0
+        for part, style in word:
+            font(style)
+            total += pdf.get_string_width(part)
+        return total
+
+    pdf.set_font(pdf.family, "", size)
+    space = pdf.get_string_width(" ")
+    if not dry and pdf.get_y() + height > pdf.page_break_trigger:  # cell() would break the page behind our back
+        pdf.add_page()
+    x, y, lines = x0, pdf.get_y(), 1
+    margin, pdf.c_margin = pdf.c_margin, 0  # words sit edge to edge; cell padding would shift each one
+    for n, (word, gap) in enumerate(pairs):
+        if x > x0 and x + wide(word) > x0 + width:
+            x, y, lines = x0, y + height, lines + 1
+            if not dry and y + height > pdf.page_break_trigger:
+                pdf.add_page()
+                y = pdf.get_y()
+        for part, style in word:
+            font(style)
+            w = pdf.get_string_width(part)
+            if not dry:
+                pdf.set_text_color(*(CRIT if "crit" in style else GOOD if "good" in style else colour))
+                pdf.set_fill_color(*MARKER)
+                pdf.set_xy(x, y)
+                pdf.cell(w, height, part, fill="act" in style)
+            x += w
+        nxt = pairs[n + 1][0][0][1] if n + 1 < len(pairs) else frozenset()
+        if not dry and "act" in gap and "act" in nxt and x + space <= x0 + width:
+            pdf.set_xy(x, y)
+            pdf.cell(space, height, "", fill=True)
+        x += space
+    pdf.c_margin = margin
+    if not dry:
+        pdf.set_text_color(*INK)
+        pdf.set_xy(pdf.l_margin, y + height)
+    return lines
+
+
+def _write(pdf: _Report, text: str, height: float = 5.1, size: float = 9.5,
+           colour: tuple[int, int, int] = INK) -> None:
+    if text:
+        _flow(pdf, text, pdf.l_margin, pdf.epw, height, size, colour)
+
+
+def _heading(pdf: _Report, text: str, level: int) -> None:
+    text = pdf.text_of(_plain(text))
+    if level >= 3:
+        pdf.ln(2)
+        pdf.set_font(pdf.family, "B", 9)
+        pdf.set_text_color(*ACCENT)
+        pdf.multi_cell(0, 6, text.upper(), new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+        pdf.ln(0.5)
+    else:
+        if pdf.get_y() > pdf.page_break_trigger - 40:  # never strand a heading at the foot of a page
+            pdf.add_page()
+        pdf.ln(2)
+        y = pdf.get_y()
+        pdf.set_fill_color(*ACCENT)
+        pdf.rect(pdf.l_margin, y + 1, 1.6, 6.2, "F")
+        pdf.set_xy(pdf.l_margin + 4, y)
+        pdf.set_font(pdf.family, "B", 15 if level == 1 else 13.5)
+        pdf.set_text_color(*INK)
+        pdf.multi_cell(0, 8, text, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+        pdf.ln(0.5)
+    pdf.set_text_color(*INK)
+
+
+def _callout(pdf: _Report, text: str, fill: tuple[int, int, int], bar: tuple[int, int, int]) -> None:
+    """A tinted box with a coloured left bar: the page's decision line (yellow action, red critical, blue info)."""
+    pad = 6
+    height = _flow(pdf, text, 0, pdf.epw - pad - 4, dry=True) * 5.1 + 6
+    pdf.ln(1)
+    if pdf.get_y() + height > pdf.page_break_trigger:
+        pdf.add_page()
+    y = pdf.get_y()
+    pdf.set_fill_color(*fill)
+    pdf.rect(pdf.l_margin, y, pdf.epw, height, "F")
+    pdf.set_fill_color(*bar)
+    pdf.rect(pdf.l_margin, y, 1.4, height, "F")
+    pdf.set_y(y + 3)
+    _flow(pdf, text, pdf.l_margin + pad, pdf.epw - pad - 4)
+    pdf.set_y(y + height + 2)
+
+
+def _bullet(pdf: _Report, text: str) -> None:
+    y = pdf.get_y()
+    if y + 5.1 > pdf.page_break_trigger:
+        pdf.add_page()
+        y = pdf.get_y()
+    pdf.set_fill_color(*ACCENT)
+    pdf.ellipse(pdf.l_margin + 1.2, y + 1.9, 1.5, 1.5, "F")
+    _flow(pdf, text, pdf.l_margin + 5, pdf.epw - 5)
+    pdf.ln(0.6)
 
 
 def _cells(line: str) -> list[str]:
@@ -132,9 +302,44 @@ def _cells(line: str) -> list[str]:
 
 def _numeric(cell: str) -> bool:
     """A figure cell (₹1,234 / 12.5% / −₹687 / —) is right-aligned like the briefs' number columns."""
-    stripped = cell.replace("*", "").strip()
+    stripped = _plain(cell).strip()
     return stripped in ("—", "-", "–") or (any(ch.isdigit() for ch in stripped)
                                            and not any(ch.isalpha() for ch in stripped.replace("x", "")))
+
+
+def _whole(cell: str) -> str | None:
+    """The style of a cell wrapped whole in one marker ('!!57.1%!!' → 'crit'), else None."""
+    c = cell.strip()
+    return next((MARKS[m] for m in MARKS if len(c) > 4 and c.startswith(m) and c.endswith(m)
+                 and c.count(m) == 2 and MARKS[m] != "b"), None)
+
+
+def _tiles(pdf: _Report, head: list[str], values: list[str]) -> None:
+    """A one-row figures table (the KPI line) as cards; a marked value colours its card."""
+    n, gap = len(head), 2.5
+    w = (pdf.epw - gap * (n - 1)) / n
+    if pdf.get_y() + 24 > pdf.page_break_trigger:
+        pdf.add_page()
+    y = pdf.get_y() + 1
+    for i, (label, value) in enumerate(zip(head, values)):
+        kind = _whole(value)
+        x = pdf.l_margin + i * (w + gap)
+        pdf.set_fill_color(*({"crit": CRIT_FILL, "act": ACTION_FILL}.get(kind, TILE_FILL)))
+        pdf.set_draw_color(*TILE_LINE)
+        pdf.set_line_width(0.25)
+        pdf.rect(x, y, w, 19, "DF")
+        pdf.set_fill_color(*({"crit": CRIT_BAR, "act": ACTION_BAR, "good": GOOD}.get(kind, ACCENT)))
+        pdf.rect(x, y, w, 0.9, "F")
+        pdf.set_xy(x + 2, y + 3)
+        pdf.set_font(pdf.family, "", 6.6)
+        pdf.set_text_color(*MUTED)
+        pdf.multi_cell(w - 4, 3, pdf.text_of(_plain(label)), new_x=XPos.LEFT, new_y=YPos.NEXT, align="L")
+        pdf.set_xy(x + 2, y + 11)
+        pdf.set_font(pdf.family, "B", 12 if n <= 6 else 11)
+        pdf.set_text_color(*({"crit": CRIT, "good": GOOD}.get(kind, INK)))
+        pdf.cell(w - 4, 6, pdf.text_of(_plain(value)))
+    pdf.set_text_color(*INK)
+    pdf.set_y(y + 23)
 
 
 def _table(pdf: _Report, lines: list[str]) -> None:
@@ -143,78 +348,102 @@ def _table(pdf: _Report, lines: list[str]) -> None:
         return
     ncol = max(len(r) for r in rows)
     rows = [r + [""] * (ncol - len(r)) for r in rows]
+    if len(rows) == 2 and 2 <= ncol <= 7 and all(c and _numeric(c) for c in rows[1]):
+        _tiles(pdf, rows[0], rows[1])
+        return
     align = ["RIGHT" if i and all(_numeric(r[i]) for r in rows[1:] if r[i]) else "LEFT" for i in range(ncol)]
-    size = 8.5 if ncol <= 6 else 7.5 if ncol <= 8 else 6.5
+    size = 8.2 if ncol <= 6 else 7.4 if ncol <= 8 else 6.5
     pdf.set_font(pdf.family, "B", size)  # bold: the widest a word gets (headings)
     # A column is never narrower than its longest word ("₹26,554" or "Orders" must not split); the rest of the page
     # width goes by the longest cell, capped so one long name cannot squeeze the figures.
-    floor = [max(pdf.get_string_width(pdf.text_of(w)) for r in rows for w in (r[i].replace("*", "").split() or [""])) + 4
+    floor = [max(pdf.get_string_width(pdf.text_of(w)) for r in rows for w in (_plain(r[i]).split() or [""])) + 4
              for i in range(ncol)]
-    weight = [min(max(len(r[i].replace("*", "")) for r in rows), 38) + 3 for i in range(ncol)]
-    page = pdf.w - pdf.l_margin - pdf.r_margin
+    weight = [min(max(len(_plain(r[i])) for r in rows), 38) + 3 for i in range(ncol)]
+    page = pdf.epw
     widths = [page * w / sum(weight) for w in weight]
     short = sum(max(f - w, 0) for f, w in zip(floor, widths))
     slack = sum(max(w - f, 0) for f, w in zip(floor, widths))
     if short and slack:  # take the shortfall from columns with room, in proportion to their room
         widths = [f if w < f else w - (w - f) * min(short / slack, 1) for f, w in zip(floor, widths)]
-    if sum(widths) > page:  # long unbreakable words (campaign names) overflow: fit the page, the longest may wrap
-        widths = [w * page / sum(widths) for w in widths]
+    while sum(widths) > page + 0.1:  # still too wide: the widest text column gives way (names wrap, figures never)
+        k = max([c for c in range(ncol) if align[c] == "LEFT"] or range(ncol), key=lambda c: widths[c])
+        widths[k] -= min(sum(widths) - page, widths[k] * 0.5)
+    pdf.set_fill_color(255, 255, 255)  # rows without zebra fill would take the last colour set
     pdf.set_font(pdf.family, "", size)
+    pdf.set_text_color(*INK)
+    pdf.set_draw_color(*RULE)
+    pdf.set_line_width(0.2)
     pdf.set_x(pdf.l_margin)
-    with pdf.table(col_widths=widths, width=sum(widths), text_align=align, borders_layout="HORIZONTAL_LINES", line_height=5.4,
-                   headings_style=_HEAD, cell_fill_color=(246, 246, 246), cell_fill_mode="ROWS",
-                   markdown=True, padding=(1.2, 1.5)) as table:
-        for r in rows:
+    head = FontFace(emphasis="BOLD", color=(255, 255, 255), fill_color=HEAD_FILL)
+    with pdf.table(col_widths=widths, width=sum(widths), text_align=align, borders_layout="HORIZONTAL_LINES",
+                   line_height=5.2, headings_style=head, cell_fill_color=ZEBRA, cell_fill_mode="ROWS",
+                   markdown=True, padding=(1.4, 1.8)) as table:
+        for ri, r in enumerate(rows):
             row = table.row()
-            for c in r:
-                row.cell(pdf.text_of(c))
+            for ci, c in enumerate(r):
+                kind, chip = _whole(c), CHIPS.get(_plain(c).strip().casefold()) if ri else None
+                text = pdf.text_of(_plain(c) if kind else c.replace("==", "").replace("!!", "").replace("++", ""))
+                if chip:
+                    row.cell(text, style=FontFace(emphasis="BOLD", color=chip[0], fill_color=chip[1]))
+                elif ri and kind:
+                    row.cell(text, style=FontFace(emphasis="BOLD", color={"crit": CRIT, "good": GOOD}.get(kind, INK),
+                                                  fill_color=MARKER if kind == "act" else None))
+                elif ri and ci == 0:
+                    row.cell(text, style=FontFace(emphasis="BOLD"))
+                else:
+                    row.cell(text)
     pdf.ln(3)
 
 
 def markdown_to_pdf(title: str, body: str) -> bytes:
-    """Markdown → A4 report PDF: headings, paragraphs with **bold**, bullets, real pipe tables, ``---`` = new page.
+    """Markdown → A4 report PDF: headings, paragraphs, bullets, real pipe tables, ``---`` = new page. Inline
+    ==action== (yellow marker), !!critical!! (red), ++on track++ (green), **bold**. A paragraph opening with ==, !!
+    or ** is the page's call-out box; the first paragraph under a heading is its basis note (small, grey).
     No fixed sections: the caller's markdown decides the outline."""
     title = (title or "").strip() or "Report"
     pdf = _Report(title)
-    pdf.set_margins(15, 15, 15)
-    pdf.set_auto_page_break(auto=True, margin=16)
+    pdf.set_margins(16, 16, 16)
+    pdf.set_auto_page_break(auto=True, margin=18)
     pdf.add_page()
-    pdf.set_font(pdf.family, "B", 17)
-    _write(pdf, title, 8)
-    pdf.ln(2)
-    pdf.set_font(pdf.family, size=10)
     # a quoted block ("> | a | b |") is printed as its content: models quote copied tables
-    body = (body or "").replace("\r\n", "\n").replace("\u200b", "").replace("\ufeff", "")
+    body = (body or "").replace("\r\n", "\n").replace("​", "").replace("﻿", "")
     lines = [ln.lstrip()[1:].lstrip() if ln.lstrip().startswith(">") else ln for ln in body.split("\n")]
-    i = 0
+    i, note = 0, False
     while i < len(lines):
-        line = lines[i].rstrip()
-        stripped = line.strip()
+        stripped = lines[i].strip()
         if stripped.startswith("|"):
             j = i
             while j < len(lines) and lines[j].strip().startswith("|"):
                 j += 1
             _table(pdf, lines[i:j])
-            pdf.set_font(pdf.family, size=10)
-            i = j
+            i, note = j, False
             continue
         i += 1
         if not stripped:
-            pdf.ln(2.5)
+            pdf.ln(1.5)
         elif set(stripped) <= set("-") and len(stripped) >= 3:
-            if pdf.get_y() > 45:  # a section that spilled a line onto a fresh page keeps the next one there
+            if pdf.get_y() > 50:  # a section that spilled a line onto a fresh page keeps the next one there
                 pdf.add_page()
         elif stripped.startswith("#"):
             level = len(stripped) - len(stripped.lstrip("#"))
-            size, gap = {1: (15, 7.5), 2: (13, 7)}.get(level, (11, 6))
-            pdf.ln(1.5)
-            pdf.set_font(pdf.family, "B", size)
-            _write(pdf, stripped.lstrip("#").strip().replace("**", ""), gap)
-            pdf.set_font(pdf.family, size=10)
+            _heading(pdf, stripped.lstrip("#").strip(), level)
+            note = level <= 2
         elif stripped.startswith(("- ", "* ")):
-            _write(pdf, f"  •  {stripped[2:].strip()}", align="L")  # justified wraps stretch the bullet indent
+            _bullet(pdf, stripped[2:].strip())
+            note = False
+        elif note or stripped.startswith("**How to read"):
+            _write(pdf, stripped, 4.3, 8, MUTED)
+            pdf.ln(1.5)
+            note = False
+        elif stripped.startswith("!!"):
+            _callout(pdf, stripped, CRIT_FILL, CRIT_BAR)
+        elif stripped.startswith("=="):
+            _callout(pdf, stripped, ACTION_FILL, ACTION_BAR)
+        elif stripped.startswith("**"):
+            _callout(pdf, stripped, INFO_FILL, ACCENT)
         else:
             _write(pdf, stripped)
+            pdf.ln(0.8)
     out = pdf.output()
     return out if isinstance(out, (bytes, bytearray)) else bytes(out)
 
@@ -229,6 +458,8 @@ def build_report_tools(state: TurnState) -> list[Any]:
         ``title`` is the document title / file stem. ``body_markdown`` is the full body you want in the PDF
         (follow the operator's format document or schedule task — do not invent a fixed outline). Call after
         figures are computed with run_python / data tools. The email or chat delivery attaches files this run built.
+        Colour by meaning, sparingly: ==action to take== (yellow marker), !!critical figure or action!! (red),
+        ++on track++ (green); a whole table cell may be wrapped too. A paragraph opening with == or !! is boxed.
         """
         del ctx  # figures already baked into body_markdown by the model
         name = f"{_slug(title, 'report')}.pdf"

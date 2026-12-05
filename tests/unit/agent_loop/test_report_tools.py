@@ -38,7 +38,7 @@ def test_markdown_to_pdf_keeps_body_under_headings_not_right_margin(tmp_path) ->
     path.write_bytes(markdown_to_pdf("Tilting Heads - Hourly Meta execution brief", body))
     text = subprocess.check_output(["pdftotext", "-layout", str(path), "-"], text=True)
     # Body must sit under the heading, not as orphan fragments on the far right.
-    assert "Where today sits" in text and "Live Meta delivery is normal" in text
+    assert "Where today sits" in text and "delivery is normal" in text
     assert "Seven-day trend" in text and "spend fell 19.9%" in text
     # Broken layout left ~40 spaces then a mid-word fragment (e.g. "convertin").
     import re
@@ -58,7 +58,7 @@ def test_markdown_to_pdf_tables_rupees_and_page_breaks(tmp_path) -> None:
     pages = text.split("\f")
     assert "₹1,28,853" in pages[0] and "Seasonal PMax" in pages[0] and "₹31,200" in pages[0]
     assert "|" not in pages[0].replace("Seleric ·", "")  # a real table, not pipe text
-    assert "Funnel" in pages[1] and "2/2" in pages[1]
+    assert "Funnel" in pages[1] and "Page 2 of 2" in pages[1]
 
 
 @pytest.mark.asyncio
@@ -184,3 +184,22 @@ def test_markdown_to_pdf_wide_table_with_long_names_fits_the_page() -> None:
     row = ("| TH-487-COMFYCLIMBSTAIRS-25NOV-WITH-A-VERY-LONG-SUFFIX | no change in budget or status | 15:00–15:44 (first 44 "
            "min; baselines pro-rated) | ₹87 | -39% | — | 6 · 4.11% · ₹14 | 0 (0.4) | ₹0 | — |")
     assert markdown_to_pdf("T", head + "\n" + row)
+
+
+def test_markdown_to_pdf_meaning_markers_are_styled_not_printed(tmp_path) -> None:
+    import subprocess
+    from pathlib import Path
+
+    from seleric_swarm.agent.report_tools import _runs
+
+    assert _runs("a ==act== !!x!! ++ok++ **b**") == [("a ", frozenset()), ("act", {"act"}), (" ", frozenset()),
+                                                     ("x", {"crit"}), (" ", frozenset()), ("ok", {"good"}),
+                                                     (" ", frozenset()), ("b", {"b"})]
+    assert _runs("C++ stays") == [("C++ stays", frozenset())]  # an unpaired marker prints as typed
+    body = ("==Hold increases.== Spend over limit by !!₹590!!.\n\n| Gross sales | Spend ratio |\n|---:|---:|\n"
+            "| ₹48,544 | !!41.2%!! |\n\n| Campaign | Status | Next |\n|---|---|---|\n| CrabDash | Overtaken | ==Verify== |\n")
+    path = Path(tmp_path) / "m.pdf"
+    path.write_bytes(markdown_to_pdf("Brand · Brief · Saturday", body))
+    text = subprocess.check_output(["pdftotext", "-layout", str(path), "-"], text=True)
+    assert "Hold increases." in text and "₹590" in text and "41.2%" in text and "Verify" in text
+    assert "==" not in text and "!!" not in text
