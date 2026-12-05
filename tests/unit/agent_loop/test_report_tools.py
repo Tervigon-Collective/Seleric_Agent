@@ -72,6 +72,20 @@ async def test_build_report_pdf_stores_attachment_on_turn_state() -> None:
 
 
 @pytest.mark.asyncio
+async def test_build_report_pdf_saves_a_local_copy_only_when_the_env_names_a_folder(tmp_path, monkeypatch) -> None:
+    state = TurnState()
+    tool = next(t for t in build_report_tools(state) if t.__name__ == "build_report_pdf")
+    monkeypatch.delenv("REPORT_PDF_SAVE_DIR", raising=False)
+    await tool(SimpleNamespace(deps=SimpleNamespace()), title="Brief", body_markdown="# A")
+    monkeypatch.setenv("REPORT_PDF_SAVE_DIR", str(tmp_path / "pdfs"))
+    out = await tool(SimpleNamespace(deps=SimpleNamespace()), title="Brief", body_markdown="# A")
+    saved = list((tmp_path / "pdfs").iterdir())
+    assert out.success and len(saved) == 1 and saved[0].name.endswith("-Brief.pdf") and saved[0].read_bytes()[:4] == b"%PDF"
+    monkeypatch.setenv("REPORT_PDF_SAVE_DIR", "/proc/no-such-dir")  # unwritable: the report still succeeds
+    assert (await tool(SimpleNamespace(deps=SimpleNamespace()), title="Brief", body_markdown="# A")).success
+
+
+@pytest.mark.asyncio
 async def test_build_report_xlsx_refuses_missing_query_ids(monkeypatch: pytest.MonkeyPatch) -> None:
     state = TurnState()
     tool = next(t for t in build_report_tools(state) if t.__name__ == "build_report_xlsx")

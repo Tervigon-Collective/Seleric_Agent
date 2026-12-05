@@ -45,6 +45,39 @@ class ContactBook:
     def load(cls, path: Path) -> ContactBook:
         return cls.from_dict(yaml.safe_load(path.read_text(encoding="utf-8")) or {})
 
+    def to_dict(self) -> dict[str, Any]:
+        """What the contacts file stores. Allowed domains come from settings, not this file."""
+        return {
+            "contacts": [{"name": c.name, "email": c.email} for c in self.contacts],
+            "groups": {k: list(v) for k, v in self.groups.items()},
+        }
+
+    def save(self, path: Path) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            "# Trusted email contacts for session emails. A name that is not here is never turned into an address:\n"
+            "# the agent asks the user instead. Explicit, well-formed addresses are accepted without being listed.\n"
+            + yaml.safe_dump(self.to_dict(), sort_keys=False, allow_unicode=True),
+            encoding="utf-8",
+        )
+
+    def with_contact(self, name: str, email: str) -> ContactBook:
+        """Add or replace by email. Name and address are normalised; invalid address raises ValueError."""
+        name, email = name.strip(), email.strip().lower()
+        if not name:
+            raise ValueError("contact name is required")
+        if not _ADDRESS.match(email):
+            raise ValueError(f"'{email}' is not a valid email address")
+        others = [c for c in self.contacts if c.email != email]
+        return ContactBook(others + [Contact(name, email)], dict(self.groups), self.allowed_domains)
+
+    def without_email(self, email: str) -> ContactBook:
+        address = email.strip().lower()
+        kept = [c for c in self.contacts if c.email != address]
+        if len(kept) == len(self.contacts):
+            raise KeyError(address)
+        return ContactBook(kept, dict(self.groups), self.allowed_domains)
+
 
 def resolve(ref: str, book: ContactBook) -> Resolved | Clarify:
     ref = ref.strip()

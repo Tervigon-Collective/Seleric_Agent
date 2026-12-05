@@ -358,7 +358,10 @@ def _campaign_id_from_key(key: str) -> str | None:
 
 
 def calls_from_report(proposal: dict[str, Any], campaign_id: str) -> list[dict[str, Any]]:
-    """Budget/status report proposals → one Meta write call. Budgets in the report are rupees; Meta wants paise."""
+    """Budget/status report proposals → one Meta write call. Budgets in the report are rupees; Meta wants paise.
+
+    A proposed budget of ₹0 is a pause (Meta refuses a zero daily budget); the brief writes it that way.
+    """
     field = " ".join(str(proposal.get("field") or "").casefold().split())
     proposed = proposal.get("proposed")
     if field in ("daily budget", "lifetime budget"):
@@ -368,8 +371,8 @@ def calls_from_report(proposal: dict[str, Any], campaign_id: str) -> list[dict[s
             paise = int(round(float(proposed) * 100))
         except (TypeError, ValueError) as exc:
             raise ProposalError(f"proposed budget is not a number: {proposed!r}") from exc
-        if paise <= 0:
-            raise ProposalError("proposed budget must be greater than zero")
+        if paise <= 0:  # ₹0 / negative = pause; Meta will not take a zero budget
+            return [{"tool": "meta_campaigns_set_status", "arguments": {"campaign_id": campaign_id, "status": "PAUSED"}}]
         arg = "daily_budget" if field.startswith("daily") else "lifetime_budget"
         return [{"tool": "meta_campaigns_update_budget", "arguments": {"campaign_id": campaign_id, arg: paise}}]
     if field == "status":
@@ -387,8 +390,14 @@ def calls_from_report(proposal: dict[str, Any], campaign_id: str) -> list[dict[s
     raise ProposalError(f"only daily budget, lifetime budget, or status can be applied from a report (got {field or 'blank'})")
 
 
-async def resolve_campaign_id(client: Any, account_id: str, entity: str) -> str:
-    """Live Meta campaign id for a report entity name (same matcher as decision tracking)."""
+def _pause_call(calls: list[dict[str, Any]]) -> bool:
+    """True when the only change is setting a campaign to PAUSED (incl. a ₹0 budget mapped that way)."""
+    return (len(calls) == 1 and calls[0].get("tool") == "meta_campaigns_set_status"
+            and str((calls[0].get("arguments") or {}).get("status") or "").upper() == "PAUSED")
+
+
+async def resolve_campaign(client: Any, account_id: str, entity: str) -> dict[str, Any]:
+    """Live Meta campaign row (id, status, …) for a report entity name (same matcher as decision tracking)."""
     from seleric_swarm.services.bots.schedule import _row_key
     from seleric_swarm.services.bots.tracking import matched
 
@@ -399,20 +408,29 @@ async def resolve_campaign_id(client: Any, account_id: str, entity: str) -> str:
     if env.get("success") is False or env.get("error"):
         err = env.get("error") or {}
         raise ProposalError(f"could not list Meta campaigns: {err.get('message') or err.get('code') or env}")
-    data = env.get("data") if isinstance(env.get("data"), list) else []
-    names = {_row_key(r): str(r.get("name") or "") for r in data if isinstance(r, dict)}
+    data = [r for r in (env.get("data") if isinstance(env.get("data"), list) else []) if isinstance(r, dict)]
+    names = {_row_key(r): str(r.get("name") or "") for r in data}
     key = matched(entity, names)
     if not key:
         raise ProposalError(f"no Meta campaign matched {entity!r}; check the name or file the change with propose_ad_change")
     cid = _campaign_id_from_key(key)
     if not cid:
         raise ProposalError(f"matched {entity!r} but could not read its campaign id")
-    return cid
+    row = next((r for r in data if str(r.get("id") or "") == cid), None) or {}
+    return {"id": cid, "status": str(row.get("status") or row.get("effective_status") or "").upper(), "name": row.get("name")}
+
+
+async def resolve_campaign_id(client: Any, account_id: str, entity: str) -> str:
+    """Live Meta campaign id for a report entity name (same matcher as decision tracking)."""
+    return (await resolve_campaign(client, account_id, entity))["id"]
 
 
 async def approve_report_proposal(client: Any, bot: dict[str, Any], run: dict[str, Any], index: int, approver: str,
                                   account_id: str) -> dict[str, Any]:
-    """Approve the decision at report.proposals[index]: reuse a pending request, or file from the report then approve."""
+    """Approve the decision at report.proposals[index]: reuse a pending request, or file from the report then approve.
+
+    A pause that is already live on Meta is recorded as executed without another write.
+    """
     from seleric_swarm.services.live_monitor import actions
 
     who = check_approver(approver)
@@ -428,13 +446,27 @@ async def approve_report_proposal(client: Any, bot: dict[str, Any], run: dict[st
         entity = str(proposal.get("entity") or "").strip()
         if not entity:
             raise ProposalError("this proposal has no campaign name to resolve")
-        campaign_id = await resolve_campaign_id(client, account_id, entity)
+        live = await resolve_campaign(client, account_id, entity)
+        campaign_id = live["id"]
         calls = calls_from_report(proposal, campaign_id)
         field = str(proposal.get("field") or "value")
         cur, prop = proposal.get("current"), proposal.get("proposed")
-        summary = (f"{'Cut' if (cur is not None and prop is not None and prop < cur) else 'Set'} {entity} {field}"
-                   + (f" ₹{cur:,.0f} → ₹{prop:,.0f}" if isinstance(cur, (int, float)) and isinstance(prop, (int, float))
-                      else f" → {prop}" if prop is not None else ""))
+        if _pause_call(calls):
+            summary = f"Pause {entity}"
+        else:
+            summary = (f"{'Cut' if (cur is not None and prop is not None and prop < cur) else 'Set'} {entity} {field}"
+                       + (f" ₹{cur:,.0f} → ₹{prop:,.0f}" if isinstance(cur, (int, float)) and isinstance(prop, (int, float))
+                          else f" → {prop}" if prop is not None else ""))
+        # Already paused on Meta: nothing to run; treat Approve as done so Needs you can clear.
+        if _pause_call(calls) and live["status"] == "PAUSED":
+            out = {"status": "executed", "summary": summary, "error": None, "already": True,
+                   "message": f"{entity} is already paused on Meta; nothing to change."}
+            with store.engine().begin() as conn:
+                store.add_activity(conn, run["run_id"], bot["bot_id"], kind="note", tool="approve_ad_change",
+                                   target=campaign_id, outcome="completed", scope="meta_ads:write",
+                                   decision=f"approved by {who} (already paused)",
+                                   summary=out["message"], detail=out)
+            return out
         reason = str(proposal.get("reason") or proposal.get("condition") or "Approved from the Needs action card.")
         filed = await propose(client, bot, run["run_id"], account_id, calls, summary[:300], reason[:1000],
                               requested_by=f"approve-report:{who}")

@@ -57,6 +57,11 @@ def test_a_target_that_moved_or_cannot_be_read_is_not_touched(monkeypatch, live)
     assert run(monkeypatch, live=live) == (409, 0, ["executing", "expired"])
 
 
+def test_already_at_the_desired_value_is_executed_without_a_write(monkeypatch):
+    """Someone else already paused / cut: live shows the change, not the previewed current — done, no Meta write."""
+    assert run(monkeypatch, live=["80", "80"]) == ("executed", 0, ["executing", "executed"])
+
+
 @pytest.mark.parametrize(("after", "replay", "result"), [
     ("80", {"success": True}, ("executed", 2)),  # the value shows and the platform has the result
     ("80", {"success": False}, ("unconfirmed", 2)),  # the value alone is not enough: someone else may have set it

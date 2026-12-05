@@ -164,6 +164,15 @@ def test_calls_from_report_budget_in_paise():
     assert out == [{"tool": "meta_campaigns_update_budget", "arguments": {"campaign_id": "camp_1", "daily_budget": 240000}}]
 
 
+def test_calls_from_report_zero_budget_is_a_pause():
+    """Campaign briefs write pause as ₹0; Meta refuses a zero budget, so Approve maps it to set_status PAUSED."""
+    out = proposals.calls_from_report(
+        {"entity": "TH-284-CRABDASH TOY-1DEC", "field": "daily budget", "current": 4000, "proposed": 0,
+         "condition": "", "reason": "Spend ratio exceeded the limit"}, "camp_crab")
+    assert out == [{"tool": "meta_campaigns_set_status", "arguments": {"campaign_id": "camp_crab", "status": "PAUSED"}}]
+    assert proposals._pause_call(out) is True
+
+
 def test_calls_from_report_status_from_reason():
     out = proposals.calls_from_report(
         {"entity": "TH-1", "field": "status", "current": None, "proposed": None, "condition": "", "reason": "Pause it"},
@@ -175,6 +184,49 @@ def test_calls_from_report_rejects_unknown_field():
     with pytest.raises(ProposalError, match="only daily budget"):
         proposals.calls_from_report(
             {"entity": "TH-1", "field": "bid", "current": 1, "proposed": 2, "condition": "", "reason": ""}, "1")
+
+
+@pytest.mark.asyncio
+async def test_approve_report_already_paused_skips_meta(monkeypatch):
+    """Needs-you pause when the campaign is already PAUSED: executed, no propose/approve write."""
+    monkeypatch.setenv("ADS_APPROVERS", "a@x.com")
+    calls = {"propose": 0, "approve": 0}
+
+    async def resolve(client, account_id, entity):
+        return {"id": "c1", "status": "PAUSED", "name": entity}
+
+    async def propose(*_a, **_k):
+        calls["propose"] += 1
+        return {}
+
+    async def approve(*_a, **_k):
+        calls["approve"] += 1
+        return {"status": "executed"}
+
+    class FakeConn:
+        def __enter__(self): return self
+        def __exit__(self, *a): pass
+        def execute(self, *a, **k):
+            m = type("M", (), {"mappings": lambda self: type("F", (), {"first": lambda self: None})()})()
+            return m
+
+    class FakeEngine:
+        def begin(self): return FakeConn()
+
+    monkeypatch.setattr(proposals, "resolve_campaign", resolve)
+    monkeypatch.setattr(proposals, "propose", propose)
+    monkeypatch.setattr(proposals, "match_pending", lambda *a, **k: None)
+    monkeypatch.setattr("seleric_swarm.services.live_monitor.actions.approve", approve)
+    monkeypatch.setattr(store, "engine", FakeEngine)
+    monkeypatch.setattr(store, "add_activity", lambda *a, **k: None)
+
+    bot = {"bot_id": "bot_1", "name": "Campaign Execution", "limits": {"max_pending_proposals": 5}}
+    run = {"run_id": "run_1", "report": {"proposals": [
+        {"entity": "TH-284-CRABDASH TOY-1DEC", "field": "status", "current": None, "proposed": None,
+         "condition": "", "reason": "Review the proposed pause for approval"}]}}
+    out = await proposals.approve_report_proposal(None, bot, run, 0, "a@x.com", "act_1")
+    assert out["status"] == "executed" and out.get("already") is True
+    assert calls == {"propose": 0, "approve": 0}
 
 
 def test_auto_apply_on():

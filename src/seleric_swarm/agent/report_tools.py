@@ -6,8 +6,12 @@ No fixed report outline: the caller supplies title + body markdown or query ids.
 
 from __future__ import annotations
 
+import logging
+import os
 import re
 from contextvars import ContextVar
+from datetime import datetime
+from zoneinfo import ZoneInfo
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +27,21 @@ from seleric_swarm.mail.excel import build_workbook
 from seleric_swarm.mail.send import Attachment
 
 _SAFE = re.compile(r"[^A-Za-z0-9._-]+")
+log = logging.getLogger(__name__)
+
+
+def save_local_copy(name: str, content: bytes) -> None:
+    """D-272: keep a timestamped copy of each built PDF in REPORT_PDF_SAVE_DIR for analysis (unset or blank = off).
+    The emailed attachment is the deliverable; a failed copy is logged, never fails the report."""
+    folder = os.getenv("REPORT_PDF_SAVE_DIR", "").strip()
+    if not folder:
+        return
+    try:
+        path = Path(folder) / f"{datetime.now(ZoneInfo("Asia/Kolkata")):%Y%m%d-%H%M%S}-{name}"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+    except OSError:
+        log.warning("report PDF local copy failed: %s", name, exc_info=True)
 PDF_MIME = "application/pdf"
 XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 _HEAD = FontFace(emphasis="BOLD", fill_color=(228, 232, 238))
@@ -228,6 +247,7 @@ def build_report_tools(state: TurnState) -> list[Any]:
         if not content:
             return ToolResult(success=False, retryable=True, error_code="REPORT_PDF", summary="PDF builder returned empty bytes.")
         _store(Attachment(name, content, PDF_MIME))
+        save_local_copy(name, content)
         return ToolResult(success=True, summary=f"PDF ready ({name}, {len(content)} bytes). Delivery will attach it.")
 
     async def build_report_xlsx(ctx: RunContext[SelericDeps], title: str, query_ids: list[str]) -> ToolResult:

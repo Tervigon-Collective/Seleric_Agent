@@ -208,6 +208,47 @@ async def _read_back(client: McpClient, calls: list[dict[str, Any]], results: li
     return True
 
 
+def _kind_for_tool(tool: str) -> str | None:
+    if "campaign" in tool:
+        return "campaign"
+    if "adset" in tool:
+        return "adset"
+    if tool.startswith("meta_ads_") or tool.startswith("ads_"):
+        return "ad"
+    return None
+
+
+async def _already_shows(client: McpClient, calls: list[dict[str, Any]]) -> bool:
+    """True when every call's status/budget already shows on Meta (e.g. already paused) — nothing left to write.
+
+    Creates and from_steps chains are not checkable this way; those still go through the write path.
+    """
+    want: dict[tuple[str, str], dict[str, str]] = {}
+    account = None
+    for call in calls:
+        if call.get("from_steps") or str(call.get("tool") or "").endswith("_create"):
+            return False
+        kind = _kind_for_tool(str(call.get("tool") or ""))
+        args = call.get("arguments") or {}
+        if kind is None or not args.get(_ID_ARG[kind]):
+            return False
+        fields = {k: str(args[k]) for k in _CHECKED if args.get(k) is not None}
+        if not fields:
+            return False
+        want[(kind, str(args[_ID_ARG[kind]]))] = fields
+        account = args.get("account_id") or account
+    if not want:
+        return False
+    for (kind, eid), fields in want.items():
+        try:
+            live = (await client.call(_GET_TOOL[kind], {_ID_ARG[kind]: eid, "account_id": account})).get("entity") or {}
+        except Exception:
+            return False
+        if str(live.get("id")) != eid or any(str(live.get(k)) != v for k, v in fields.items()):
+            return False
+    return True
+
+
 def _set_status(request_id: str, status: str) -> None:
     with store.engine().begin() as conn:
         conn.execute(text("UPDATE monitor.live_action_requests SET status = :s WHERE request_id = :r"), {"s": status, "r": request_id})
@@ -244,9 +285,38 @@ async def approve(client: McpClient | None, request_id: str, user: str, bot_id: 
     if read:
         same = await _matches(client, read, plan["current"], plan["change"])
         if not same:
+            # Live already shows the desired change (e.g. already paused) — treat as done, do not write again.
+            already = await _matches(client, read, plan["change"], plan["change"])
+            if already is True:
+                note = f"{plan['summary']}: already on Meta"
+                entity = ((finding or {}).get("diagnosis") or {}).get("entity") or plan.get("entity") or {}
+                outcome = {"status": "executed", "error": None, "results": [], "already": True}
+                with store.engine().begin() as conn:
+                    conn.execute(text("""UPDATE monitor.live_action_requests SET status = :s, result = CAST(:res AS jsonb),
+                                         executed_at = NOW() WHERE request_id = :r"""),
+                                 {"s": "executed", "res": _json(outcome), "r": request_id})
+                    if finding is None:
+                        return {"request_id": request_id, **outcome, "summary": plan["summary"]}
+                    store.add_event(conn, finding["finding_id"], finding["state"], finding["state"],
+                                    f"action by {user}: {note}"[:500],
+                                    {"kind": "action", "actor": user, "actor_type": "user",
+                                     "at": datetime.now(UTC).isoformat(),
+                                     "entity_level": entity.get("level"), "entity_id": entity.get("id"),
+                                     "request_id": request_id, "action_id": row["action_id"], "approved_by": user,
+                                     "status": "executed", "change": plan.get("change"), "current": plan.get("current"),
+                                     "already": True})
+                return {"request_id": request_id, **outcome, "summary": plan["summary"]}
             _set_status(request_id, "expired")
             raise ActionError(409, "the live value changed since the preview; preview again" if same is False
                               else "the live value could not be read; nothing was changed")
+    elif await _already_shows(client, plan["calls"]):
+        # Bot proposal with no single read target: already paused / already at the budget — done without a write.
+        outcome = {"status": "executed", "error": None, "results": [], "already": True}
+        with store.engine().begin() as conn:
+            conn.execute(text("""UPDATE monitor.live_action_requests SET status = :s, result = CAST(:res AS jsonb),
+                                 executed_at = NOW() WHERE request_id = :r"""),
+                         {"s": "executed", "res": _json(outcome), "r": request_id})
+        return {"request_id": request_id, **outcome, "summary": plan["summary"]}
 
     results: list[dict[str, Any]] = []
     error: str | None = None

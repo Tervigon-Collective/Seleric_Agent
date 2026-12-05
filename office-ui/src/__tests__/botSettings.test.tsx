@@ -2,7 +2,8 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { botsApi, type Bot } from "../api/bots";
-import { BotSettingsPage, buildCron, cronText, parseCron, SECTIONS } from "../components/bots/BotSettingsPage";
+import * as emailsApi from "../api/emails";
+import { blockedContact, BotSettingsPage, buildCron, cronText, parseCron, SECTIONS } from "../components/bots/BotSettingsPage";
 import { useBotsStore } from "../stores/bots";
 
 const bot: Bot = {
@@ -21,6 +22,7 @@ beforeEach(() => {
   useBotsStore.setState({ bots: [bot], selectedId: "bot_1", bot, chat: [], readTools: [], inbox: [], busy: false, error: null });
   vi.spyOn(botsApi, "knowledge").mockResolvedValue({ documents: [], storage: "hindsight", max_mb: 20, types: [".pdf"] });
   vi.spyOn(botsApi, "skillLibrary").mockResolvedValue({ skills: [] });
+  vi.spyOn(emailsApi, "listEmailContacts").mockResolvedValue({ contacts: [], groups: {}, allowed_domains: ["seleric.ai"] });
 });
 afterEach(() => { act(() => root.unmount()); container.remove(); vi.restoreAllMocks(); });
 
@@ -127,5 +129,32 @@ describe("bot settings page", () => {
     });
     await settle();
     expect(button("Run now")).toBeTruthy();
+  });
+
+  it("lets an operator add a trusted contact from Schedules", async () => {
+    const add = vi.spyOn(emailsApi, "addEmailContact").mockResolvedValue({
+      contacts: [{ name: "Pawan", email: "pawan@tervigon.com" }], groups: {}, allowed_domains: ["seleric.ai"],
+    });
+    useBotsStore.setState({
+      error: "'pawan@tervigon.com' is not a trusted contact or on an allowed domain (seleric.ai). Add them to the email contacts to send to them.",
+    });
+    await act(async () => page("schedules"));
+    await settle();
+    expect(blockedContact(useBotsStore.getState().error)).toBe("pawan@tervigon.com");
+    expect(container.textContent).toContain("Trusted email contacts");
+    expect(container.textContent).toContain("pawan@tervigon.com is outside seleric.ai");
+    const inputs = [...container.querySelectorAll("input")];
+    const name = inputs.find((i) => (i as HTMLInputElement).placeholder === "Pawan") as HTMLInputElement;
+    const email = inputs.find((i) => (i as HTMLInputElement).type === "email") as HTMLInputElement;
+    const setVal = (el: HTMLInputElement, v: string) => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+      setter.call(el, v);
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+    await act(async () => { setVal(name, "Pawan"); setVal(email, "pawan@tervigon.com"); });
+    await act(async () => { button("Add contact").click(); });
+    await settle();
+    expect(add).toHaveBeenCalledWith("Pawan", "pawan@tervigon.com");
+    expect(useBotsStore.getState().error).toBeNull();
   });
 });

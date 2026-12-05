@@ -68,7 +68,7 @@ function useBotProposalsState(botId: string | null | undefined): BotProposalsApi
       const out = await botsApi.decideProposal(botId, r.request_id, approve, approver);
       setMessage(out.status === "failed" ? `Failed: ${out.error ?? "the MCP refused it"}`
         : out.status === "unconfirmed" ? `Sent to Meta but not confirmed: ${out.error ?? "check Ads Manager"}`
-        : approve ? "Done on Meta." : "Rejected.");
+        : approve ? (out.already ? "Already on Meta." : "Done on Meta.") : "Rejected.");
     } catch (e) {
       setMessage(e instanceof Error ? e.message : "Could not reach Seleric");
     } finally {
@@ -89,7 +89,7 @@ function useBotProposalsState(botId: string | null | undefined): BotProposalsApi
         : await botsApi.approveReportProposal(botId, runId, index, approver);
       setMessage(out.status === "failed" ? `Failed: ${out.error ?? "the MCP refused it"}`
         : out.status === "unconfirmed" ? `Sent to Meta but not confirmed: ${out.error ?? "check Ads Manager"}`
-        : "Done on Meta.");
+        : out.already ? (out.message || "Already on Meta.") : "Done on Meta.");
     } catch (e) {
       setMessage(e instanceof Error ? e.message : "Could not reach Seleric");
     } finally {

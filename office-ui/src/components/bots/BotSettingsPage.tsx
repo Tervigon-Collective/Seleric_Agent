@@ -12,6 +12,7 @@ import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { botsApi, type Bot, type BotCreative, type BotRun, type BotSkill, type BotTrigger, type KnowledgeDoc, type LibrarySkill, type MemoryBank, type MemoryItem, type TriggerKind } from "../../api/bots";
+import { addEmailContact, listEmailContacts, removeEmailContact, type EmailContact } from "../../api/emails";
 import { useBotsStore } from "../../stores/bots";
 
 export const when = (iso: string | null | undefined) =>
@@ -480,13 +481,96 @@ function ScheduleEditor({ bot, trigger, onDone, onRun, running }: {
   );
 }
 
+/** Pull the blocked address out of the save error so Schedules can offer Add contact. */
+export const blockedContact = (error: string | null) => {
+  const m = error?.match(/'([^']+@[^']+)' is not a trusted contact/i);
+  return m?.[1]?.toLowerCase() ?? null;
+};
+
+function EmailContacts({ suggest }: { suggest?: string | null }) {
+  const clearError = () => useBotsStore.setState({ error: null });
+  const [contacts, setContacts] = useState<EmailContact[] | null>(null);
+  const [domains, setDomains] = useState<string[]>([]);
+  const [name, setName] = useState("");
+  const [email, setEmail] = useState(suggest ?? "");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const load = async () => {
+    try {
+      const book = await listEmailContacts();
+      setContacts(book.contacts);
+      setDomains(book.allowed_domains);
+      setError("");
+    } catch (e) { setError(errText(e)); setContacts([]); }
+  };
+  useEffect(() => { void load(); }, []);
+  useEffect(() => { if (suggest) setEmail(suggest); }, [suggest]);
+  const add = async () => {
+    if (!name.trim() || !email.trim()) return;
+    setBusy(true);
+    try {
+      const book = await addEmailContact(name.trim(), email.trim());
+      setContacts(book.contacts);
+      setDomains(book.allowed_domains);
+      setName("");
+      setEmail("");
+      setError("");
+      clearError();
+    } catch (e) { setError(errText(e)); }
+    finally { setBusy(false); }
+  };
+  const remove = async (address: string) => {
+    if (!window.confirm(`Remove ${address} from trusted contacts?`)) return;
+    setBusy(true);
+    try {
+      const book = await removeEmailContact(address);
+      setContacts(book.contacts);
+      setError("");
+    } catch (e) { setError(errText(e)); }
+    finally { setBusy(false); }
+  };
+  const domainHint = domains.length ? domains.join(", ") : "the allowed domains";
+  return (
+    <div className="flex flex-col gap-3">
+      {suggest && (
+        <p role="status" className="m-0 rounded-md border border-[var(--danger)]/40 bg-[var(--danger-soft)] px-3 py-2 text-sm">
+          <span className="font-medium">{suggest}</span> is outside {domainHint}. Add them below, then save the schedule again.
+        </p>
+      )}
+      <ul className="m-0 flex list-none flex-col gap-2 p-0">
+        {(contacts ?? []).map((c) => (
+          <Row key={c.email} className="items-center">
+            <span className="min-w-0 flex-1">{c.name} <span className="text-muted-foreground">&lt;{c.email}&gt;</span></span>
+            <Button variant="ghost" size="sm" disabled={busy} onClick={() => void remove(c.email)}>Remove</Button>
+          </Row>
+        ))}
+        {contacts && !contacts.length && !error && (
+          <li className="text-sm text-muted-foreground">None yet. Addresses on {domainHint} need no entry.</li>
+        )}
+      </ul>
+      {error && <p role="alert" className="m-0 text-sm text-destructive">{error}</p>}
+      <div className="flex flex-wrap items-end gap-2">
+        <label className="flex min-w-[8rem] flex-1 flex-col gap-1.5 text-sm font-medium">Name
+          <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="Pawan" />
+        </label>
+        <label className="flex min-w-[12rem] flex-[2] flex-col gap-1.5 text-sm font-medium">Email
+          <Input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="name@example.com" />
+        </label>
+        <Button disabled={busy || !name.trim() || !email.trim()} onClick={() => void add()}>Add contact</Button>
+      </div>
+    </div>
+  );
+}
+
 function Schedules({ bot }: { bot: Bot }) {
   const setTrigger = useBotsStore((s) => s.setTrigger);
   const deleteTrigger = useBotsStore((s) => s.deleteTrigger);
+  const storeError = useBotsStore((s) => s.error);
   const { start, running, busy } = useScheduleRun(bot.bot_id);
   const [editing, setEditing] = useState<string | null>(null);
   const schedules = (bot.triggers ?? []).filter((t) => t.kind === "cron");
   const defaults = (bot.notify?.email ?? []).join(", ") || "nobody yet";
+  const suggest = blockedContact(storeError);
   return (
     <div className="flex flex-col gap-8">
       <Block title="Your schedules" hint={<>Each runs with everything this bot knows. You can also ask in Chat: “Every Monday at 9, email me last week's Meta report laid out like weekly-format.pdf.”</>}>
@@ -523,6 +607,9 @@ function Schedules({ bot }: { bot: Bot }) {
       </Block>
       <Block title="Default email" hint="Who hears when a schedule names nobody, when something needs action, and when it could not check twice in a row. Also listed in Notification Center.">
         <DefaultEmail bot={bot} />
+      </Block>
+      <Block title="Trusted email contacts" hint={<>Addresses outside the company domain must be listed here before a schedule can email them. Company-domain addresses need no entry.</>}>
+        <EmailContacts suggest={suggest} />
       </Block>
     </div>
   );

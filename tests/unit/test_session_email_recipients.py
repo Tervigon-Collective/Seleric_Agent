@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from seleric_swarm.mail.recipients import Clarify, ContactBook, Resolved, resolve
+from seleric_swarm.mail.recipients import Clarify, Contact, ContactBook, Resolved, resolve
 
 BOOK = ContactBook.from_dict({
     "contacts": [
@@ -72,3 +72,14 @@ def test_a_listed_contact_on_another_domain_is_trusted_by_name_and_by_address() 
 
 def test_no_allowlist_means_no_restriction() -> None:
     assert resolve("someone@gmail.com", BOOK) == Resolved(["someone@gmail.com"])
+
+
+def test_with_contact_adds_and_replaces_by_email(tmp_path: Path) -> None:
+    book = ContactBook().with_contact("Pawan", "pawan@tervigon.com")
+    assert book.contacts == [Contact(name="Pawan", email="pawan@tervigon.com")]
+    book = book.with_contact("Pawan T", "Pawan@Tervigon.com")
+    assert [c.name for c in book.contacts] == ["Pawan T"]
+    book.save(tmp_path / "contacts.yaml")
+    loaded = ContactBook.load(tmp_path / "contacts.yaml")
+    assert [c.email for c in loaded.contacts] == ["pawan@tervigon.com"]
+    assert book.without_email("pawan@tervigon.com").contacts == []

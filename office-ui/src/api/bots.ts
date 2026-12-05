@@ -224,11 +224,11 @@ export class BotsApi {
   proposals(id: string): Promise<{ proposals: AdChangeRequest[]; approvers: string[]; enabled: boolean }> {
     return this.http.request(`/v1/bots/${enc(id)}/proposals`);
   }
-  decideProposal(id: string, requestId: string, approve: boolean, approver: string): Promise<{ status: string; error?: string | null; summary?: string }> {
+  decideProposal(id: string, requestId: string, approve: boolean, approver: string): Promise<{ status: string; error?: string | null; summary?: string; already?: boolean; message?: string }> {
     return this.http.request(`/v1/bots/${enc(id)}/proposals/${enc(requestId)}/${approve ? "approve" : "reject"}`, json("POST", { approver }));
   }
   /** Needs-action Approve: reuse a filed request, or resolve the report proposal → file → run on Meta. */
-  approveReportProposal(id: string, runId: string, index: number, approver: string): Promise<{ status: string; error?: string | null; summary?: string }> {
+  approveReportProposal(id: string, runId: string, index: number, approver: string): Promise<{ status: string; error?: string | null; summary?: string; already?: boolean; message?: string }> {
     return this.http.request(`/v1/bots/${enc(id)}/runs/${enc(runId)}/proposals/${index}/approve`, json("POST", { approver }));
   }
   saveSkill(id: string, skill: { skill_id?: string; name: string; body: string; enabled: boolean }): Promise<{ skills: BotSkill[] }> {

@@ -93,3 +93,23 @@ def test_status_can_be_read_back() -> None:
 def test_without_a_sender_the_endpoint_is_unavailable() -> None:
     disable_mail()
     assert _client().post("/v1/emails/x/approve", json={"version": 1}).status_code == 503
+
+
+def test_contacts_can_be_listed_added_and_removed(tmp_path, monkeypatch) -> None:
+    from seleric_swarm.mail import session as mail_session
+
+    path = tmp_path / "email_contacts.yaml"
+    ContactBook().save(path)
+    monkeypatch.setattr(mail_session, "contacts_path", lambda: path)
+    monkeypatch.setattr(mail_session, "allowed_domains", lambda: ("seleric.ai",))
+    set_mail_runtime(MailRuntime(MailService(Transport(), InMemoryStore()), "agent@seleric.ai",
+                                 ContactBook(allowed_domains=("seleric.ai",))))
+    c = _client()
+    assert c.get("/v1/emails/contacts").json()["contacts"] == []
+    added = c.post("/v1/emails/contacts", json={"name": "Pawan", "email": "pawan@tervigon.com"})
+    assert added.status_code == 200 and added.json()["contacts"] == [{"name": "Pawan", "email": "pawan@tervigon.com"}]
+    assert ContactBook.load(path).contacts[0].email == "pawan@tervigon.com"
+    assert mail_session.get_mail_runtime().contacts.contacts[0].email == "pawan@tervigon.com"
+    assert c.delete("/v1/emails/contacts/pawan%40tervigon.com").json()["contacts"] == []
+    assert c.post("/v1/emails/contacts", json={"name": "", "email": "x@y.com"}).status_code == 422
+    assert c.delete("/v1/emails/contacts/missing@x.com").status_code == 404
