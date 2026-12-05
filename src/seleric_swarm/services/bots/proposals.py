@@ -22,7 +22,7 @@ from pydantic_ai import RunContext
 from sqlalchemy import text
 
 from seleric_swarm.agent.dependencies import SelericDeps
-from seleric_swarm.services.bots import creatives, store
+from seleric_swarm.services.bots import creatives, permissions, store
 
 TOOL = store.PROPOSE_TOOL
 IST = ZoneInfo("Asia/Kolkata")
@@ -206,6 +206,9 @@ async def propose(client: Any, bot: dict[str, Any], run_id: str | None, account_
     if not str(summary).strip() or not str(reason).strip():
         raise ProposalError("summary and reason are required")
     planned = clean_calls(calls, account_id)
+    verdict, why = permissions.decide(bot, planned)
+    if verdict == "deny":
+        raise ProposalError(f"this bot's permission settings do not allow it: {why}. Describe the change in your answer instead.")
     dedupe = "|".join(_target(c) for c in planned)
     with engine().begin() as conn:
         _expire_old(conn, bot["bot_id"])
@@ -271,7 +274,7 @@ async def propose(client: Any, bot: dict[str, Any], run_id: str | None, account_
                                scope="meta_ads:write", decision="awaiting approval",
                                summary=f"Proposed: {plan['summary']}", detail={"request_id": request_id, "change": plan["change"]})
     return {"status": "awaiting_approval", "request_id": request_id, "change": plan["change"], "checks": checks,
-            "expires_at": expires.isoformat(),
+            "expires_at": expires.isoformat(), "permission": {"verdict": verdict, "why": why},
             "message": f"Proposed. Nothing has changed: a person must approve it in Seleric (Bots → {bot.get('name') or 'Marketing'} "
                        "→ Waiting for approval) before it runs."}
 
@@ -307,14 +310,6 @@ def reject(conn: Any, bot_id: str, request_id: str, approver: str) -> str | None
     if row is None:
         raise ProposalError("no pending proposal with that id")
     return row[0]  # None for a main-chat proposal (D-267)
-
-
-def auto_apply_on(bot: dict[str, Any]) -> bool:
-    """Bot limit auto_apply=1: newly filed proposals run without a person (still gated by ADS_ACTIONS_ENABLED)."""
-    try:
-        return int((bot.get("limits") or {}).get("auto_apply") or 0) == 1
-    except (TypeError, ValueError):
-        return False
 
 
 def _entity_haystack(row: dict[str, Any]) -> str:
@@ -488,14 +483,16 @@ async def approve_report_proposal(client: Any, bot: dict[str, Any], run: dict[st
 
 
 async def maybe_auto_apply(client: Any, bot: dict[str, Any], run_id: str | None, filed: dict[str, Any]) -> dict[str, Any]:
-    """When auto_apply is on and actions are enabled, approve a just-filed proposal without a person."""
+    """D-274: approve a just-filed proposal without a person when the bot's permissions allow every step of it."""
     from seleric_swarm.services.live_monitor import actions
 
-    if filed.get("status") != "awaiting_approval" or not auto_apply_on(bot) or not actions.actions_enabled():
-        return filed
     request_id = filed.get("request_id")
-    if not request_id:
+    if filed.get("status") != "awaiting_approval" or not request_id or not actions.actions_enabled():
         return filed
+    perm = filed.get("permission") or {}
+    if perm.get("verdict") != "allow":
+        return filed
+    why = perm.get("why")
     who = f"bot:{bot['bot_id']}:auto"
     try:
         out = await actions.approve(client, request_id, who, bot_id=bot["bot_id"])
@@ -508,12 +505,12 @@ async def maybe_auto_apply(client: Any, bot: dict[str, Any], run_id: str | None,
                                    summary=exc.message, detail={"error": exc.message})
         return filed
     filed = {**filed, "status": out.get("status") or "executed", "auto_apply": out,
-             "message": f"Auto-applied on Meta ({out.get('status')})."}
+             "message": f"Run on Meta without waiting for approval ({why}): {out.get('status')}."}
     if run_id:
         with store.engine().begin() as conn:
             store.add_activity(conn, run_id, bot["bot_id"], kind="note", tool="approve_ad_change", target=request_id,
                                outcome="completed" if out.get("status") == "executed" else "failed",
-                               scope="meta_ads:write", decision=f"auto-approved by {who}",
+                               scope="meta_ads:write", decision=f"auto-approved ({why})",
                                summary=f"{out.get('summary')}: {out.get('status')}"
                                        + (f" ({out['error']})" if out.get("error") else ""),
                                detail=out)
@@ -536,7 +533,8 @@ def build(bot: dict[str, Any], run_id: str | None, account_id: str, client_facto
             return None
 
     async def propose_ad_change(ctx: RunContext[SelericDeps], calls: list[dict[str, Any]], summary: str, reason: str) -> str:
-        """Propose a Meta ad change for a person to approve. Nothing changes until they approve it in Seleric.
+        """Propose a Meta ad change. It waits for a person to approve it in Seleric, unless this bot's permission
+        settings let it run at once (the result says which, and why); settings may also refuse it.
 
         ``calls``: the Meta write calls in order, each {"tool": ..., "arguments": {...}} and optionally
         "from_steps": {"<arg>": [<earlier step index>, "entity.id"]} to use an id a previous step creates

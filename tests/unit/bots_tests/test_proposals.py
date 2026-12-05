@@ -229,12 +229,6 @@ async def test_approve_report_already_paused_skips_meta(monkeypatch):
     assert calls == {"propose": 0, "approve": 0}
 
 
-def test_auto_apply_on():
-    assert proposals.auto_apply_on({"limits": {"auto_apply": 1}}) is True
-    assert proposals.auto_apply_on({"limits": {"auto_apply": 0}}) is False
-    assert proposals.auto_apply_on({}) is False
-
-
 def test_campaign_id_from_key():
     assert proposals._campaign_id_from_key("campaign_id=123,account_id=act") == "123"
     assert proposals._campaign_id_from_key("id=99") == "99"
@@ -244,8 +238,8 @@ def test_campaign_id_from_key():
 @pytest.mark.asyncio
 async def test_maybe_auto_apply_skips_when_off(monkeypatch):
     monkeypatch.setenv("ADS_ACTIONS_ENABLED", "true")
-    filed = {"status": "awaiting_approval", "request_id": "lar_1"}
-    out = await proposals.maybe_auto_apply(None, {"bot_id": "bot_1", "limits": {"auto_apply": 0}}, "run_1", filed)
+    filed = {"status": "awaiting_approval", "request_id": "lar_1", "permission": {"verdict": "ask", "why": "mode ask"}}
+    out = await proposals.maybe_auto_apply(None, {"bot_id": "bot_1"}, "run_1", filed)
     assert out is filed
 
 
@@ -271,8 +265,9 @@ async def test_maybe_auto_apply_runs_approve(monkeypatch):
     monkeypatch.setattr(proposals.store, "engine", FakeEngine)
     monkeypatch.setattr(proposals.store, "add_activity", lambda *a, **k: None)
 
-    filed = {"status": "awaiting_approval", "request_id": "lar_1", "message": "wait"}
-    out = await proposals.maybe_auto_apply(None, {"bot_id": "bot_1", "limits": {"auto_apply": 1}}, "run_1", filed)
+    filed = {"status": "awaiting_approval", "request_id": "lar_1", "message": "wait",
+             "permission": {"verdict": "allow", "why": "mode auto_all"}}
+    out = await proposals.maybe_auto_apply(None, {"bot_id": "bot_1"}, "run_1", filed)
     assert calls == [("lar_1", "bot:bot_1:auto", "bot_1")]
     assert out["status"] == "executed"
-    assert "Auto-applied" in out["message"]
+    assert "without waiting for approval (mode auto_all)" in out["message"]

@@ -94,7 +94,13 @@ export interface Bot {
   run_tools?: string[];
   next_run_at?: string | null;
   last_run?: BotRunSummary | null;
+  /** D-274: when a filed Meta change runs without a person (Claude Code-style mode + allow/ask/deny rules). */
+  permissions?: BotPermissions;
+  permission_options?: { modes: PermissionMode[]; tools: string[]; creates: string[]; managed: { deny: string[]; ask: string[] } };
 }
+
+export type PermissionMode = "ask" | "auto_edits" | "auto_all" | "plan";
+export interface BotPermissions { mode: PermissionMode; allow: string[]; ask: string[]; deny: string[] }
 
 /** D-253: the run's answer as data. eda_checks are computed in code from bot_eda; the rest is read out of the answer. */
 export interface EdaCheck { metric: string; label: string; unit: "inr" | "count" | "pct"; now: number; p10: number; p50: number | null; p90: number; read: "Low" | "Normal" | "High" }
@@ -178,7 +184,7 @@ export interface BotTemplate {
   instructions?: string;
 }
 
-export type BotChanges = Partial<Pick<Bot, "name" | "role" | "enabled" | "instructions" | "tools" | "limits" | "notify">>;
+export type BotChanges = Partial<Pick<Bot, "name" | "role" | "enabled" | "instructions" | "tools" | "limits" | "notify" | "permissions">>;
 
 const enc = encodeURIComponent;
 const json = (method: string, body: unknown): RequestInit => ({ method, body: JSON.stringify(body) });

@@ -11,7 +11,7 @@ import { Input } from "@/components/ui/input";
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
-import { botsApi, type Bot, type BotCreative, type BotRun, type BotSkill, type BotTrigger, type KnowledgeDoc, type LibrarySkill, type MemoryBank, type MemoryItem, type TriggerKind } from "../../api/bots";
+import { botsApi, type Bot, type BotCreative, type BotRun, type BotSkill, type BotPermissions, type BotTrigger, type KnowledgeDoc, type PermissionMode, type LibrarySkill, type MemoryBank, type MemoryItem, type TriggerKind } from "../../api/bots";
 import { addEmailContact, listEmailContacts, removeEmailContact, type EmailContact } from "../../api/emails";
 import { useBotsStore } from "../../stores/bots";
 
@@ -772,6 +772,59 @@ function Chat({ botId, chat }: { botId: string; chat: BotRun[] }) {
   );
 }
 
+/* ------------------------------------------------------------------ Permissions (D-274) */
+
+const MODE_TEXT: Record<PermissionMode, [string, string]> = {
+  ask: ["Ask every time", "A person approves each Meta change before it runs."],
+  auto_edits: ["Auto-run changes", "Pausing, budgets, targeting and edits to existing campaigns run at once. Anything that creates or uploads (a launch) waits for Approve."],
+  auto_all: ["Auto-run everything", "Every change runs at once, new campaigns going live included. Use with care."],
+  plan: ["Plan only", "The bot files no changes; it writes what it would do in its answer."],
+};
+const RULE_LISTS: [keyof Omit<BotPermissions, "mode">, string, string][] = [
+  ["allow", "Always allow", "Runs at once, whatever the mode."],
+  ["ask", "Always ask", "Waits for a person, whatever the mode."],
+  ["deny", "Never allow", "The bot may not file it at all."],
+];
+const lines = (s: string) => s.split("\n").map((l) => l.trim()).filter(Boolean);
+
+function Permissions({ bot }: { bot: Bot }) {
+  const save = useBotsStore((s) => s.save);
+  const busy = useBotsStore((s) => s.busy);
+  const opts = bot.permission_options;
+  const current: BotPermissions = bot.permissions ?? { mode: "ask", allow: [], ask: [], deny: [] };
+  const toText = (p: BotPermissions) => Object.fromEntries(RULE_LISTS.map(([k]) => [k, p[k].join("\n")]));
+  const [mode, setMode] = useState<PermissionMode>(current.mode);
+  const [rules, setRules] = useState<Record<string, string>>(toText(current));
+  useEffect(() => { setMode(current.mode); setRules(toText(current)); }, [bot.bot_id, bot.version]); // eslint-disable-line react-hooks/exhaustive-deps
+  const next: BotPermissions = { mode, allow: lines(rules.allow), ask: lines(rules.ask), deny: lines(rules.deny) };
+  const dirty = JSON.stringify(next) !== JSON.stringify(current);
+  const managed = [...(opts?.managed.deny ?? []).map((r) => `Never: ${r}`), ...(opts?.managed.ask ?? []).map((r) => `Ask: ${r}`)];
+  return (
+    <Block title="Permissions" hint={<>When a Meta change this bot files runs without a person, like Claude Code's permission modes. This also covers changes asked for in the main chat when this is the brand's bot with the ad-changes skill. Rules beat the mode: Never, then Ask, then Allow. Live Meta changes still need ADS_ACTIONS_ENABLED and pass the same guardrails as Approve.</>}>
+      <fieldset className="m-0 flex flex-col gap-2 border-0 p-0" aria-label="Permission mode">
+        {(opts?.modes ?? (Object.keys(MODE_TEXT) as PermissionMode[])).map((m) => (
+          <label key={m} className="flex items-start gap-2 text-sm">
+            <input type="radio" name={`perm-mode-${bot.bot_id}`} value={m} checked={mode === m} disabled={busy} onChange={() => setMode(m)} className="mt-1" />
+            <span><span className="font-medium">{MODE_TEXT[m][0]}</span> <span className="text-muted-foreground">{MODE_TEXT[m][1]}</span></span>
+          </label>
+        ))}
+      </fieldset>
+      <div className="grid grid-cols-3 gap-3 max-md:grid-cols-1">
+        {RULE_LISTS.map(([k, title, hint]) => (
+          <label key={k} className="flex flex-col gap-1 text-sm font-medium">{title}
+            <span className="text-xs font-normal text-muted-foreground">{hint}</span>
+            <Textarea aria-label={`${title} rules`} value={rules[k]} rows={4} disabled={busy} className="font-mono text-xs"
+              placeholder="meta_campaigns_set_status(status=PAUSED)" onChange={(e) => setRules({ ...rules, [k]: e.target.value })} />
+          </label>
+        ))}
+      </div>
+      <p className="m-0 text-xs text-muted-foreground">One rule per line: a tool name, or a tool with conditions such as <code>meta_campaigns_set_status(status=PAUSED)</code>. Tools: {(opts?.tools ?? []).join(", ")}.</p>
+      {managed.length > 0 && <p className="m-0 text-xs text-muted-foreground">Set for every bot (config/bots/permissions.yaml), cannot be loosened here: {managed.join("; ")}.</p>}
+      <div><Button disabled={busy || !dirty} onClick={() => void save({ permissions: next })}>Save permissions</Button></div>
+    </Block>
+  );
+}
+
 /* ------------------------------------------------------------------ Advanced */
 
 function Advanced({ bot, onDeleted }: { bot: Bot; onDeleted: () => void }) {
@@ -785,7 +838,7 @@ function Advanced({ bot, onDeleted }: { bot: Bot; onDeleted: () => void }) {
   const toggle = (tool: string, on: boolean) => void save({ tools: on ? [...bot.tools, tool] : bot.tools.filter((t) => t !== tool) });
   return (
     <div className="flex flex-col gap-8">
-      <Block title="Extra tools" hint="Skills bring the tools they need. Add a live read tool here only when no skill covers it. Bots are read-only: changes are proposed and a person makes them.">
+      <Block title="Extra tools" hint="Skills bring the tools they need. Add a live read tool here only when no skill covers it. Bots never write directly: they file changes, and Permissions below decides whether a person approves them first.">
         <ul className="m-0 grid list-none grid-cols-2 gap-1.5 p-0 max-md:grid-cols-1">
           {readTools.map((tool) => (
             <li key={tool}>
@@ -807,17 +860,7 @@ function Advanced({ bot, onDeleted }: { bot: Bot; onDeleted: () => void }) {
           <Button disabled={busy || JSON.stringify(limits) === JSON.stringify(bot.limits)} onClick={() => void save({ limits })}>Save limits</Button>
         </div>
       </Block>
-      <Block title="Auto-apply Meta changes" hint="When on, a change this bot files with propose_ad_change runs on Meta immediately (same guardrails as Approve). Off by default — a person approves each change. ADS_ACTIONS_ENABLED must be on.">
-        <label className="flex items-center gap-2 text-sm">
-          <Switch checked={Number(limits.auto_apply ?? 0) === 1} disabled={busy}
-            onCheckedChange={(on) => {
-              const next = { ...limits, auto_apply: on ? 1 : 0 };
-              setLimits(next);
-              void save({ limits: next });
-            }} />
-          Apply filed Meta changes without waiting for Approve
-        </label>
-      </Block>
+      <Permissions bot={bot} />
       <section className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-destructive/30 px-4 py-3">
         <div>
           <h4 className="m-0 text-sm font-semibold">Delete this bot</h4>

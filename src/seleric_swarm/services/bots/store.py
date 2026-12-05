@@ -31,8 +31,8 @@ AUTO_KINDS = ("cron", "signal", "watch", "webhook")
 WATCH_MIN_INTERVAL = 5  # minutes; live-monitor-cron already reads the same account every 5
 MAX_NOTIFY = 20
 MAX_TASK_CHARS = 2000  # a schedule's "what to do", in plain words
-# auto_apply: 0/1 — when 1, a successful propose_ad_change is approved in the same turn (ADS_ACTIONS_ENABLED still gates Meta).
-DEFAULT_LIMITS: dict[str, int] = {"max_scheduled_runs_per_day": 24, "max_tool_calls": 40, "max_pending_proposals": 5, "auto_apply": 0}
+# When a filed change runs without a person is the bot's ``permissions`` (D-274, services/bots/permissions.py).
+DEFAULT_LIMITS: dict[str, int] = {"max_scheduled_runs_per_day": 24, "max_tool_calls": 40, "max_pending_proposals": 5}
 
 
 class BotError(ValueError):
@@ -166,7 +166,7 @@ def check_notify(notify: dict[str, Any]) -> dict[str, Any]:
 # ---------------------------------------------------------------- bots
 
 _BOT_COLS = ("bot_id, brand_id, name, template, role, enabled, instructions, instructions_version, tools, limits, notify, "
-             "version, created_by, updated_by, created_at, updated_at")
+             "permissions, version, created_by, updated_by, created_at, updated_at")
 _TRIGGER_COLS = "trigger_id, bot_id, kind, config, enabled, next_run_at, cursor, last_fired_at, state, created_at"
 
 
@@ -181,11 +181,16 @@ def list_bots(conn: Connection) -> list[dict[str, Any]]:
 
 
 def get_bot(conn: Connection, bot_id: str) -> dict[str, Any]:
+    from seleric_swarm.services.bots import permissions  # it imports this module
+
     row = conn.execute(text(f"SELECT {_BOT_COLS} FROM bots.bots WHERE bot_id = :b"), {"b": bot_id}).mappings().first()
     if row is None:
         raise KeyError(bot_id)
     bot = dict(row)
     bot["limits"] = {**DEFAULT_LIMITS, **(bot.get("limits") or {})}
+    bot["permissions"] = permissions.effective(bot)
+    bot["permission_options"] = {"modes": permissions.MODES, "tools": sorted(permissions.write_tools()),
+                                 "creates": sorted(permissions.creates()), "managed": permissions.managed()}
     bot["triggers"] = list_triggers(conn, bot_id)
     bot["skills"] = list_skills(conn, bot_id)
     bot["run_tools"] = run_tools(bot)
@@ -245,6 +250,8 @@ def delete_bot(conn: Connection, bot_id: str) -> None:
 
 
 def update_bot(conn: Connection, bot_id: str, *, expected_version: int, actor: str, changes: dict[str, Any]) -> dict[str, Any]:
+    from seleric_swarm.services.bots import permissions
+
     current = get_bot(conn, bot_id)
     if current["version"] != expected_version:
         raise VersionConflict(f"bot changed since you opened it (version {current['version']}, you had {expected_version})")
@@ -263,6 +270,13 @@ def update_bot(conn: Connection, bot_id: str, *, expected_version: int, actor: s
         limits = {k: int(v) for k, v in (changes["limits"] or {}).items() if k in DEFAULT_LIMITS and int(v) >= 0}
         sets.append("limits = CAST(:limits AS jsonb)")
         params["limits"] = _j({**current["limits"], **limits})
+    if "permissions" in changes:
+        try:
+            perms = permissions.check(changes["permissions"] or {})
+        except permissions.RuleError as exc:
+            raise BotError(str(exc)) from exc
+        sets.append("permissions = CAST(:perms AS jsonb)")
+        params["perms"] = _j(perms)
     if "instructions" in changes and changes["instructions"] != current["instructions"]:
         version = current["instructions_version"] + 1
         sets += ["instructions = :ins", "instructions_version = :iv"]

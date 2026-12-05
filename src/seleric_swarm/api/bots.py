@@ -4,7 +4,7 @@
 ``GET    /v1/bots/templates``                     starting templates (config/bots/*.yaml) + the tools a bot may add
 ``POST   /v1/bots``                               create from a template
 ``GET    /v1/bots/{id}``                          one bot with its triggers
-``PATCH  /v1/bots/{id}``                          name / role / enabled / instructions / tools / limits (needs expected_version)
+``PATCH  /v1/bots/{id}``                          name / role / enabled / instructions / tools / limits / permissions (needs expected_version)
 ``DELETE /v1/bots/{id}``                          the bot with its triggers, runs, activity and skills (refused mid-run)
 ``POST   /v1/bots/{id}/triggers``                 add a cron / signal / watch / webhook trigger (a webhook's secret is in this reply only)
 ``PATCH  /v1/bots/{id}/triggers/{tid}``           enable / disable, and/or new settings (D-257: schedules are editable)
@@ -94,6 +94,7 @@ class UpdateBot(BaseModel):
     tools: list[str] | None = None
     limits: dict[str, int] | None = None
     notify: dict[str, list[str]] | None = None
+    permissions: dict[str, Any] | None = None  # D-274 mode + allow/ask/deny rules
 
 
 class NewTrigger(BaseModel):

@@ -12,7 +12,7 @@ import { useBotsStore } from "../stores/bots";
 const bot: Bot = {
   bot_id: "bot_1", brand_id: 20, name: "Marketing", template: "marketing", role: "Paid media watch (Meta)", enabled: true,
   instructions: "Watch Meta.", instructions_version: 2, tools: ["meta_insights_live"],
-  limits: { max_scheduled_runs_per_day: 24, max_tool_calls: 40, max_pending_proposals: 5, auto_apply: 0 }, version: 3,
+  limits: { max_scheduled_runs_per_day: 24, max_tool_calls: 40, max_pending_proposals: 5 }, version: 3,
   updated_at: "2026-11-21T10:00:00Z", updated_by: "me",
   triggers: [{ trigger_id: "trg_1", kind: "cron", config: { cron: "0 9 * * *", timezone: "Asia/Kolkata" }, enabled: true,
     next_run_at: "2026-11-22T03:30:00Z", last_fired_at: null }],
@@ -298,6 +298,17 @@ describe("bots page", () => {
     expect(container.textContent).toContain("What this bot is for, in your words.");
     await act(async () => { [...container.querySelectorAll("nav button")].find((b) => b.textContent?.startsWith("Advanced"))!.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
     expect(location.search).toContain("settings=advanced");
+    // D-274 permissions: pick a mode, add an allow rule, save
+    const update = vi.spyOn(botsApi, "update").mockImplementation(async (_id, _v, changes) => ({ ...useBotsStore.getState().bot!, ...changes } as Bot));
+    await act(async () => { (container.querySelector('input[type="radio"][value="auto_edits"]') as HTMLInputElement).click(); });
+    const allow = container.querySelector('textarea[aria-label="Always allow rules"]') as HTMLTextAreaElement;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(allow, "meta_campaigns_set_status(status=PAUSED)\n");
+      allow.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => { button("Save permissions").click(); });
+    expect(update).toHaveBeenCalledWith("bot_2", expect.any(Number), { permissions:
+      { mode: "auto_edits", allow: ["meta_campaigns_set_status(status=PAUSED)"], ask: [], deny: [] } });
     await act(async () => { button("Delete bot").click(); });
     await settle();
     expect(remove).toHaveBeenCalledWith("bot_2");
