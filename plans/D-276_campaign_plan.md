@@ -67,6 +67,9 @@ The 12:15 IST hourly brief on 2026-12-07 was wrong:
 | 9 | Hourly cut ~2 h behind the clock | Upstream: orders and paid media both complete only ~2 h late | Not code; split cuts would gain nothing (both at 12:00 at 15:05) |
 | 10 | Product-split double count (₹67,796 for ₹44,036) | metrics_query lets order measures be summed over product rows | Open: data-layer fix needs owner go (Agent_Core main push deploys) |
 | 11 | Sandbox rejects owner constants (0.4, 0.5) | No-hardcoding literal guard | Open: owner question; plan no longer needs run_python |
+| 12 | Decision extraction failing more often (0/day to 7 of 32 on 12-07); 2 of 2 failed in a live test | Shared Maverick deployment over its per-minute token limit (429); fallback gpt-5-mini times out at 60 s | Fixed for this bot: the "Decisions this hour" list is read in code (`report.decision_list`); the AI capacity itself is open (owner/infra) |
+| 13 | A failed extraction read as "0 decisions" | `decisions()`/`block()` treated a missing list as empty | Fixed: "could not be read, none tracked" |
+| 14 | The AI's decisions skip Reduce campaigns (15:15 test: CRABDASH, DOG HARNESS x2 losing in both windows, not in the list) | The model hedges; the list is not derived from the signals | Open: owner question (should code propose the list from the signals?) |
 
 Checked, not bugs: net sales subtract RTO inside `returns_closed` (no double count with r); hourly spend includes Google
 (6 Dec hourly = daily, ₹21,200 + ₹15,610); placement ₹48,533 / 18 to 13:00 ties to ClickHouse once 7 exchange-replacement

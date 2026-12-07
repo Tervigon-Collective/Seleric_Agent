@@ -81,8 +81,10 @@ def block(prev: dict[str, Any] | None, live: dict[str, Any]) -> str:
                 "on the tracking page and start the ledger with this brief's decisions.")
     rep = prev.get("report") or {}
     at = prev["finished_at"].astimezone(IST).strftime("%H:%M")
-    decisions = [{k: p.get(k) for k in ("entity", "field", "current", "proposed", "condition", "reason")}
+    decisions = [{k: p.get(k) for k in ("entity", "action", "field", "current", "proposed", "condition", "reason")}
                  for p in rep.get("proposals") or []]
+    if "proposals" not in rep:
+        decisions = "could not be read from that brief's answer, so none are tracked (say so; do not write 0)"
     changes = diff(rep.get("live_state"), live)
     fields = ", ".join(sorted({f for t in live.values() for r in (t.get("rows") or {}).values() for f in r}))
     return (f"Decision tracking (computed in code, not by you): your previous brief finished at {at} IST "
@@ -427,6 +429,9 @@ def decisions(prev: dict[str, Any] | None, live: dict[str, Any]) -> str:
     if prev is None:
         return ""
     rep = prev.get("report") or {}
+    if "proposals" not in rep:  # not "no decisions": they could not be read
+        return ("The last brief's decisions could not be read from its answer, so none are tracked this hour (this is "
+                "not '0 decisions').")
     snap_then = (rep.get("live_state") or {}).get("meta_campaigns_list") or {}
     snap_now = live.get("meta_campaigns_list") or {}
     rows_then, rows_now = snap_then.get("rows"), snap_now.get("rows")

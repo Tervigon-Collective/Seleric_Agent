@@ -141,3 +141,14 @@ def test_a_budget_already_at_its_target_is_implemented():
 
     # 2026-12-07 live: raised to ₹5,600 before the 12:15 snapshot; the brief still said ₹3,500 → ₹5,600
     assert status_of("other", {"daily_budget": 5600.0}, {"daily_budget": 5600.0}, 5600, 3500) == "Implemented"
+
+
+def test_unreadable_decisions_are_not_reported_as_none():
+    from datetime import UTC, datetime
+
+    from seleric_swarm.services.bots.tracking import block, decisions
+
+    prev = {"finished_at": datetime(2026, 12, 7, 9, 48, tzinfo=UTC), "run_id": "r",
+            "report": {"version": 1, "eda_checks": [], "extract_failed": True}}
+    assert "could not be read" in decisions(prev, {}) and "0 of" not in decisions(prev, {})
+    assert "could not be read" in block(prev, {})

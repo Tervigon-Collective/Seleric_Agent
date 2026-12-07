@@ -47,3 +47,25 @@ def test_extraction_is_retried_once_after_a_timeout():
     rt = SimpleNamespace(settings=None, llm=LLM())
     got = asyncio.run(report.build(rt, {"trigger_kind": "cron"}, "**ok**", []))
     assert len(calls) == 2 and got["proposals"][0]["action"] == "pause"
+
+
+def test_decision_list_is_read_in_code():
+    answer = ("**Hold the reserve.**\n\n- Net-sales forecast ₹1,08,145\n\nDecisions this hour:\n"
+              "- Account — keep — daily budget ₹— → keep\n"
+              "- TH-474-SOFASEATCOVER-26NOV — watch (ads stopped delivering) — daily budget ₹5,600 → keep\n"
+              "- **DOG HARNESS-CTL-3DEC** — reduce — daily budget ₹5,600 → ₹3,000\n"
+              "- TH-1 — pause — daily budget ₹3,000 → ₹0 — losing money\n\n"
+              "OUTCOME: action_needed — x")
+    got = report.decision_list(answer)
+    assert [(d["entity"], d["action"], d["current"], d["proposed"]) for d in got] == [
+        ("Account", "keep", None, None), ("TH-474-SOFASEATCOVER-26NOV", "watch", 5600.0, None),
+        ("DOG HARNESS-CTL-3DEC", "reduce", 5600.0, 3000.0), ("TH-1", "pause", 3000.0, 0.0)]
+    assert got[3]["reason"] == "pause — losing money"
+    assert report.decision_list("No list here.") is None
+
+
+def test_code_read_decisions_survive_a_failed_extraction():
+    class RT:
+        settings = None
+    out = asyncio.run(report.build(RT(), {"trigger_kind": "cron"}, "x\n\nDecisions this hour:\n- A — keep — daily budget ₹3,000 → keep", []))
+    assert out["extract_failed"] and out["proposals"][0]["current"] == 3000.0
