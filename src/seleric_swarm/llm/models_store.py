@@ -347,6 +347,9 @@ def role_chain(settings: Settings, role: str) -> list[tuple[str, str, str | None
 
     Entries whose connection is unknown here are dropped; if none is left (this container lacks SELERIC_MODELS_KEY,
     or the key was rotated) the default chain runs and the error is logged, so a mission never gets the stub model.
+
+    Azure from env is always appended as a last resort when configured and missing from the saved list, so a
+    ChatGPT/Claude-only save cannot strand bots when the plan hits a sharing quota.
     """
     known = connections(settings)
     saved = [(m["connection"], m["model"], m.get("thinking")) for m in load()[role]]
@@ -355,9 +358,10 @@ def role_chain(settings: Settings, role: str) -> list[tuple[str, str, str | None
         import logging
 
         logging.getLogger("seleric.models").error("saved %s models have no usable connection here; using server defaults", role)
-    if usable:
-        return usable
-    return default_role_chain(settings, role)
+    chain = list(usable) if usable else list(default_role_chain(settings, role))
+    if "azure" in known and not any(conn_id == "azure" for conn_id, _, _ in chain):
+        chain.extend(_azure_fallback(settings, role, known))
+    return chain
 
 
 def view(settings: Settings) -> dict[str, Any]:

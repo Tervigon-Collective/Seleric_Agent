@@ -66,6 +66,16 @@ def test_marketing_template_only_uses_read_tools():
     assert next(t for t in tpl["triggers"] if t["kind"] == "watch")["enabled"] is False  # costs runs: owner opts in
 
 
+def test_campaign_execution_template_seeds_daily_and_hourly_with_snapshot():
+    tpl = store.templates()["campaign_execution"]
+    crons = [store.check_trigger(t["kind"], t["config"]) for t in tpl["triggers"] if t["kind"] == "cron"]
+    assert {c["cron"] for c in crons} == {"0 9 * * *", "15 10-23 * * *"}
+    assert all(c.get("snapshot") for c in crons)
+    hourly = next(c for c in crons if c["cron"] == "15 10-23 * * *")
+    assert "same-hours" in hourly["task"] and len(hourly["task"]) <= store.MAX_TASK_CHARS
+    assert "first match wins" in tpl["instructions"]
+
+
 def test_extra_tools_widen_the_allowlist_only_for_that_call():
     raw = [{"name": n, "description": n, "inputSchema": {"type": "object"}}
            for n in ("metrics_query", "meta_insights_live", "meta_campaigns_set_status")]

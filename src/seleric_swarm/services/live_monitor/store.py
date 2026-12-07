@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
 from functools import lru_cache
 from typing import Any
 
@@ -158,3 +159,65 @@ def try_lock(conn: Connection, name: str) -> bool:
 
 def unlock(conn: Connection, name: str) -> None:
     conn.execute(text("SELECT pg_advisory_unlock(hashtext(:n))"), {"n": name})
+
+
+# ------------------------------------------------------------------ the Monitoring alerts feed (read side)
+
+def feed_findings(conn: Connection, brands: list[int], resolved_hours: int) -> list[dict[str, Any]]:
+    """Open live findings, plus those resolved in the last ``resolved_hours``: worst and newest first."""
+    return [dict(r) for r in conn.execute(text(
+        """SELECT f.finding_id, f.detector, f.state, f.severity, f.summary, f.diagnosis, f.impact_high, f.confidence,
+                  f.opened_at, f.updated_at, f.resolved_at, f.entity_type, f.entity_id,
+                  (SELECT l.label FROM monitor.labels l WHERE l.finding_id = f.finding_id ORDER BY l.labelled_at DESC LIMIT 1) AS label
+           FROM monitor.findings f
+           WHERE f.brand_id = ANY(:b) AND f.detector LIKE 'live.%'
+             AND (f.state <> 'resolved' OR f.resolved_at > NOW() - make_interval(hours => :h))
+           ORDER BY (f.state = 'resolved'), CASE f.severity WHEN 'critical' THEN 0 WHEN 'warning' THEN 1 ELSE 2 END,
+                    f.updated_at DESC
+           LIMIT 300"""), {"b": brands, "h": resolved_hours}).mappings()]
+
+
+def feed_activity(conn: Connection, brands: list[int], limit: int = 50) -> list[dict[str, Any]]:
+    return [dict(r) for r in conn.execute(text(
+        """SELECT e.at, e.finding_id, e.from_state, e.to_state, e.note, f.severity, f.diagnosis->>'title' AS title,
+                  f.diagnosis->'entity'->>'name' AS entity_name, e.details->>'kind' AS kind
+           FROM monitor.finding_events e JOIN monitor.findings f USING (finding_id)
+           WHERE f.brand_id = ANY(:b) AND f.detector LIKE 'live.%' AND e.note <> ''
+           ORDER BY e.at DESC LIMIT :n"""), {"b": brands, "n": limit}).mappings()]
+
+
+_EVENTS = """SELECT e.at, e.finding_id, e.from_state, e.to_state, e.note, e.details,
+                    f.severity, f.diagnosis->>'title' AS title, f.diagnosis->'entity'->>'name' AS entity_name,
+                    (SELECT r.status FROM monitor.live_action_requests r
+                     WHERE r.request_id = e.details->>'request_id' LIMIT 1) AS request_status
+             FROM monitor.finding_events e JOIN monitor.findings f USING (finding_id)"""
+
+
+def finding_events(conn: Connection, finding_id: str, limit: int = 100) -> list[dict[str, Any]]:
+    return [dict(r) for r in conn.execute(text(f"{_EVENTS} WHERE e.finding_id = :f ORDER BY e.at DESC LIMIT :lim"),
+                                          {"f": finding_id, "lim": limit}).mappings()]
+
+
+def entity_events(conn: Connection, level: str, entity_id: str, brand_id: int | None, limit: int) -> list[dict[str, Any]]:
+    """Newest-first trail for every live finding on one entity."""
+    brand = " AND f.brand_id = :b" if brand_id is not None else ""
+    return [dict(r) for r in conn.execute(text(
+        f"{_EVENTS} WHERE f.detector LIKE 'live.%' AND f.entity_type = :lvl AND f.entity_id = :eid{brand} ORDER BY e.at DESC LIMIT :lim"),
+        {"lvl": level, "eid": entity_id, "b": brand_id, "lim": limit}).mappings()]
+
+
+def label_finding(conn: Connection, finding_id: str, label: str, note: str | None, user: str) -> bool:
+    """Records a person's useful/noise label and notes it on the finding's trail. False when no such live finding."""
+    row = conn.execute(text("""SELECT finding_id, state, entity_type, entity_id, diagnosis
+                               FROM monitor.findings WHERE finding_id = :f AND detector LIKE 'live.%'"""),
+                       {"f": finding_id}).mappings().first()
+    if row is None:
+        return False
+    conn.execute(text("INSERT INTO monitor.labels(finding_id, label, note, labelled_by) VALUES (:f, :l, :n, :u)"),
+                 {"f": finding_id, "l": label, "n": note, "u": user})
+    ent = (row["diagnosis"] or {}).get("entity") or {}
+    add_event(conn, finding_id, row["state"], row["state"], f"labelled {label} by {user}" + (f": {note}" if note else ""),
+              {"kind": "label", "actor": user, "actor_type": "user", "at": datetime.now(UTC).isoformat(),
+               "entity_level": ent.get("level") or row["entity_type"], "entity_id": ent.get("id") or row["entity_id"],
+               "label": label, "labelled_by": user, "note": note})
+    return True

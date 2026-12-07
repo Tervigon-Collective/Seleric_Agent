@@ -2,7 +2,7 @@
 
 import pytest
 
-from seleric_swarm.services.bots import creatives
+from seleric_swarm.services import creatives
 from seleric_swarm.services.live_monitor import actions
 
 KEY = "attachment_0d8fbb374b94459da107efcc56e77023"

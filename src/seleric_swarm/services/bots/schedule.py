@@ -9,24 +9,20 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from croniter import croniter
 from sqlalchemy import Connection, text
 
 from seleric_swarm.agent.live_rows import MINOR_UNIT_FIELDS
 from seleric_swarm.services.bots import store
+from seleric_swarm.services.bots.cron import next_cron
 
-
-def next_cron(expr: str, tz: str, after: datetime | None = None) -> datetime:
-    """Next fire time (UTC) of a 5-field cron expression read in ``tz`` (so 0 9 * * * Asia/Kolkata is 03:30 UTC)."""
-    zone = ZoneInfo(tz)
-    start = (after or datetime.now(UTC)).astimezone(zone)
-    return croniter(expr, start).get_next(datetime).astimezone(UTC)
+__all__ = ["next_cron"]  # long-standing import path for callers and tests
 
 
 def fire(conn: Connection, trig: dict[str, Any], bot: dict[str, Any], *, kind: str, reason: str, dedupe_key: str | None,
          detail: dict[str, Any] | None = None, query: str = "") -> str:
     limit = int(bot["limits"].get("max_scheduled_runs_per_day", store.DEFAULT_LIMITS["max_scheduled_runs_per_day"]))
-    if store.scheduled_runs_today(conn, bot["bot_id"]) >= limit:
+    # Folding into a run that is already waiting costs no extra run, so the cap does not stop it.
+    if store.scheduled_runs_today(conn, bot["bot_id"]) >= limit and not store.waiting_run(conn, bot["bot_id"], trig["trigger_id"], kind):
         why = f"Not run: the bot reached its limit of {limit} scheduled runs today."
         store.skip_run(conn, bot["bot_id"], kind=kind, reason=reason, trigger_id=trig["trigger_id"], dedupe_key=dedupe_key,
                        why=why)
@@ -206,16 +202,25 @@ def record_watch(conn: Connection, trig: dict[str, Any], payload: Any, error: st
         return "error"
     fp, prev, before = fingerprint(rows), state.get("fingerprint"), state.get("rows") or {}
     kept = dict(list(rows.items())[:WATCH_KEEP_ROWS])
+    names = {_row_key(r): str(r.get("name") or r.get("campaign_name") or r.get("adset_name") or "")
+             for r in payload["data"] if isinstance(r, dict)}
+    # names are kept for every row seen, so a row that has since dropped out (paused) still has its name
+    known = dict(list({**(state.get("names") or {}), **{k: n for k, n in names.items() if k in kept and n}}.items())[-2000:])
     conn.execute(text("UPDATE bots.triggers SET state = CAST(:s AS jsonb) WHERE trigger_id = :t"),
-                 {"s": json.dumps({"fingerprint": fp, "rows": kept, "checked_at": now.isoformat(), "error": None}, default=str),
+                 {"s": json.dumps({"fingerprint": fp, "rows": kept, "names": known, "checked_at": now.isoformat(),
+                                   "error": None}, default=str),
                   "t": trig["trigger_id"]})
     if prev is None:
         return "baseline"
     if prev == fp:
         return "same"
-    names = {_row_key(r): str(r.get("name") or r.get("campaign_name") or r.get("adset_name") or "")
-             for r in payload["data"] if isinstance(r, dict)}
+    names = {**known, **names}
     moved = changes(before, rows, names)
+    if trig.get("brand_id") is not None:  # D-274: every change on the account is a decision with its own thread
+        from seleric_swarm.services.bots import decisions
+
+        decisions.observe(conn, brand_id=int(trig["brand_id"]), tool=cfg["tool"], before=before, after=rows, names=names,
+                          now=now)
     shown = "; ".join(moved[:WATCH_SHOWN_CHANGES]) + (f"; and {len(moved) - WATCH_SHOWN_CHANGES} more"
                                                       if len(moved) > WATCH_SHOWN_CHANGES else "")
     conn.execute(text("UPDATE bots.triggers SET last_fired_at = :now WHERE trigger_id = :t"), {"now": now, "t": trig["trigger_id"]})

@@ -213,7 +213,11 @@ async def test_approve_report_already_paused_skips_meta(monkeypatch):
     class FakeEngine:
         def begin(self): return FakeConn()
 
+    async def nothing_live(*_a):  # the fresh read sees no campaign by this name: the older path decides
+        return {"meta_campaigns_list": {"rows": {}, "names": {}}}
+
     monkeypatch.setattr(proposals, "resolve_campaign", resolve)
+    monkeypatch.setattr(proposals, "fresh_live", nothing_live)
     monkeypatch.setattr(proposals, "propose", propose)
     monkeypatch.setattr(proposals, "match_pending", lambda *a, **k: None)
     monkeypatch.setattr("seleric_swarm.services.live_monitor.actions.approve", approve)

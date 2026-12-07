@@ -22,7 +22,8 @@ tenants:
     actions:
       budget_step_pct: 20
       max_daily_budget_minor: 100000
-      min_daily_budget_minor: 10000
+      min_daily_budget_minor: 50000
+      min_hours_between_changes: 3
 
 guardrails:
   # auto: recomputed nightly from finance (contribution margin, net AOV) and Meta AOV; manual: use the values below.

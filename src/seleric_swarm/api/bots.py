@@ -51,6 +51,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 
+from seleric_swarm.api.ad_actions import with_mcp_client
 from seleric_swarm.api.mission_access import request_principal
 from seleric_swarm.config.settings import get_settings
 from seleric_swarm.conversations.blobs import (
@@ -60,7 +61,8 @@ from seleric_swarm.conversations.blobs import (
     normalize_content_type,
 )
 from seleric_swarm.conversations.contracts import Principal
-from seleric_swarm.services.bots import creatives, hindsight, schedule, store
+from seleric_swarm.services import creatives
+from seleric_swarm.services.bots import decisions, hindsight, live_state, schedule, store
 
 router = APIRouter(prefix="/v1/bots")
 hooks_router = APIRouter(prefix="/hooks/bots")
@@ -130,7 +132,14 @@ class NewRun(BaseModel):
 
 @router.get("/templates")
 def get_templates(_: Principal = Depends(request_principal)) -> dict[str, Any]:
-    return {"templates": list(store.templates().values()), "read_tools": sorted(store.READ_TOOLS)}
+    """Starting templates. ``goal`` is the short New-bot dialog text; ``instructions`` is what create installs
+    (a playbook may be long — the UI must not dump it into the Goal field)."""
+    templates = []
+    for doc in store.templates().values():
+        ins = str(doc.get("instructions") or "").strip()
+        goal = str(doc.get("goal") or "").strip() or (ins if len(ins) <= 280 else str(doc.get("role") or doc.get("name") or "").strip())
+        templates.append({**doc, "goal": goal, "instructions": ins})
+    return {"templates": templates, "read_tools": sorted(store.READ_TOOLS)}
 
 
 @router.get("")
@@ -139,10 +148,21 @@ def list_bots(_: Principal = Depends(request_principal)) -> dict[str, Any]:
         return {"bots": store.list_bots(conn)}
 
 
+def _judged(conn: Any, runs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """D-274: each recommendation with where it stands on Meta now, and the thread that follows its decision."""
+    threads = decisions.for_runs(conn, runs)
+    for run in live_state.check_runs(conn, runs):
+        for p in (run.get("report") or {}).get("proposals") or []:
+            key = ((p.get("live") or {}).get("key"), decisions.kind_of(p))
+            if all(key) and (tid := threads.get(f"{run['run_id']}:{key[0]}:{key[1]}")):
+                p["thread_id"] = tid
+    return runs
+
+
 @router.get("/inbox")
 def get_inbox(days: int = 1, _: Principal = Depends(request_principal)) -> dict[str, Any]:
     with store.engine().begin() as conn:
-        return {"runs": store.inbox(conn, days=min(max(days, 1), 14))}
+        return {"runs": _judged(conn, store.inbox(conn, days=min(max(days, 1), 14)))}
 
 
 class Dismiss(BaseModel):
@@ -259,7 +279,12 @@ def start_run(bot_id: str, body: NewRun, who: Principal = Depends(request_princi
 @router.get("/{bot_id}/runs")
 def get_runs(bot_id: str, kind: str | None = None, limit: int = 30, _: Principal = Depends(request_principal)) -> dict[str, Any]:
     with store.engine().begin() as conn:
-        return {"runs": store.list_runs(conn, bot_id, kind=kind, limit=min(max(limit, 1), 100))}
+        try:
+            brand = store.get_bot(conn, bot_id)["brand_id"]
+        except KeyError as exc:
+            raise _bad(exc) from exc
+        runs = [{**r, "brand_id": brand} for r in store.list_runs(conn, bot_id, kind=kind, limit=min(max(limit, 1), 100))]
+        return {"runs": _judged(conn, runs)}
 
 
 @router.get("/{bot_id}/activity")
@@ -508,7 +533,6 @@ def get_proposals(bot_id: str, _: Principal = Depends(request_principal)) -> dic
 @router.post("/{bot_id}/proposals/{request_id}/approve")
 async def approve_proposal(bot_id: str, request_id: str, body: Decision, _: Principal = Depends(request_principal)) -> dict[str, Any]:
     """No login yet (B9): the approver is a name chosen from ADS_APPROVERS, recorded on the request, not verified."""
-    from seleric_swarm.api.notifications import _with_client
     from seleric_swarm.services.bots import proposals
     from seleric_swarm.services.live_monitor import actions
 
@@ -516,7 +540,7 @@ async def approve_proposal(bot_id: str, request_id: str, body: Decision, _: Prin
         who = proposals.check_approver(body.approver)
     except proposals.ProposalError as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
-    out = await _with_client(lambda c: actions.approve(c, request_id, who, bot_id=bot_id))
+    out = await with_mcp_client(lambda c: actions.approve(c, request_id, who, bot_id=bot_id))
     with store.engine().begin() as conn:
         run_id = proposals.run_of(conn, bot_id, request_id)
         if run_id:  # a main-chat proposal (D-267) has no bot run to log against
@@ -546,7 +570,6 @@ def reject_proposal(bot_id: str, request_id: str, body: Decision, _: Principal =
 async def approve_report_proposal(bot_id: str, run_id: str, index: int, body: Decision,
                                   _: Principal = Depends(request_principal)) -> dict[str, Any]:
     """Needs-action card Approve: reuse a filed request, or resolve the report proposal → file → run on Meta."""
-    from seleric_swarm.api.notifications import _with_client
     from seleric_swarm.exploration.space import default_meta_account_id
     from seleric_swarm.services.bots import proposals
 
@@ -560,7 +583,7 @@ async def approve_report_proposal(bot_id: str, run_id: str, index: int, body: De
     if not account:
         raise HTTPException(status_code=400, detail="this brand has no Meta ad account configured")
     try:
-        return await _with_client(lambda c: proposals.approve_report_proposal(c, bot, run, index, body.approver, account))
+        return await with_mcp_client(lambda c: proposals.approve_report_proposal(c, bot, run, index, body.approver, account))
     except proposals.ProposalError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 

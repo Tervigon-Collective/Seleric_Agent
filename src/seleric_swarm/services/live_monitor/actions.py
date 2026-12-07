@@ -18,7 +18,7 @@ from typing import Any
 
 from sqlalchemy import text
 
-from seleric_swarm.services.bots import creatives
+from seleric_swarm.services import creatives
 from seleric_swarm.services.live_monitor import config as C
 from seleric_swarm.services.live_monitor import store
 from seleric_swarm.services.live_monitor.core.model import Snapshot

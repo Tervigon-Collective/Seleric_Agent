@@ -52,7 +52,9 @@ AGENT_LLM_WAIT_BUDGET_S = LLM_WAIT_BUDGET_S
 cooldown_for = cooldown_seconds  # name used by unit tests
 
 # Wall-clock cap on ONE model request (agent-loop specific transport concern).
-AGENT_LLM_REQUEST_CAP_S = float(os.getenv("AGENT_LLM_REQUEST_CAP_S", "60"))
+# High thinking (gpt-5-mini) often needs >60s before the first token; 180 keeps the per-request
+# gate below AGENT_LLM_TIMEOUT_S / mission budget without false LLM_UNAVAILABLE (2026-12-06).
+AGENT_LLM_REQUEST_CAP_S = float(os.getenv("AGENT_LLM_REQUEST_CAP_S", "300"))
 AGENT_LLM_STALL_CAP_S = float(os.getenv("AGENT_LLM_STALL_CAP_S", "30"))
 LIVE_STREAM: contextvars.ContextVar[bool] = contextvars.ContextVar("seleric_live_stream", default=False)
 
@@ -149,6 +151,61 @@ class HealthGatedChatModel(OpenAIChatModel):
         except Exception as exc:
             wrapped = _as_model_api_error(self.model_name, exc)
             self._record_failure(exc)
+            raise wrapped from exc
+        self._health.recover(self._health_key)
+
+
+class ProviderGatedModel(WrapperModel):
+    """Wrap any pydantic-ai model so provider failures become ``ModelAPIError``.
+
+    ``FallbackModel`` only falls through on ``ModelAPIError`` by default. ChatGPT's
+    Responses path raises bare ``openai.APIError`` (e.g. subscription sharing quota),
+    which used to abort the chain before Azure / Claude backups ran. Azure already
+    goes through ``HealthGatedChatModel``; this is the same gate for the other providers.
+    """
+
+    def __init__(
+        self,
+        wrapped: Any,
+        *,
+        health: ModelHealth,
+        health_key: str,
+    ) -> None:
+        super().__init__(wrapped)
+        self._health = health
+        self._health_key = health_key
+        health.register(health_key)
+
+    def _gate(self) -> None:
+        if self._health.should_skip(self._health_key):
+            raise ModelAPIError(self.model_name, "skipped: model is cooling down after a failure")
+
+    async def request(self, *args: Any, **kwargs: Any) -> Any:
+        self._gate()
+        try:
+            response = await self.wrapped.request(*args, **kwargs)
+        except ModelAPIError as exc:
+            self._health.record_failure(self._health_key, exc)
+            raise
+        except Exception as exc:
+            wrapped = _as_model_api_error(self.model_name, exc)
+            self._health.record_failure(self._health_key, exc)
+            raise wrapped from exc
+        self._health.recover(self._health_key)
+        return response
+
+    @asynccontextmanager
+    async def request_stream(self, *args: Any, **kwargs: Any) -> AsyncIterator[Any]:
+        self._gate()
+        try:
+            async with self.wrapped.request_stream(*args, **kwargs) as streamed:
+                yield streamed
+        except ModelAPIError as exc:
+            self._health.record_failure(self._health_key, exc)
+            raise
+        except Exception as exc:
+            wrapped = _as_model_api_error(self.model_name, exc)
+            self._health.record_failure(self._health_key, exc)
             raise wrapped from exc
         self._health.recover(self._health_key)
 

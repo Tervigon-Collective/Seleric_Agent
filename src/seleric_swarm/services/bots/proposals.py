@@ -22,7 +22,8 @@ from pydantic_ai import RunContext
 from sqlalchemy import text
 
 from seleric_swarm.agent.dependencies import SelericDeps
-from seleric_swarm.services.bots import creatives, store
+from seleric_swarm.services import creatives
+from seleric_swarm.services.bots import live_state, store
 
 TOOL = store.PROPOSE_TOOL
 IST = ZoneInfo("Asia/Kolkata")
@@ -425,6 +426,82 @@ async def resolve_campaign_id(client: Any, account_id: str, entity: str) -> str:
     return (await resolve_campaign(client, account_id, entity))["id"]
 
 
+async def fresh_live(client: Any, account_id: str) -> dict[str, Any]:
+    """A fresh read of the account's ACTIVE campaigns and ACTIVE ads, in the shape live_state judges."""
+    from seleric_swarm.services.bots.schedule import _row_key, project
+
+    out: dict[str, Any] = {}
+    now = datetime.now(UTC).isoformat()
+    for tool, fields in ((live_state.CAMPAIGNS, ["effective_status", "daily_budget", "lifetime_budget", "updated_time"]),
+                         (live_state.ADS, ["campaign_id", "effective_status"])):
+        status = live_state.SERVING if tool == live_state.ADS else ["ACTIVE"]
+        env = await _check(client, tool, {"account_id": account_id, "status": status, "limit": 500})
+        paging = env.get("paging") or {}
+        if env.get("success") is False or env.get("error") or paging.get("has_next"):
+            raise ProposalError(f"could not read what is live on Meta right now ({tool}); try again in a minute")
+        rows = project(env, fields) or {}
+        names = {_row_key(r): str(r.get("name") or "") for r in env.get("data") or [] if isinstance(r, dict)}
+        out[tool] = {"rows": rows, "names": names, "checked_at": now}
+    return live_state.annotate(out)
+
+
+def guardrail(proposal: dict[str, Any], live: dict[str, Any], names: dict[str, str], brand_id: Any) -> None:
+    """The brand's limits on a budget change, on the live value: step size, floor, and time since the last change."""
+    from seleric_swarm.services.bots.tracking import _rs, matched
+    from seleric_swarm.services.live_monitor.config import meta_tenant
+
+    field = " ".join(str(proposal.get("field") or "").casefold().split())
+    tenant = meta_tenant(int(brand_id)) if brand_id is not None else None
+    camps = live.get(live_state.CAMPAIGNS) or {}
+    key = matched(str(proposal.get("entity") or ""), {**names, **(camps.get("names") or {})})
+    row = (camps.get("rows") or {}).get(key or "") or {}
+    if tenant is None or "budget" not in field or not row:
+        return
+    limits = tenant.actions
+    try:
+        cur = float(row.get("lifetime_budget" if field.startswith("lifetime") else "daily_budget") or 0)
+        new = float(proposal.get("proposed"))
+    except (TypeError, ValueError):
+        return
+    if new <= 0:
+        return  # a pause: no size or floor to check
+    floor = limits.min_daily_budget_minor / 100
+    if field.startswith("daily") and new < floor:
+        raise ProposalError(f"{_rs(new)} is below the {_rs(floor)} a-day floor; pause the campaign instead")
+    if cur and abs(new - cur) / cur * 100 > limits.budget_step_pct + 0.5:
+        raise ProposalError(f"{_rs(cur)} → {_rs(new)} is a {abs(new - cur) / cur:.0%} step; the limit is "
+                            f"{limits.budget_step_pct}% per change")
+    changed = str(row.get("updated_time") or "")
+    if changed and limits.min_hours_between_changes:
+        try:
+            last = datetime.strptime(changed, "%Y-%m-%dT%H:%M:%S%z")
+        except ValueError:
+            return
+        wait = last + timedelta(hours=limits.min_hours_between_changes) - datetime.now(UTC)
+        if wait.total_seconds() > 0:
+            raise ProposalError(f"this campaign was last changed at {last.astimezone(IST).strftime('%H:%M')} IST; "
+                                f"the limit is one change per {limits.min_hours_between_changes} hours, so wait until "
+                                f"{(last + timedelta(hours=limits.min_hours_between_changes)).astimezone(IST).strftime('%H:%M')} IST")
+
+
+def _record_taken(conn: Any, bot: dict[str, Any], proposal: dict[str, Any], live: dict[str, Any], names: dict[str, str],
+                  who: str, out: dict[str, Any]) -> None:
+    """D-274: an executed approval takes the decision it answers (and opens one if the brief's was never recorded)."""
+    from seleric_swarm.services.bots import decisions
+    from seleric_swarm.services.bots.tracking import _rs, matched
+
+    change = decisions.kind_of(proposal)
+    known = {**names, **((live.get(live_state.CAMPAIGNS) or {}).get("names") or {})}
+    key = matched(str(proposal.get("entity") or ""), known)
+    if out.get("status") != "executed" or not change or not key or bot.get("brand_id") is None:
+        return
+    cur, new = proposal.get("current"), proposal.get("proposed")
+    value = f": {_rs(float(cur))} → {_rs(float(new))} a day" if change in ("cut", "raise") else ""
+    decisions.taken(conn, brand_id=int(bot["brand_id"]), key=key, name=known.get(key, ""), change=change,
+                    by=f"approved by {who}", line=f"**Approved by {who} and applied on Meta**{value}.",
+                    before=cur, after=new if change in ("cut", "raise") else None)
+
+
 async def approve_report_proposal(client: Any, bot: dict[str, Any], run: dict[str, Any], index: int, approver: str,
                                   account_id: str) -> dict[str, Any]:
     """Approve the decision at report.proposals[index]: reuse a pending request, or file from the report then approve.
@@ -442,6 +519,20 @@ async def approve_report_proposal(client: Any, bot: dict[str, Any], run: dict[st
     with store.engine().begin() as conn:
         pending = match_pending(conn, bot["bot_id"], run["run_id"], proposal)
     request_id = pending["request_id"] if pending else None
+    names = (((report.get("live_state") or {}).get(live_state.CAMPAIGNS) or {}).get("names")) or {}
+    now = await fresh_live(client, account_id)
+    seen = live_state.verdict(proposal, now, names)
+    if seen and seen["state"] == "done":  # Meta already shows it: record it so the item clears, write nothing
+        out = {"status": "executed", "summary": str(proposal.get("entity") or ""), "error": None, "already": True,
+               "message": seen["note"]}
+        with store.engine().begin() as conn:
+            store.add_activity(conn, run["run_id"], bot["bot_id"], kind="note", tool="approve_ad_change",
+                               target=str(proposal.get("entity") or ""), outcome="completed", scope="meta_ads:write",
+                               decision=f"approved by {who} (already live)", summary=seen["note"], detail=out)
+        return out
+    if seen and seen["state"] != "open":
+        raise ProposalError(seen["note"])
+    guardrail(proposal, now, names, bot.get("brand_id"))
     if request_id is None:
         entity = str(proposal.get("entity") or "").strip()
         if not entity:
@@ -478,6 +569,7 @@ async def approve_report_proposal(client: Any, bot: dict[str, Any], run: dict[st
             raise ProposalError(filed.get("message") or "could not file this change")
     out = await actions.approve(client, request_id, who, bot_id=bot["bot_id"])
     with store.engine().begin() as conn:
+        _record_taken(conn, bot, proposal, now, names, who, out)
         store.add_activity(conn, run["run_id"], bot["bot_id"], kind="note", tool="approve_ad_change", target=request_id,
                            outcome="completed" if out.get("status") == "executed" else "failed", scope="meta_ads:write",
                            decision=f"approved by {who}",

@@ -66,12 +66,13 @@ def _build(action_id: str, entity_id: str, live: dict, snap=None, inputs=None):
 def test_budget_actions_respect_mcp_raise_limit_cap_and_floor():
     up = _build("budget_up", CAMPAIGN, {CAMPAIGN: {"daily_budget": "50000"}})
     assert up.change == {"daily_budget": 55000}  # +10 %: the MCP refuses more
-    down = _build("budget_down", CAMPAIGN, {CAMPAIGN: {"daily_budget": "50000"}})
-    assert down.change == {"daily_budget": 40000}
+    down = _build("budget_down", CAMPAIGN, {CAMPAIGN: {"daily_budget": "80000"}})
+    assert down.change == {"daily_budget": 64000}  # -20 %
+    assert _build("budget_down", CAMPAIGN, {CAMPAIGN: {"daily_budget": "55000"}}).change == {"daily_budget": 50000}  # ₹500 floor
     with pytest.raises(ValueError, match="no headroom"):
         _build("budget_up", CAMPAIGN, {CAMPAIGN: {"daily_budget": "100000"}})
     with pytest.raises(ValueError, match="floor"):
-        _build("budget_down", CAMPAIGN, {CAMPAIGN: {"daily_budget": "10000"}})
+        _build("budget_down", CAMPAIGN, {CAMPAIGN: {"daily_budget": "50000"}})
 
 
 def test_budget_on_ad_goes_to_the_campaign_when_cbo():

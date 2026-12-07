@@ -11,6 +11,8 @@ from seleric_swarm.agent.model_health import (
     COOLDOWN_TIMEOUT_S,
     HealthGatedChatModel,
     ModelHealth,
+    PatientModel,
+    ProviderGatedModel,
     cooldown_for,
 )
 
@@ -280,6 +282,36 @@ async def test_a_truncated_empty_response_falls_through_to_the_next_model(monkey
     chain = FallbackModel(_gated(health, "thinker"), FunctionModel(lambda m, i: ModelResponse(parts=[TextPart("ok")])))
     run = await Agent(PatientModel(chain, health=health)).run("q")
     assert run.output == "ok"
+
+
+async def test_bare_openai_api_error_falls_through_via_provider_gate():
+    """Campaign Execution 2026-12-05: ChatGPT subscription sharing quota raised bare
+    openai.APIError; FallbackModel (default fallback_on=ModelAPIError) re-raised and
+    never tried Azure. ProviderGatedModel converts it so the next model answers."""
+    import httpx
+    from openai import APIError
+    from pydantic_ai import Agent
+    from pydantic_ai.messages import ModelResponse, TextPart
+    from pydantic_ai.models.fallback import FallbackModel
+    from pydantic_ai.models.function import FunctionModel
+    from pydantic_ai.models.wrapper import WrapperModel
+
+    class _QuotaRaise(WrapperModel):
+        async def request(self, *args, **kwargs):
+            raise APIError(
+                message="The ChatGPT user has reached their Subscription Sharing usage limit.",
+                request=httpx.Request("POST", "https://api.openai.com/v1/responses"),
+                body=None,
+            )
+
+    health, _clock = _health()
+    # FunctionModel is a real Model so WrapperModel accepts it; the outer gate is what matters.
+    gated = ProviderGatedModel(_QuotaRaise(FunctionModel(lambda m, i: ModelResponse(parts=[TextPart("unused")]))),
+                               health=health, health_key="chatgpt")
+    chain = FallbackModel(gated, FunctionModel(lambda m, i: ModelResponse(parts=[TextPart("azure-ok")])))
+    run = await Agent(PatientModel(chain, health=health)).run("q")
+    assert run.output == "azure-ok"
+    assert health.should_skip("chatgpt")
 
 
 def test_repeated_429s_back_off_and_a_success_resets():

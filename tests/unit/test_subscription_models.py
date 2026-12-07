@@ -113,12 +113,18 @@ def test_loop_uses_responses_for_chatgpt_and_the_cli_for_claude():
     claude = store.add_cli_connection("claude-code", hint="pro")
     settings = Settings(llm_provider="azure_openai_compatible", azure_openai_api_key="az", azure_openai_endpoint="https://azure.example.invalid")
     store.save_roles({"main": [{"connection": chat["id"], "model": "gpt-4.1"}, {"connection": claude["id"], "model": "sonnet"}], "helper": []}, None)
+    from seleric_swarm.agent.model_health import ProviderGatedModel
+
     model = resolve_loop_model(settings)
     chain = list(model.wrapped.models) if isinstance(model.wrapped, FallbackModel) else [model.wrapped]
-    assert isinstance(chain[0], OpenAIResponsesModel)
-    assert chain[0].profile["openai_responses_requires_streaming"] is True
-    assert str(chain[0].client.base_url).startswith("https://api.openai.com/v1")
-    assert isinstance(chain[1], ClaudeModel)
+    # ChatGPT / Claude are ProviderGated so bare openai.APIError becomes ModelAPIError and FallbackModel
+    # can reach the next entry (Azure). Unwrap the gate for the provider-specific checks.
+    assert isinstance(chain[0], ProviderGatedModel)
+    assert isinstance(chain[0].wrapped, OpenAIResponsesModel)
+    assert chain[0].wrapped.profile["openai_responses_requires_streaming"] is True
+    assert str(chain[0].wrapped.client.base_url).startswith("https://api.openai.com/v1")
+    assert isinstance(chain[1], ProviderGatedModel)
+    assert isinstance(chain[1].wrapped, ClaudeModel)
 
 
 def test_unsaved_defaults_prefer_subscription_then_azure_only():
@@ -147,3 +153,32 @@ def test_unsaved_defaults_prefer_subscription_then_azure_only():
     ]
     assert [c["id"] for c in store.view(settings)["connections"][:1]] == [chat["id"]]
     assert store.view(settings)["defaults"]["main"][0]["connection"] == chat["id"]
+
+
+def test_saved_subscription_only_list_still_gets_azure_fallback():
+    """A Main list that forgot Azure must still fall through when the plan is exhausted."""
+    secret = credential_from_token(
+        {"access_token": "atk", "refresh_token": "rtk", "scope": "chatgpt.tokens.use.direct", "expires_in": 999999},
+        {"sub": "user"}, client_id="oaiapp_x",
+    )
+    chat = store.add_oauth_connection("chatgpt", json.dumps(secret))
+    claude = store.add_cli_connection("claude-code", hint="pro")
+    settings = Settings(
+        llm_provider="azure_openai_compatible",
+        azure_openai_api_key="az",
+        azure_openai_endpoint="https://azure.example.invalid",
+        azure_openai_models='["gpt-5-mini"]',
+        azure_openai_helper_model="Llama-4-Maverick",
+    )
+    store.save_roles(
+        {"main": [{"connection": claude["id"], "model": "sonnet"}], "helper": [{"connection": chat["id"], "model": "gpt-6.2-sol"}]},
+        None,
+    )
+    assert store.role_chain(settings, "main") == [
+        (claude["id"], "sonnet", None),
+        ("azure", "gpt-5-mini", None),
+    ]
+    assert store.role_chain(settings, "helper") == [
+        (chat["id"], "gpt-6.2-sol", None),
+        ("azure", "Llama-4-Maverick", None),
+    ]

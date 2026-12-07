@@ -25,6 +25,7 @@ from seleric_swarm.agent.model_health import (
     MODEL_HEALTH,
     HealthGatedChatModel,
     PatientModel,
+    ProviderGatedModel,
 )
 from seleric_swarm.config.settings import Settings
 
@@ -143,9 +144,15 @@ def resolve_loop_model(settings: Settings) -> Model:
 
     def tuning_for(name: str, thinking: str | None, reasoning: bool) -> OpenAIChatModelSettings:
         if reasoning:
+            effort = thinking or LOOP_REASONING_EFFORT
+            # High thinking burns completion tokens before any tool call; size the cap by effort
+            # (2026-12-06 Campaign Execution: high + default 6k → "hit its token limit before producing any output").
+            budget = {"minimal": 2_000, "low": 4_000, "medium": 12_000, "high": 28_000}.get(
+                str(effort), LOOP_REASONING_BUDGET
+            )
             return OpenAIChatModelSettings(
-                openai_reasoning_effort=thinking or LOOP_REASONING_EFFORT,
-                max_tokens=LOOP_MAX_TOKENS + LOOP_REASONING_BUDGET,
+                openai_reasoning_effort=effort,
+                max_tokens=LOOP_MAX_TOKENS + budget,
             )
         return OpenAIChatModelSettings(temperature=0, max_tokens=LOOP_MAX_TOKENS)
 
@@ -153,26 +160,35 @@ def resolve_loop_model(settings: Settings) -> Model:
     for conn, name, thinking in chain:
         reasoning = bool(thinking) or is_reasoning_model(name)
         tuning = tuning_for(name, thinking, reasoning)
+        health_key = f"loop:{conn.id}:{name}"
         if conn.provider == "claude-code":
             from seleric_swarm.llm.claude_code import ClaudeCodeModel
 
-            chat = ClaudeCodeModel(name)
+            # ClaudeCodeModel already raises ModelAPIError; gate still applies cooldown skips.
+            chat: Model = ProviderGatedModel(ClaudeCodeModel(name), health=MODEL_HEALTH, health_key=health_key)
         elif conn.provider == "chatgpt":
             from openai import AsyncOpenAI
 
             from seleric_swarm.llm.chatgpt_plan import RESOURCE, access_token
 
             client = AsyncOpenAI(api_key=access_token(conn.id), base_url=RESOURCE)
-            chat = OpenAIResponsesModel(
-                name,
-                provider=OpenAIProvider(openai_client=client),
-                profile={"openai_responses_requires_streaming": True, "openai_responses_requires_store_false": True},
-                settings=tuning,
+            # Bare openai.APIError (quota / sharing limit) must become ModelAPIError or FallbackModel
+            # never tries Azure — that is what broke the Campaign Execution brief on 2026-12-05.
+            chat = ProviderGatedModel(
+                OpenAIResponsesModel(
+                    name,
+                    provider=OpenAIProvider(openai_client=client),
+                    profile={"openai_responses_requires_streaming": True, "openai_responses_requires_store_false": True},
+                    settings=tuning,
+                ),
+                health=MODEL_HEALTH,
+                health_key=health_key,
             )
         else:
             chat = HealthGatedChatModel(
-                name, provider=provider_for(conn), settings=tuning, health=MODEL_HEALTH, health_key=f"loop:{conn.id}:{name}"
+                name, provider=provider_for(conn), settings=tuning, health=MODEL_HEALTH, health_key=health_key
             )
         models.append(EffortModel(chat) if reasoning and conn.provider != "claude-code" else chat)
+    # Default fallback_on=(ModelAPIError,): every entry above must raise that (not bare APIError).
     chain_model: Model = models[0] if len(models) == 1 else FallbackModel(*models)
     return PatientModel(chain_model, health=MODEL_HEALTH)

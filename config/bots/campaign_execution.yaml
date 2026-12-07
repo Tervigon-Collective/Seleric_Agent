@@ -3,6 +3,8 @@
 template: campaign_execution
 name: Campaign Execution
 role: Daily campaign execution brief (PDF)
+# Short text for the New bot dialog only. The playbook stays in ``instructions`` and is what create() installs.
+goal: Write the Tilting Heads campaign execution brief as a PDF — yesterday each morning, and today-so-far every hour.
 tools: []
 triggers:
   - kind: cron
@@ -14,6 +16,39 @@ triggers:
         Build the daily campaign execution brief for yesterday (the full IST day before today) exactly as your goal
         describes, attach it with build_report_pdf, and keep the email body to the summary.
       email: [tripti@seleric.ai]
+      # D-268: live Meta state before the run so the next brief can mark decisions Implemented / Not implemented
+      snapshot:
+        - tool: meta_campaigns_list
+          args: {limit: 500, status: [ACTIVE], brand_id: "20", account_id: "act_1685189008684458"}
+          fields: [effective_status, daily_budget, lifetime_budget]
+        # D-274: which campaigns actually deliver (at least one ACTIVE ad); marks each campaign row delivering
+        - tool: meta_ads_list
+          args: {limit: 500, status: [ACTIVE, WITH_ISSUES], brand_id: "20", account_id: "act_1685189008684458"}
+          fields: [campaign_id, effective_status]
+  - kind: cron
+    config:
+      cron: "15 10-23 * * *"
+      timezone: Asia/Kolkata
+      title: Hourly campaign execution brief
+      email: [tripti@seleric.ai, gaurav@seleric.ai, parveen@seleric.ai, pawan@tervigon.com]
+      snapshot:
+        - tool: meta_campaigns_list
+          args: {limit: 500, status: [ACTIVE], brand_id: "20", account_id: "act_1685189008684458"}
+          fields: [effective_status, daily_budget, lifetime_budget]
+        # D-274: which campaigns actually deliver (at least one ACTIVE ad); marks each campaign row delivering
+        - tool: meta_ads_list
+          args: {limit: 500, status: [ACTIVE, WITH_ISSUES], brand_id: "20", account_id: "act_1685189008684458"}
+          fields: [campaign_id, effective_status]
+      task: |
+        HOURLY INTRADAY run: this overrides the "yesterday" rule in your goal. Start the PDF with the decision-tracking page when a tracking block is given. D = TODAY (IST), so far. Keep the same five pages, basis and rules, with these changes:
+        - Cutoff H = the EARLIEST latest_complete_bucket across your hourly build_dataset_query sources (an hour counts only once each source's data has passed it). State H on page 1 with each source's sources[].coverage.data_reaches.
+        - Cut every today figure at H. Daily-only finance figures are whole-day snapshots: scale each by today's Shopify share (total_sales 00:00-H / all fetched hours; orders by payment_orders). Never set a snapshot against spend cut at H.
+        - Every comparison uses the SAME HOURS 00:00 to H on each comparison day (day before, 3 days, 7 days, 4 same weekdays, 28 days), never full days. Fetch hourly series D-28..D for sales, orders, spend by platform and sessions, and cut them in run_python.
+        - Page 1 title "<Weekday> so far and the rest of today". KPIs are today so far. Spend rule on sales booked so far: spend allowed at 40% minus spend so far; gross sales needed for the current spend. Checkpoints: only those still ahead today, each with the cumulative pace target and the decision.
+        - Page 3: campaigns today so far (spend, attributed gross sales, orders, ratio) vs prior 7 days same-hours (00:00–H) ratio, not full days. Say so if today's campaign rows look incomplete.
+        - Page 4: closing forecast for today = sales so far + the rest of the day, scaled by today's pace vs the same hours historically (equal weight 7 days and 4 same weekdays); show both inputs. Spend ceiling = forecast x 0.40; remaining = ceiling minus spend so far. Daily calendar D-7..D-1 full days, plus today so far.
+        - Page 5: SKU windows from full days ending yesterday; mark products that sold today so far.
+        Title: "Tilting Heads · Intraday campaign execution brief · <Weekday> <D>". Attach with build_report_pdf; short email body as usual.
 notify:
   email: []
 skills: []
@@ -90,9 +125,11 @@ instructions: |
   Page 3 — ## Campaigns by gross sales
   - Table sorted by D gross sales, every campaign with spend or sales on D, Unattributed last: Campaign (short name) |
     Platform | Spend | Gross sales | Orders | Spend ratio D | Spend ratio prior 7 days | Decision.
-  - Decision rule (state it under the table): Scale = ratio ≤ 40% on D and prior 7 days with ≥ 2 orders in total;
-    Hold = 40–60% or too few orders to judge; Reduce = ratio > 60% on both D and prior 7 days, or ≥ ₹1,000 spend on
-    D and on the prior 7 days with no attributed gross sales; Watch = new (under 3 days of spend).
+  - Decision rule (state it under the table; apply in this order, first match wins):
+    Watch = under 3 days of spend (even if ratios would Scale); Reduce = ratio > 60% on both D and prior 7 days, or
+    ≥ ₹1,000 spend on D and on the prior 7 days with no attributed gross sales; Scale = ratio ≤ 40% on D and prior 7
+    days with ≥ 2 orders in total; Hold = everything else (either period in 40–60%, the two periods disagree across
+    Scale/Reduce, or too few orders to judge). Do not invent a soft "defer Scale/Reduce" label.
   - Totals line: attributed vs unattributed gross sales; spend on campaigns with zero sales on D (₹ and % of spend).
     Campaign rows are Shopify only: name the difference to brand gross sales as non-Shopify (e.g. Amazon) sales.
 

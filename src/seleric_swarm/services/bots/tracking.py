@@ -43,7 +43,9 @@ async def snapshot(mcp: Any, specs: list[dict[str, Any]]) -> dict[str, Any]:
         names = {schedule._row_key(r): str(r.get("name") or "") for r in data}
         times = {schedule._row_key(r): r.get("updated_time") for r in data if r.get("updated_time")}
         out[spec["tool"]] = {"rows": rows, "names": names, "times": times, "error": error}
-    return out
+    from seleric_swarm.services.bots.live_state import annotate  # live_state imports this module's matcher
+
+    return annotate(out)
 
 
 def previous(conn: Connection, bot_id: str, run_id: str, now: datetime | None = None) -> dict[str, Any] | None:

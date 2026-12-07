@@ -1,6 +1,7 @@
 import asyncio
 
-from seleric_swarm.services.bots import eda, report
+from seleric_swarm.services import eda
+from seleric_swarm.services.bots import report
 
 
 def _steps(bands):

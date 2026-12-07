@@ -162,10 +162,13 @@ def main() -> None:
         "pandas": ("pandas",),
         "scipy": ("scipy", "scipy.stats", "scipy.special", "scipy.linalg"),
         "statsmodels": ("statsmodels", "statsmodels.api"),
+        # datetime pulls ``_strptime`` on first strptime/strftime; load both before the import
+        # guard arms so a script that only ``import datetime`` still parses dates.
+        "datetime": ("datetime", "_strptime"),
     }
     code = request["code"]
     for root, mods in _preload.items():
-        if root in allowed and root in code:
+        if root in allowed and (root == "datetime" or root in code):
             for mod in mods:
                 with contextlib.suppress(Exception):
                     __import__(mod)

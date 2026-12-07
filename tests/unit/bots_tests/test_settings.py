@@ -61,6 +61,46 @@ def test_schedule_fields_are_checked_and_kept():
         store.check_trigger("cron", {"cron": "0 9 * * 1", "format_doc": {"name": "no id"}})
 
 
+def test_editing_a_schedule_keeps_its_snapshot(monkeypatch):
+    """Schedules UI omits snapshot; update_trigger must not wipe D-268 tracking specs."""
+    snap = [{"tool": "meta_campaigns_list", "args": {"limit": 500, "brand_id": "20"}, "fields": ["daily_budget"]}]
+    old = {"kind": "cron", "enabled": True, "config": {"cron": "15 10-23 * * *", "timezone": "Asia/Kolkata",
+                                                       "title": "Hourly", "task": "brief", "snapshot": snap}}
+    saved: dict = {}
+
+    class _Res:
+        def __init__(self, row):
+            self._row = row
+
+        def mappings(self):
+            return self
+
+        def first(self):
+            return self._row
+
+        def one(self):
+            return self._row
+
+    class _Conn:
+        def execute(self, stmt, params=None):
+            sql = str(stmt)
+            if "SELECT kind, enabled, config" in sql:
+                return _Res(old)
+            if "UPDATE bots.triggers" in sql:
+                saved["config"] = json.loads(params["c"])
+                return _Res(None)
+            return _Res({"trigger_id": "trg_1", "kind": "cron", "enabled": True, "config": saved["config"],
+                         "next_run_at": None, "last_fired_at": None, "state": {}})
+
+    monkeypatch.setattr(store, "next_cron", lambda *a, **k: None)
+    store.update_trigger(_Conn(), "bot_1", "trg_1",
+                         {"cron": "15 10-23 * * *", "timezone": "Asia/Kolkata", "title": "Hourly", "task": "brief",
+                          "email": ["tripti@seleric.ai"]})
+    assert saved["config"]["snapshot"] == [{"tool": "meta_campaigns_list", "args": {"limit": 500, "brand_id": "20"},
+                                            "fields": ["daily_budget"]}]
+    assert saved["config"]["email"] == ["tripti@seleric.ai"]
+
+
 def test_a_schedule_runs_its_own_task_in_its_format():
     asked = worker.question(CRON, WEEKLY, "Section 1: Spend\nSection 2: Top campaigns")
     assert "Weekly Meta report" in asked and "last week's Meta spend" in asked

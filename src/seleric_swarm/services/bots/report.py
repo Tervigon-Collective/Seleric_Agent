@@ -12,7 +12,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-from seleric_swarm.services.bots import eda
+from seleric_swarm.services import eda
 
 _log = logging.getLogger("seleric.bots")
 

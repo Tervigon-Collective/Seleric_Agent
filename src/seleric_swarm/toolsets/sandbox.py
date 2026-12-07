@@ -52,8 +52,11 @@ _DEFAULT_RESULT_CHARS = 20_000
 _DEFAULT_MAX_METRICS = 500
 
 # stdlib modules the sandbox may import; project stats stack added only if installed.
+# ``_strptime`` is datetime's private helper — ``datetime.strptime`` / ``strftime`` import it
+# lazily, so without it on the allow-list every date parse fails mid-script (Campaign Execution
+# brief 2026-12-06: pages filled with "No data available" after the sandbox blocked it).
 _ALLOWED_IMPORTS: set[str] = {
-    "math", "statistics", "json", "datetime", "itertools",
+    "math", "statistics", "json", "datetime", "_strptime", "itertools",
     "functools", "collections", "decimal", "fractions", "re", "time",
 }
 for _opt in ("numpy", "pandas", "scipy", "statsmodels"):
@@ -191,12 +194,18 @@ async def _run_in_child(code: str, evidence: list[dict[str, Any]], workdir: Path
 
 async def run_python(
     ctx: RunContext[SelericDeps],
-    code: str,
+    code: str = "",
     evidence_ids: list[str] | None = None,
     purpose: str = "",
     rows: list[dict[str, Any]] | None = None,
+    script: str | None = None,
+    query_id: str | None = None,
 ) -> ToolResult:
     """Run a short python script to aggregate/transform already-fetched evidence.
+
+    Pass the script as ``code`` (preferred). Some models send ``script`` instead —
+    that is accepted as an alias. ``query_id`` is treated as a single evidence id when
+    ``evidence_ids`` is omitted.
 
     Use this for computation the fixed analytics tools don't cover (custom
     ratios, rankings, multi-step arithmetic). It never fetches data — pass the
@@ -224,6 +233,18 @@ async def run_python(
     Returns a Finding artifact id. On a code error you get the traceback back
     to fix and retry.
     """
+    if not code and script:
+        code = script
+    if not code:
+        return ToolResult(
+            success=False,
+            summary="run_python needs code (or script) with the python to execute",
+            error_code="SANDBOX_MISSING_CODE",
+            retryable=True,
+        )
+    if query_id and not evidence_ids:
+        evidence_ids = [query_id]
+
     if not _enabled():
         return ToolResult(
             success=False,

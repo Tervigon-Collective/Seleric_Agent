@@ -10,7 +10,7 @@ from pydantic_ai import RunContext
 
 from seleric_swarm.agent.dependencies import SelericDeps
 from seleric_swarm.agent.output import ToolResult
-from seleric_swarm.services.bots import eda
+from seleric_swarm.services import eda
 from seleric_swarm.services.live_monitor.store import engine
 from seleric_swarm.services.planning import meters, records, store
 

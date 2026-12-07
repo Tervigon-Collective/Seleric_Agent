@@ -15,20 +15,20 @@ import base64
 import json
 import logging
 import os
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import uuid4
 
 from sqlalchemy import text
 
 from seleric_swarm.agent import report_tools
+from seleric_swarm.conversations.contracts import Message, MessagePart, MessagePartType, MessageRole, Thread
 from seleric_swarm.mail.send import Attachment
+from seleric_swarm.services import creatives, eda
 from seleric_swarm.services.bots import (
     delivery,
-    eda,
     finding_handoff,
     hindsight,
-    creatives,
     meter_tool,
     proposals,
     report,
@@ -37,11 +37,13 @@ from seleric_swarm.services.bots import (
     tracking,
     store,
 )
+from seleric_swarm.services.bots import decisions as ledger  # "decisions" is a run-local name below
 from seleric_swarm.services.bots.settings_tools import gets_settings_tools
 
 _log = logging.getLogger("seleric.bots")
 
 TICK_S = float(os.getenv("BOTS_TICK_S", "15"))
+MAX_FOLLOW_UPS = 5  # decision readings per tick, so a backlog never holds up the runs
 CONCURRENCY = int(os.getenv("BOTS_CONCURRENCY", "2"))
 OUTCOMES = ("action_needed", "no_action", "cleared", "unverified")
 TARGET_KEYS = ("object_id", "campaign_id", "adset_id", "ad_id", "account_id", "customer_id", "brand_id")
@@ -373,6 +375,25 @@ async def execute(runtime: Any, run: dict[str, Any]) -> None:
         _log.warning("bot_run_requeued run=%s attempt=%s delay_s=%.1f why=%s", run["run_id"], new_attempt, delay, why)
         return
 
+    # Schedule asked for a PDF but the agent never called build_report_pdf — retry once before finishing.
+    if (
+        delivery.schedule_requires_pdf(trig)
+        and status in ("completed", "partial")
+        and not any(str(a.name).lower().endswith(".pdf") for a in run_attachments)
+        and attempt_so_far < store.BOT_LLM_MAX_REQUEUES
+    ):
+        delay = _retry_delay_s(runtime, attempt_so_far)
+        why = "PDF required but build_report_pdf was not called"
+        with engine.begin() as conn:
+            new_attempt = store.requeue_run(conn, run["run_id"], delay_s=delay, why=why)
+            store.add_activity(
+                conn, run["run_id"], bot["bot_id"], kind="note", outcome="failed",
+                summary=f"Requeued: {why} (attempt {new_attempt}/{store.BOT_LLM_MAX_REQUEUES})",
+                detail={"attempt": new_attempt, "delay_s": delay},
+            )
+        _log.warning("bot_run_requeued run=%s attempt=%s delay_s=%.1f why=%s", run["run_id"], new_attempt, delay, why)
+        return
+
     outcome, why = outcome_of(answer)
     code_verdict = settled(run, trigger, steps) if answer else None
     overruled = code_verdict is not None and code_verdict[0] != outcome
@@ -410,6 +431,8 @@ async def execute(runtime: Any, run: dict[str, Any]) -> None:
         store.finish_run(conn, run["run_id"], status=status, outcome=outcome, answer=answer, error=error,
                          mission_id=mission_id, instructions_version=bot["instructions_version"], tool_calls=len(calls),
                          report=run_report)
+        if outcome == "action_needed" and run_report:  # D-274: each recommendation gets its decision and thread
+            ledger.recommend(conn, brand_id=bot["brand_id"], bot_name=bot["name"], run_id=run["run_id"], report=run_report)
         # B31: findings are the record — every finding this run covered gets its analysis on monitor.findings.diagnosis
         written = finding_handoff.write_back(
             conn, bot_id=bot["bot_id"], run_id=run["run_id"], trigger_kind=run["trigger_kind"], trigger=trigger,
@@ -510,6 +533,52 @@ async def check_watches(runtime: Any) -> dict[str, int]:
     return counts
 
 
+async def upkeep_decisions(runtime: Any, now: datetime | None = None) -> dict[str, int]:
+    """D-274: drop overtaken advice, measure due follow-ups, and post every new note to its decision's thread."""
+    from seleric_swarm.exploration.space import default_meta_account_id
+
+    engine, now = store.engine(), now or datetime.now(UTC)
+    with engine.begin() as conn:
+        counts = {"decisions_dropped": ledger.drop_overtaken(conn, now)}
+        due = ledger.due(conn, now)[:MAX_FOLLOW_UPS]
+    for d in due:
+        try:
+            line = await ledger.measure(runtime.mcp, d, default_meta_account_id(d["brand_id"]) or "", now)
+        except Exception as exc:
+            _log.warning("decision_follow_up_failed decision=%s", d["decision_id"], exc_info=True)
+            if now < d["taken_at"] + timedelta(hours=d["hours"] + 2):
+                continue  # try again on a later tick
+            line = f"**{d['hours']} h follow-up**: could not be measured ({type(exc).__name__})."
+        with engine.begin() as conn:
+            ledger.record_checkpoint(conn, d["decision_id"], d["hours"], line, now)
+        counts["decision_follow_ups"] = counts.get("decision_follow_ups", 0) + 1
+    repos = getattr(runtime, "conversations", None)
+    if repos is None:
+        return counts
+    settings = getattr(runtime, "settings", None)
+    workspace, owner = getattr(settings, "default_workspace_id", "default"), getattr(settings, "default_user_id", "default")
+    with engine.begin() as conn:
+        pending = ledger.unposted(conn)
+    for d in pending[:MAX_FOLLOW_UPS * 4]:
+        notes = [e for e in d["events"] if not e.get("posted")]
+        try:
+            thread = repos.threads.get(d["thread_id"], workspace, owner) if d["thread_id"] else None
+            if thread is None:
+                thread = repos.threads.create(Thread(workspace_id=workspace, owner_user_id=owner, title=ledger.title(d)[:200],
+                                                     metadata={"kind": "decision", "decision_id": d["decision_id"]}))
+            for e in notes:
+                repos.messages.create(Message(thread_id=thread.id, workspace_id=workspace, role=MessageRole.ASSISTANT,
+                                              parts=[MessagePart(type=MessagePartType.TEXT, content=e["text"])]))
+            repos.threads.update(thread.model_copy(update={"updated_at": datetime.now(UTC)}))
+        except Exception:
+            _log.warning("decision_thread_failed decision=%s", d["decision_id"], exc_info=True)
+            continue
+        with engine.begin() as conn:
+            ledger.mark_posted(conn, d["decision_id"], thread.id, len(notes))
+        counts["decision_notes"] = counts.get("decision_notes", 0) + len(notes)
+    return counts
+
+
 def tick_once(stale_after_s: int) -> dict[str, int]:
     with store.engine().begin() as conn:
         counts = schedule.tick(conn)
@@ -528,7 +597,7 @@ async def main(once: bool = False) -> None:
     while True:
         if bots_enabled():
             try:
-                counts = tick_once(stale_after) | await check_watches(runtime)
+                counts = tick_once(stale_after) | await check_watches(runtime) | await upkeep_decisions(runtime)
                 if any(counts.values()):
                     _log.info("bots_tick %s", counts)
                 await drain(runtime, running)
