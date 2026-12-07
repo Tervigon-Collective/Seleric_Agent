@@ -26,6 +26,7 @@ DEFAULTS: dict[str, Any] = {
     "settled_days": [31, 60], "weights": {"same_weekday_4": 0.5, "same_weekday_8": 0.25, "last_7": 0.25},
     "checkpoints": [11, 14, 17, 20], "release_hour": 17,
 }
+SCOPE = "shopify"  # sales platform the plan covers; Amazon is out of scope (owner 2026-12-07)
 MARKERS = ("[[PLAN_EXECUTION]]", "[[PLAN_DEMAND]]", "[[PLAN_CAMPAIGNS]]", "[[PLAN_FORECAST]]")
 
 
@@ -166,7 +167,8 @@ async def fetch(mcp: Any, brand: str, day: date, cfg: dict[str, Any]) -> dict[st
     s_lo, s_hi = (day - timedelta(days=int(n)) for n in reversed(cfg["settled_days"]))  # oldest first
     sku_days = sorted({day - timedelta(days=i) for i in range(1, 11)} | {day - timedelta(days=7 * i) for i in range(2, 9)})
     (pnl, spend, web, atc, plat, hourly, sess_h, camps, settled_pnl, settled_ret, spend_h, *sku) = await asyncio.gather(
-        _query(mcp, brand, ["net_sales", "contribution_before_ads", "net_profit", "returns_closed", "orders"], start, day),
+        _query(mcp, brand, ["net_sales", "contribution_before_ads", "net_profit", "returns_closed", "orders"], start, day,
+               dims=["sales_platform"]),
         _query(mcp, brand, ["ad_spend"], start, day),
         _query(mcp, brand, ["sessions", "add_to_cart_rate", "checkout_rate", "conversion_rate"], start, day),
         _query(mcp, brand, ["add_to_cart_events"], start, day),
@@ -185,11 +187,12 @@ async def fetch(mcp: Any, brand: str, day: date, cfg: dict[str, Any]) -> dict[st
     data: dict[str, Any] = {"daily": {}, "hourly": {}, "sessions_h": {}, "campaigns": [], "sku": [], "spend_h": {},
                             "settled": {"from": s_lo.isoformat(), "to": s_hi.isoformat()}}
     daily = data["daily"]
+    pnl = [r for r in pnl if r.get("sales_platform") == SCOPE]  # owner 2026-12-07: Amazon is out of scope
     for rows in (pnl, spend, web, atc):
         for r in rows:
             d = daily.setdefault(_stamp(r)[:10], {})
             for k, v in r.items():
-                if not k.startswith(("report_date", "session_date", "event_date")):
+                if not k.startswith(("report_date", "session_date", "event_date", "sales_platform")):
                     d[k] = _f(v)
     for d in daily.values():  # sales before returns = what net sales would be with no return booked that day
         if "net_sales" in d:
@@ -211,7 +214,8 @@ async def fetch(mcp: Any, brand: str, day: date, cfg: dict[str, Any]) -> dict[st
                           "channel": str(r.get("finance_channel") or r.get("channel") or ""),
                           "profit": _f(r.get("campaign_net_profit")), "spend": _f(r.get("campaign_ad_spend")),
                           "orders": _f(r.get("campaign_orders")),
-                          "sales_br": _f(r.get("campaign_net_sales")) + _f(r.get("campaign_returns_closed"))} for r in camps]
+                          "sales_br": _f(r.get("campaign_net_sales")) + _f(r.get("campaign_returns_closed"))} for r in camps
+                         if str(r.get("finance_channel") or r.get("channel") or "").casefold() != "amazon"]
     for rows in sku:
         for r in rows:
             s = _stamp(r)
@@ -221,8 +225,8 @@ async def fetch(mcp: Any, brand: str, day: date, cfg: dict[str, Any]) -> dict[st
         row["placement"] = row.get("placement", 0.0) + sales
         row["placement_orders"] = row.get("placement_orders", 0.0) + orders
     keys = ["gross_sales", "discounts", "cancels", "net_sales", "contribution_before_ads"]
-    data["settled"] |= {"shopify": _sum_rows([r for r in settled_pnl if r.get("sales_platform") == "shopify"], keys),
-                        "all": _sum_rows(settled_pnl, keys), **_sum_rows(settled_ret, ["return_revenue", "rto_revenue"])}
+    data["settled"] |= {"shopify": _sum_rows([r for r in settled_pnl if r.get("sales_platform") == SCOPE], keys),
+                        **_sum_rows(settled_ret, ["return_revenue", "rto_revenue"])}
     return data
 
 
@@ -265,14 +269,14 @@ def backtest(daily: dict[str, dict[str, float]], day: date, cfg: dict[str, Any])
 
 
 def settled_rates(settled: dict[str, Any]) -> tuple[float | None, float | None]:
-    """(return rate, contribution margin) of settled orders.
+    """(return rate, contribution margin) of settled Shopify orders (Amazon is out of scope).
 
-    Return rate = Shopify returns + RTO of orders placed in the window (order date) ÷ their sales before returns
-    (gross − discounts − cancels). Margin = contribution before ads ÷ net sales over the same days, all platforms."""
-    shop, alln = settled.get("shopify") or {}, settled.get("all") or {}
+    Return rate = returns + RTO of orders placed in the window (order date) ÷ their sales before returns
+    (gross − discounts − cancels). Margin = contribution before ads ÷ net sales over the same days."""
+    shop = settled.get("shopify") or {}
     base = shop.get("gross_sales", 0.0) - shop.get("discounts", 0.0) - shop.get("cancels", 0.0)
     rate = _div(settled.get("return_revenue", 0.0) + settled.get("rto_revenue", 0.0), base)
-    return rate, _div(alln.get("contribution_before_ads", 0.0), alln.get("net_sales", 0.0))
+    return rate, _div(shop.get("contribution_before_ads", 0.0), shop.get("net_sales", 0.0))
 
 
 def bulk_postings(daily: dict[str, dict[str, float]], day: date, multiple: float) -> dict[str, float]:
@@ -475,7 +479,7 @@ def _execution(p: dict[str, Any], day: date) -> str:
                                        f"({_pct(c['share'], 0)} of the day){sess}"])
     lines = [tiles, "",
              f"Basis: net-sales forecast = sales before returns {_rs(p['sales_forecast'])} x (1 − {_pct(p['return_rate'])} "
-             f"return rate of settled orders). Spend = Meta + Google. Cap = {p['cap_pct']:.0%} x net-sales forecast; "
+             f"return rate of settled orders). Shopify only. Spend = Meta + Google. Cap = {p['cap_pct']:.0%} x net-sales forecast; "
              f"opening ceiling = {_pct(_div(p['opening'], p['cap']), 0)} of the cap; the reserve is the rest.", "",
              _table(["Checkpoint", "Cumulative pace reference"], rows)]
     if p.get("no_cut"):
@@ -607,7 +611,7 @@ def _forecast(p: dict[str, Any], data: dict[str, Any], day: date) -> str:
         "### Returns, analysed separately",
         f"Return rate {_pct(p['return_rate'])} = Shopify returns {_rs(st.get('return_revenue', 0))} + RTO "
         f"{_rs(st.get('rto_revenue', 0))} on orders placed {st['from']} to {st['to']} (order date) ÷ their sales before "
-        f"returns {_rs(base)} (gross − discounts − cancels). Applied to all sales (Amazon returns are not in this rate).",
+        f"returns {_rs(base)} (gross − discounts − cancels).",
         f"Dashboard postings by booking date: closed returns averaged {_rs(avg(daily, w['same_weekday_4'], 'returns_closed') or 0)} "
         f"on the last 4 {_wd(day)}s, {_rs(avg(daily, w['last_7'], 'returns_closed') or 0)} over 7 days and "
         f"{_rs(avg(daily, w['last_28'], 'returns_closed') or 0)} over 28 days. Bulk postings in the last 28 days (over "

@@ -8,8 +8,8 @@ DAY = date(2026, 12, 13)  # a Sunday
 CFG = {**plan.DEFAULTS}
 # settled orders: Shopify sales before returns 1,00,000 with 8,000 returns + 2,000 RTO → 10%; margin 55,000 / 1,00,000
 SETTLED = {"from": "x", "to": "y", "return_revenue": 8_000.0, "rto_revenue": 2_000.0,
-           "shopify": {"gross_sales": 1_05_000.0, "discounts": 3_000.0, "cancels": 2_000.0},
-           "all": {"contribution_before_ads": 55_000.0, "net_sales": 1_00_000.0}}
+           "shopify": {"gross_sales": 1_05_000.0, "discounts": 3_000.0, "cancels": 2_000.0,
+                       "contribution_before_ads": 55_000.0, "net_sales": 1_00_000.0}}
 
 
 def _daily(sales_by_offset: dict[int, float] | None = None, returns: dict[int, float] | None = None) -> dict:
@@ -133,7 +133,7 @@ def test_bad_inputs_fail_clearly_not_midway():
         plan.check_config({"settled_days": [60, 31]})
     with pytest.raises(ValueError, match="weights"):
         plan.check_config({"weights": {"last_7": 0}})
-    losing = {**SETTLED, "all": {"contribution_before_ads": -1.0, "net_sales": 1_00_000.0}}
+    losing = {**SETTLED, "shopify": {**SETTLED["shopify"], "contribution_before_ads": -1.0}}
     with pytest.raises(ValueError, match="margin"):
         plan.compute(_data(_daily(), settled=losing), DAY, CFG)
     with pytest.raises(ValueError, match="time column"):
