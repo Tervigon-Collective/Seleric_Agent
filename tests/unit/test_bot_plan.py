@@ -1,0 +1,157 @@
+"""D-276: the day-plan math, on hand-computable data."""
+
+from datetime import date, timedelta
+
+from seleric_swarm.services.bots import plan
+
+DAY = date(2026, 12, 13)  # a Sunday
+CFG = {**plan.DEFAULTS}
+# settled orders: Shopify sales before returns 1,00,000 with 8,000 returns + 2,000 RTO → 10%; margin 55,000 / 1,00,000
+SETTLED = {"from": "x", "to": "y", "return_revenue": 8_000.0, "rto_revenue": 2_000.0,
+           "shopify": {"gross_sales": 1_05_000.0, "discounts": 3_000.0, "cancels": 2_000.0,
+                       "contribution_before_ads": 55_000.0, "net_sales": 1_00_000.0}}
+
+
+def _daily(sales_by_offset: dict[int, float] | None = None, returns: dict[int, float] | None = None) -> dict:
+    out = {}
+    for i in range(1, 91):
+        d = (DAY - timedelta(days=i)).isoformat()
+        ret = (returns or {}).get(i, 2_000.0)
+        sales = (sales_by_offset or {}).get(i, 100_000.0)
+        out[d] = {"net_sales": sales - ret, "returns_closed": ret, "sales_br": sales, "contribution_before_ads": 55_000.0,
+                  "placement": 120_000.0, "placement_orders": 40.0, "sessions": 2_000.0, "add_to_cart_rate": 0.04,
+                  "checkout_rate": 0.02, "conversion_rate": 0.015}
+    return out
+
+
+def _data(daily: dict, **extra) -> dict:
+    return {"daily": daily, "hourly": {}, "sessions_h": {}, "campaigns": [], "sku": [], "spend_h": {}, "settled": SETTLED} | extra
+
+
+def test_forecast_weights_and_bulk_postings_do_not_move_it():
+    sundays = {7 * i: 80_000.0 for i in range(1, 13)}
+    daily = _daily(sundays)
+    f = plan.forecast(daily, DAY, CFG)
+    last7 = (6 * 100_000 + 80_000) / 7
+    assert abs(f["value"] - (0.5 * 80_000 + 0.25 * 80_000 + 0.25 * last7)) < 1e-6
+    # a ₹3 lakh bulk return posting on one day leaves sales before returns, and so the forecast, unchanged
+    bulk = _daily(sundays, {3: 300_000.0})
+    assert plan.forecast(bulk, DAY, CFG)["value"] == f["value"]
+    assert plan.bulk_postings(bulk, DAY, 3.0) == {(DAY - timedelta(days=3)).isoformat(): 300_000.0}
+
+
+def test_settled_rates():
+    rate, margin = plan.settled_rates(SETTLED)
+    assert abs(rate - 0.10) < 1e-12 and abs(margin - 0.55) < 1e-12
+
+
+def test_cap_opening_and_scenarios():
+    p = plan.compute(_data(_daily()), DAY, CFG)
+    assert p["sales_forecast"] == 100_000.0 and p["mae"] == 0.0  # flat history: every replay is exact
+    assert abs(p["forecast"] - 90_000.0) < 1e-6  # 1,00,000 x (1 − 10%)
+    assert abs(p["cap"] - 36_000.0) < 1e-6 and abs(p["opening"] - 28_800.0) < 1e-6 and abs(p["reserve"] - 7_200.0) < 1e-6
+    assert abs(p["k"] - 100_000 / 120_000) < 1e-9
+    blocks = plan.blocks(p, _data(_daily()), DAY, CFG)
+    # central / reserve used: 55% x 90,000 − 36,000 = 13,500
+    assert "| Central / reserve used | ₹90,000 | ₹36,000 | ₹13,500 |" in blocks["[[PLAN_FORECAST]]"]
+
+
+def test_hour_share_reforecast_and_release():
+    hourly = {}
+    for i in range(1, 91):
+        d = (DAY - timedelta(days=i)).isoformat()
+        for h in range(24):
+            hourly[(d, h)] = (5_000.0, 1.0)  # 1,20,000 a day, flat: share by 11:00 = 11/24
+    hourly[(DAY.isoformat(), 9)] = (60_000.0, 3.0)
+    data = _data(_daily(), hourly=hourly, spend_h={9: 4_000.0, 12: 999.0})
+    p = plan.compute(data, DAY, CFG, cut_hour=10)  # data complete through 10:59 → cut 11:00
+    t = p["today"]
+    assert t["cut"] == 11 and t["placement"] == 60_000.0 and t["spend"] == 4_000.0 and t["orders"] == 3.0
+    assert abs(t["share"] - 11 / 24) < 1e-9
+    re_net = 60_000 / (11 / 24) * (100_000 / 120_000) * 0.9
+    assert abs(t["reforecast"] - re_net) < 1e-6
+    assert t["release_ok"] is (0.55 * re_net - 36_000 >= 5_000)
+    assert abs(t["allowance"] - min(36_000 - 4_000, 0.55 * re_net - 4_000 - 5_000)) < 1e-6
+    assert abs(p["checkpoints"][0]["target"] - 120_000 * 11 / 24) < 1e-6
+    assert t["released"] is False and t["allowed_now"] == 28_800.0 - 4_000.0  # before 5 p.m.: opening ceiling only
+    hourly[(DAY.isoformat(), 9)] = (150_000.0, 9.0)  # a strong day: reforecast 1,50,000 net at an 18:00 cut
+    late = plan.compute(data, DAY, CFG, cut_hour=17)
+    assert late["today"]["released"] is True and late["today"]["allowed_now"] == late["today"]["allowance"]
+
+
+def test_campaign_signals_rank_by_profit_per_rupee():
+    rows = []
+    for i in range(1, 12):
+        d = (DAY - timedelta(days=i)).isoformat()
+        # margin 0.5, rate 0.2: modelled profit = 0.4 x sales before returns − spend
+        rows += [{"day": d, "name": "A", "channel": "meta", "profit": 0.0, "spend": 1000.0, "orders": 1.0, "sales_br": 2750.0},
+                 {"day": d, "name": "B", "channel": "meta", "profit": -9e5, "spend": 1000.0, "orders": 1.0, "sales_br": 3250.0},
+                 {"day": d, "name": "C", "channel": "google", "profit": 0.0, "spend": 500.0, "orders": 0.0, "sales_br": 1000.0}]
+    y = (DAY - timedelta(days=1)).isoformat()
+    rows += [{"day": y, "name": "N", "channel": "meta", "profit": 0.0, "spend": 50.0, "orders": 1.0, "sales_br": 500.0},
+             {"day": (DAY - timedelta(days=4)).isoformat(), "name": "Off", "channel": "meta", "profit": 0.0, "spend": 90.0,
+              "orders": 1.0, "sales_br": 900.0}]
+    out = plan.campaign_rows(rows, DAY, 10, 0.5, 0.2)
+    assert [(a["name"], a["signal"]) for a in out] == [("B", "Fund first"), ("A", "Fund first"), ("N", "Watch (new)"), ("C", "Reduce")]
+    # B: (0.4 x 3,250 − 1,000) = 300 a day; prior 10 days = 3,000; a −9 lakh dashboard posting does not change the signal
+    assert abs(out[0]["p_profit"] - 3000.0) < 1e-6 and abs(out[0]["y_profit"] - 300.0) < 1e-6 and out[0]["p_dash"] == -9e6
+    # 'Off' did not spend yesterday: left out
+
+
+def test_release_allowance():
+    assert plan.release_allowance(40_000, 30_000, 12_000, 5_000) == 7_000
+    assert plan.release_allowance(40_000, 38_000, 12_000, 5_000) == 2_000
+    assert plan.release_allowance(40_000, 30_000, 3_000, 5_000) == 0.0
+
+
+def test_sku_windows_and_pipe_in_names():
+    d = (DAY - timedelta(days=1)).isoformat()
+    out = plan.sku_windows([(d, 10, "X | Unisex", 2.0), (d, 12, "X | Unisex", 1.0), (d, 21, "Y", 1.0)], [d], [], 6)
+    assert out[0] == {"product": "X | Unisex", "recent": [2.0, 1.0, 0, 0, 0], "weekdays": [0, 0, 0, 0, 0]}
+    assert plan._table(["a"], [["X | Unisex"]]).splitlines()[-1] == "| X / Unisex |"
+
+
+def test_title_date():
+    assert plan.title_date("2026-12-07") == "Monday 7 December 2026"
+    assert plan.title_date("2026-12-07", 12) == "Monday 7 December 2026, to 12:00 IST"
+
+
+def test_release_is_gated_on_the_run_clock_not_the_lagging_data():
+    hourly = {((DAY - timedelta(days=i)).isoformat(), h): (5_000.0, 1.0) for i in range(1, 91) for h in range(24)}
+    hourly[(DAY.isoformat(), 9)] = (150_000.0, 9.0)  # strong day; data complete only to 15:00 at the 17:15 run
+    data = _data(_daily(), hourly=hourly, spend_h={9: 4_000.0})
+    at_5 = plan.compute(data, DAY, CFG, cut_hour=14, now_hour=17)["today"]
+    assert at_5["release_ok"] and at_5["released"] and at_5["allowed_now"] == at_5["allowance"]
+    at_4 = plan.compute(data, DAY, CFG, cut_hour=14, now_hour=16)["today"]
+    assert not at_4["released"] and at_4["allowed_now"] == 28_800.0 - 4_000.0
+
+
+def test_bad_inputs_fail_clearly_not_midway():
+    import pytest
+
+    with pytest.raises(ValueError, match="settled_days"):
+        plan.check_config({"settled_days": [60, 31]})
+    with pytest.raises(ValueError, match="weights"):
+        plan.check_config({"weights": {"last_7": 0}})
+    losing = {**SETTLED, "shopify": {**SETTLED["shopify"], "contribution_before_ads": -1.0}}
+    with pytest.raises(ValueError, match="margin"):
+        plan.compute(_data(_daily(), settled=losing), DAY, CFG)
+    with pytest.raises(ValueError, match="time column"):
+        plan._stamp({"net_sales": 1})
+    # no placement history: pacing is '—', the rest of the plan still renders
+    daily = {d: {k: v for k, v in r.items() if k != "placement"} for d, r in _daily().items()}
+    p = plan.compute(_data(daily), DAY, CFG)
+    assert p["k"] is None and "—" in plan.blocks(p, _data(daily), DAY, CFG)["[[PLAN_FORECAST]]"]
+
+
+def test_live_budgets_by_exact_name_only():
+    live = {"meta_campaigns_list": {"rows": {"id=1": {"daily_budget": 3000.0, "delivering": True},
+                                             "id=2": {"daily_budget": 2500.0, "delivering": False}},
+                                    "names": {"id=1": "TH-487-COMFY-25NOV", "id=2": "TH-1 | Sale"}}}
+    camps = [{"name": "TH-487-COMFY-25NOV", "channel": "meta"}, {"name": "TH-1 / Sale", "channel": "meta"},
+             {"name": "TH-487-COMFY", "channel": "meta"}, {"name": "PMax", "channel": "google"},
+             {"name": "Unattributed", "channel": "—"}]
+    plan.live_budgets(camps, live)
+    assert [c["budget"] for c in camps] == ["₹3,000/day", "₹2,500/day (no active ad)", "not active", "—", "—"]
+    plan.live_budgets(camps, {"meta_campaigns_list": {"rows": None}})
+    assert camps[0]["budget"] == "not read"

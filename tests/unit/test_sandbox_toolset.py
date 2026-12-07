@@ -96,6 +96,22 @@ async def test_happy_path_writes_finding_with_numeric_metrics() -> None:
 
 
 @pytest.mark.asyncio
+async def test_datetime_strptime_works_inside_sandbox() -> None:
+    """Campaign Execution 2026-12-06: datetime.strptime imported ``_strptime`` and the
+    sandbox blocked it, so the brief could not cut hourly series and left pages empty."""
+    store = InMemoryArtifactStore()
+    eid = _put_evidence(store)
+    ctx = FakeRunContext(_deps(store))
+    code = (
+        "from datetime import datetime\n"
+        "result = {'day': datetime.strptime('2026-12-06', '%Y-%m-%d').day}\n"
+    )
+    result = await sandbox.run_python(ctx, code, [eid], purpose="parse a date")
+    assert result.success is True, result.summary
+    assert store.get(result.artifact_ids[0]).payload["metrics"]["day"] == 6.0
+
+
+@pytest.mark.asyncio
 async def test_code_error_returns_a_retryable_failure() -> None:
     store = InMemoryArtifactStore()
     eid = _put_evidence(store)

@@ -10,7 +10,7 @@ from datetime import date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from seleric_swarm.services.bots import eda
+from seleric_swarm.services import eda
 from seleric_swarm.services.live_monitor.config import meta_tenant
 from seleric_swarm.services.mcp_query import row_date
 from seleric_swarm.services.planning import a06

@@ -16,7 +16,8 @@ from sqlalchemy import Connection, Engine, create_engine, text
 
 from seleric_swarm.config.settings import get_settings
 from seleric_swarm.protocols.mcp.servers.seleric_remote import ADS_READ_TOOLS
-from seleric_swarm.services.bots import eda
+from seleric_swarm.services import eda
+from seleric_swarm.services.bots.cron import next_cron  # also validates the expression and timezone
 
 TEMPLATES_DIR = Path("config/bots")  # relative to the working dir, like config/live_monitor.yaml (/app in the image)
 SKILLS_DIR = TEMPLATES_DIR / "skills"  # D-257 skill library: what a skill knows how to do + the read tools it needs
@@ -82,10 +83,6 @@ def check_tools(tools: list[str]) -> list[str]:
 
 
 def check_trigger(kind: str, config: dict[str, Any]) -> dict[str, Any]:
-    from seleric_swarm.services.bots.schedule import (
-        next_cron,  # validates the expression and timezone
-    )
-
     if kind not in TRIGGER_KINDS:
         raise BotError(f"trigger kind must be one of {TRIGGER_KINDS}")
     if kind == "cron":
@@ -141,6 +138,13 @@ def check_schedule(config: dict[str, Any]) -> dict[str, Any]:
             raise BotError("snapshot needs a list of {tool: a live ad read tool, args, fields}")
         out["snapshot"] = [{"tool": x["tool"], "args": dict(x.get("args") or {}), "fields": [str(f) for f in x["fields"]]}
                            for x in specs]
+    if config.get("plan"):  # D-276: the day plan's figures, computed in code (services/bots/plan.py)
+        from seleric_swarm.services.bots.plan import check_config
+
+        try:
+            out["plan"] = check_config(config["plan"])
+        except ValueError as exc:
+            raise BotError(str(exc)) from exc
     if config.get("email"):
         out["email"] = check_notify({"email": list(config["email"])})["email"]
     return out
@@ -294,7 +298,6 @@ def webhook_trigger(conn: Connection, trigger_id: str) -> dict[str, Any] | None:
 
 
 def add_trigger(conn: Connection, bot_id: str, *, kind: str, config: dict[str, Any], enabled: bool = True) -> dict[str, Any]:
-    from seleric_swarm.services.bots.schedule import next_cron
 
     config = check_trigger(kind, config)
     # cron: next slot; watch: first check right away (it records the baseline, it does not fire)
@@ -314,7 +317,6 @@ def add_trigger(conn: Connection, bot_id: str, *, kind: str, config: dict[str, A
 
 
 def set_trigger_enabled(conn: Connection, bot_id: str, trigger_id: str, enabled: bool) -> None:
-    from seleric_swarm.services.bots.schedule import next_cron
 
     row = conn.execute(text("SELECT kind, config FROM bots.triggers WHERE trigger_id = :t AND bot_id = :b"),
                        {"t": trigger_id, "b": bot_id}).mappings().first()
@@ -329,12 +331,15 @@ def set_trigger_enabled(conn: Connection, bot_id: str, trigger_id: str, enabled:
 def update_trigger(conn: Connection, bot_id: str, trigger_id: str, config: dict[str, Any]) -> dict[str, Any]:
     """Replace a trigger's settings (D-257: schedules are editable). Kind and webhook secret stay; a cron moves to its
     next slot under the new expression."""
-    from seleric_swarm.services.bots.schedule import next_cron
 
-    row = conn.execute(text("SELECT kind, enabled FROM bots.triggers WHERE trigger_id = :t AND bot_id = :b"),
+    row = conn.execute(text("SELECT kind, enabled, config FROM bots.triggers WHERE trigger_id = :t AND bot_id = :b"),
                        {"t": trigger_id, "b": bot_id}).mappings().first()
     if row is None:
         raise KeyError(trigger_id)
+    # D-268: the Schedules UI / save_schedule often omit snapshot; keep the live-tracking specs already on the cron
+    for key in ("snapshot", "plan"):  # D-276: the plan config is kept the same way
+        if row["kind"] == "cron" and key not in config and (row["config"] or {}).get(key):
+            config = {**config, key: row["config"][key]}
     config = check_trigger(row["kind"], config)
     sets = "config = CAST(:c AS jsonb)"
     params: dict[str, Any] = {"c": _j(config), "t": trigger_id}
@@ -368,19 +373,13 @@ def enqueue_run(conn: Connection, bot_id: str, *, kind: str, reason: str, query:
     entry = {"kind": kind, "reason": reason, "trigger_id": trigger_id, "dedupe_key": dedupe_key, **(detail or {})}
     # chat/manual always get their own run: the person is waiting for that answer. D-257: so does a schedule with its
     # own task (a report), and nothing merges into one: its task, format and recipients are its trigger's.
-    if kind in AUTO_KINDS and not _has_task(conn, trigger_id):
-        waiting = conn.execute(text("""SELECT r.run_id FROM bots.runs r WHERE r.bot_id = :b AND r.status = 'queued'
-                                       AND r.trigger_kind = ANY(:auto)
-                                       AND NOT EXISTS (SELECT 1 FROM bots.triggers t WHERE t.trigger_id = r.trigger_id
-                                                       AND COALESCE(t.config->>'task', '') <> '')
-                                       ORDER BY r.created_at LIMIT 1 FOR UPDATE OF r"""),
-                               {"b": bot_id, "auto": list(AUTO_KINDS)}).first()
-        if waiting:
-            conn.execute(text("UPDATE bots.runs SET merged = merged || CAST(:m AS jsonb) WHERE run_id = :r"),
-                         {"m": _j([entry]), "r": waiting[0]})
-            _activity(conn, waiting[0], bot_id, kind="trigger", outcome="completed",
-                      summary=f"Merged {kind} trigger: {reason}", detail=entry)
-            return {"run_id": waiting[0], "status": "merged"}
+    waiting = waiting_run(conn, bot_id, trigger_id, kind)
+    if waiting:
+        conn.execute(text("UPDATE bots.runs SET merged = merged || CAST(:m AS jsonb) WHERE run_id = :r"),
+                     {"m": _j([entry]), "r": waiting[0]})
+        _activity(conn, waiting[0], bot_id, kind="trigger", outcome="completed",
+                  summary=f"Merged {kind} trigger: {reason}", detail=entry)
+        return {"run_id": waiting[0], "status": "merged"}
     run_id = new_id("run")
     conn.execute(text("""INSERT INTO bots.runs(run_id, bot_id, trigger_id, trigger_kind, reason, query, dedupe_key, requested_by)
                          VALUES (:r, :b, :t, :k, :reason, :q, :d, :by)"""),
@@ -388,6 +387,18 @@ def enqueue_run(conn: Connection, bot_id: str, *, kind: str, reason: str, query:
                   "by": requested_by})
     _activity(conn, run_id, bot_id, kind="trigger", outcome="completed", summary=f"{kind.capitalize()}: {reason}", detail=entry)
     return {"run_id": run_id, "status": "queued"}
+
+
+def waiting_run(conn: Connection, bot_id: str, trigger_id: str | None, kind: str) -> tuple[str] | None:
+    """The bot's queued run this trigger would fold into, if any (only automatic kinds without their own task merge)."""
+    if kind not in AUTO_KINDS or _has_task(conn, trigger_id):
+        return None
+    return conn.execute(text("""SELECT r.run_id FROM bots.runs r WHERE r.bot_id = :b AND r.status = 'queued'
+                               AND r.trigger_kind = ANY(:auto)
+                               AND NOT EXISTS (SELECT 1 FROM bots.triggers t WHERE t.trigger_id = r.trigger_id
+                                               AND COALESCE(t.config->>'task', '') <> '')
+                               ORDER BY r.created_at LIMIT 1 FOR UPDATE OF r"""),
+                        {"b": bot_id, "auto": list(AUTO_KINDS)}).first()
 
 
 def _has_task(conn: Connection, trigger_id: str | None) -> bool:
@@ -496,7 +507,7 @@ def get_run(conn: Connection, bot_id: str, run_id: str) -> dict[str, Any]:
 def inbox(conn: Connection, *, days: int = 1, tz: str = "Asia/Kolkata", limit: int = 200) -> list[dict[str, Any]]:
     """D-253: every bot's non-chat runs since local midnight ``days - 1`` days ago, newest first, with the bot's name."""
     return [dict(r) for r in conn.execute(text("""
-        SELECT r.*, b.name AS bot_name FROM bots.runs r JOIN bots.bots b ON b.bot_id = r.bot_id
+        SELECT r.*, b.name AS bot_name, b.brand_id FROM bots.runs r JOIN bots.bots b ON b.bot_id = r.bot_id
         WHERE r.trigger_kind <> 'chat'
           AND r.created_at >= (date_trunc('day', NOW() AT TIME ZONE :tz) - make_interval(days => :d - 1)) AT TIME ZONE :tz
         ORDER BY r.created_at DESC LIMIT :n"""), {"tz": tz, "d": days, "n": limit}).mappings()]

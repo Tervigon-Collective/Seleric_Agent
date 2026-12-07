@@ -203,3 +203,11 @@ def test_markdown_to_pdf_meaning_markers_are_styled_not_printed(tmp_path) -> Non
     text = subprocess.check_output(["pdftotext", "-layout", str(path), "-"], text=True)
     assert "Hold increases." in text and "₹590" in text and "41.2%" in text and "Verify" in text
     assert "==" not in text and "!!" not in text
+
+
+def test_marker_inside_a_sentence_does_not_insert_twice() -> None:
+    from seleric_swarm.agent.report_tools import _insert
+
+    out = _insert(["Basis: impact from the [[IMPACT]] marker.", "[[IMPACT]]", "[[IMPACT]]", "[[PLAN_DEMAND]]"],
+                  {"[[IMPACT]]": "TABLE", "[[PLAN_DEMAND]]": "DEMAND"})
+    assert out == ["Basis: impact from the  marker.", "TABLE", "DEMAND"]

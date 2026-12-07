@@ -27,7 +27,7 @@ from seleric_swarm.api.async_missions import (
     seed_running_mission,
 )
 from seleric_swarm.causal import estimate_pool
-from seleric_swarm.services.bots import creatives
+from seleric_swarm.services import creatives
 from seleric_swarm.conversations.blobs import (
     BlobStore,
     BlobValidationError,

@@ -568,7 +568,7 @@ async def run_v3_mission(
                 ad_tools = await _chat_ad_tools(thread_id, owner_user_id, scoped_brand)
                 if ad_tools:
                     from seleric_swarm.agent.loop import TurnPolicy
-                    from seleric_swarm.services.bots.creatives import UPLOADS
+                    from seleric_swarm.services.creatives import UPLOADS
                     from seleric_swarm.services.bots.proposals import chat_lookups
 
                     local_tools = (*local_tools, *ad_tools)

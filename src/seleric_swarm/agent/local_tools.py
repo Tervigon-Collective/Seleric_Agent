@@ -176,9 +176,17 @@ def build_local_tools(state: TurnState, *, snapshot_loader: Any = None, is_cance
     """Tools bound to this turn's state. ``only`` keeps just the named tools (a bot role's allowlist)."""
 
     async def run_python(
-        ctx: RunContext[SelericDeps], code: str, query_ids: list[str] | None = None, purpose: str = ""
+        ctx: RunContext[SelericDeps],
+        code: str = "",
+        query_ids: list[str] | None = None,
+        purpose: str = "",
+        script: str | None = None,
+        query_id: str | None = None,
     ) -> ToolResult:
         """Numbers wizard: run a short python script over results you already fetched.
+
+        Pass the script as ``code`` (preferred). Some models send ``script`` instead — that is accepted.
+        Pass result ids as ``query_ids`` (list). A single ``query_id`` is also accepted.
 
         Use for rankings, shares, break-evens, same-hours math, multi-step arithmetic, and light stats
         (scipy / statsmodels when needed). Pass the ``query_id`` of each result to read (omitted: everything
@@ -205,6 +213,15 @@ def build_local_tools(state: TurnState, *, snapshot_loader: Any = None, is_cance
         every number in it is recorded so it can be cited. No network, no eval/exec, no imports beyond the allowlist
         above. A code error returns the traceback and the first row: fix it and retry.
         """
+        if not code and script:
+            code = script
+        if not code:
+            return ToolResult(
+                success=False, retryable=True, error_code="SANDBOX_MISSING_CODE",
+                summary="run_python needs code (or script) with the python to execute",
+            )
+        if query_id and not query_ids:
+            query_ids = [query_id]
         ids = _evidence_for(state, query_ids)
         if query_ids and ids is None:
             known = sorted(state.by_query)

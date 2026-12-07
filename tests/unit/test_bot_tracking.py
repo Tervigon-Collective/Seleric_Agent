@@ -93,3 +93,62 @@ def test_impact_never_reports_unloaded_hours_as_zero_orders(monkeypatch) -> None
     newest["hour"] = 17
     text, _ = asyncio.run(tracking.impact(None, prev, {}, "act_1", now))
     assert "| 0 (0.0) | ₹0 |" in text  # 16:00 is loaded: a real zero
+
+
+def test_decision_status_is_decided_in_code():
+    from seleric_swarm.services.bots.tracking import status_of
+
+    on = lambda b: {"daily_budget": b, "effective_status": "ACTIVE"}  # noqa: E731
+    assert status_of("reduce", on(4000), on(3000), 3000, 4000) == "Implemented"
+    assert status_of("reduce", on(4000), on(3500), 3000, 4000) == "Partly implemented"
+    assert status_of("reduce", on(4000), on(4000), 3000, 4000) == "Not implemented"
+    assert status_of("reduce", on(4000), on(5000), 3000, 4000) == "Overtaken"
+    assert status_of("increase", on(4000), None, 5000, 4000) == "Overtaken"  # paused instead
+    assert status_of("increase", on(3500), on(5600), 5600, 3500) == "Implemented"
+    assert status_of("pause", on(4000), None, None, None) == "Implemented"
+    assert status_of("pause", on(4000), on(4000), None, None) == "Not implemented"
+    assert status_of("keep", on(4000), on(4000), None, None) == "Hold kept"
+    assert status_of("watch", on(4000), on(4500), None, None) == "Overtaken"
+    assert status_of("other", on(3500), on(5600), 5600, 3500) == "Implemented"  # older brief: direction from values
+    assert status_of("other", on(3500), on(3500), None, None) == "Cannot verify"
+
+
+def test_decisions_block_counts_its_own_rows():
+    from datetime import UTC, datetime
+
+    from seleric_swarm.services.bots.tracking import decisions
+
+    then = {"rows": {"id=1": {"daily_budget": 4000.0}, "id=2": {"daily_budget": 2000.0}, "id=3": {"daily_budget": 1000.0}},
+            "names": {"id=1": "Alpha Sale", "id=2": "Beta Toy", "id=3": "Gamma Bed"}}
+    now = {"meta_campaigns_list": {"rows": {"id=1": {"daily_budget": 3000.0}, "id=2": {"daily_budget": 2000.0}},
+                                   "names": {"id=1": "Alpha Sale", "id=2": "Beta Toy"}}}
+    prev = {"finished_at": datetime(2026, 12, 7, 8, 0, tzinfo=UTC), "run_id": "r",
+            "report": {"live_state": {"meta_campaigns_list": then}, "proposals": [
+                {"entity": "Account", "action": "keep"},
+                {"entity": "Alpha Sale", "action": "reduce", "current": 4000, "proposed": 3000},
+                {"entity": "Beta Toy", "action": "keep"},
+                {"entity": "Nobody", "action": "pause"}]}}
+    out = decisions(prev, now)
+    assert "| Alpha Sale | reduce ₹4,000→₹3,000 | daily budget ₹4,000→₹3,000 | Implemented |" in out
+    assert "| Beta Toy | keep | none | Hold kept |" in out and "| Nobody | pause |" in out
+    assert "- Gamma Bed: paused / removed" in out  # a change no decision asked for
+    assert "**1 of 3 decisions implemented; 0 partly; 0 not; 1 cannot verify; 1 hold kept; 0 overtaken.**" in out
+    assert decisions(None, now) == ""
+
+
+def test_a_budget_already_at_its_target_is_implemented():
+    from seleric_swarm.services.bots.tracking import status_of
+
+    # 2026-12-07 live: raised to ₹5,600 before the 12:15 snapshot; the brief still said ₹3,500 → ₹5,600
+    assert status_of("other", {"daily_budget": 5600.0}, {"daily_budget": 5600.0}, 5600, 3500) == "Implemented"
+
+
+def test_unreadable_decisions_are_not_reported_as_none():
+    from datetime import UTC, datetime
+
+    from seleric_swarm.services.bots.tracking import block, decisions
+
+    prev = {"finished_at": datetime(2026, 12, 7, 9, 48, tzinfo=UTC), "run_id": "r",
+            "report": {"version": 1, "eda_checks": [], "extract_failed": True}}
+    assert "could not be read" in decisions(prev, {}) and "0 of" not in decisions(prev, {})
+    assert "could not be read" in block(prev, {})

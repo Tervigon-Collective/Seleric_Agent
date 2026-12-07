@@ -81,6 +81,8 @@ class TenantActions(_Strict):
     budget_step_pct: int = Field(default=20, ge=1, le=20)
     max_daily_budget_minor: int = Field(default=100000, ge=100, le=100_000_000)
     min_daily_budget_minor: int = Field(default=10000, ge=100, le=100_000_000)
+    # A person approves every change; these bound what Seleric will file for approval at all (D-274).
+    min_hours_between_changes: int = Field(default=3, ge=0, le=72)
 
 
 class Tenant(_Strict):

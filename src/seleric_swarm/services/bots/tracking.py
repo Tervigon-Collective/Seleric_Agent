@@ -43,7 +43,9 @@ async def snapshot(mcp: Any, specs: list[dict[str, Any]]) -> dict[str, Any]:
         names = {schedule._row_key(r): str(r.get("name") or "") for r in data}
         times = {schedule._row_key(r): r.get("updated_time") for r in data if r.get("updated_time")}
         out[spec["tool"]] = {"rows": rows, "names": names, "times": times, "error": error}
-    return out
+    from seleric_swarm.services.bots.live_state import annotate  # live_state imports this module's matcher
+
+    return annotate(out)
 
 
 def previous(conn: Connection, bot_id: str, run_id: str, now: datetime | None = None) -> dict[str, Any] | None:
@@ -79,8 +81,10 @@ def block(prev: dict[str, Any] | None, live: dict[str, Any]) -> str:
                 "on the tracking page and start the ledger with this brief's decisions.")
     rep = prev.get("report") or {}
     at = prev["finished_at"].astimezone(IST).strftime("%H:%M")
-    decisions = [{k: p.get(k) for k in ("entity", "field", "current", "proposed", "condition", "reason")}
+    decisions = [{k: p.get(k) for k in ("entity", "action", "field", "current", "proposed", "condition", "reason")}
                  for p in rep.get("proposals") or []]
+    if "proposals" not in rep:
+        decisions = "could not be read from that brief's answer, so none are tracked (say so; do not write 0)"
     changes = diff(rep.get("live_state"), live)
     fields = ", ".join(sorted({f for t in live.values() for r in (t.get("rows") or {}).values() for f in r}))
     return (f"Decision tracking (computed in code, not by you): your previous brief finished at {at} IST "
@@ -256,6 +260,8 @@ def _moved(field: str, old: Any, new: Any) -> str:
         def show(v: Any) -> str:
             return "none" if v in (None, "") else _rs(_f(v))
         return f"{field.replace('_', ' ')} {show(old)}→{show(new)}"
+    if field == "delivering":
+        return "ads stopped delivering" if old and not new else "ads started delivering"
     return f"{field.replace('effective_', '').replace('_', ' ')} {old}→{new}"
 
 
@@ -369,3 +375,96 @@ async def impact(mcp: Any, prev: dict[str, Any] | None, live: dict[str, Any], ac
     if notes:
         text_out += "\n\n" + " ".join(notes)
     return text_out, {"sales_ok": sales_ok, "notes": notes, "entities": data}
+
+
+# ---------------------------------------------------------------- decision status (2026-12-07: the model miscounted)
+# The status of each previous decision and the summary line are decided here from the two Meta snapshots, not by the
+# model. Snapshots list ACTIVE campaigns only, so "absent" = paused or removed.
+
+STATUSES = ("Implemented", "Partly implemented", "Not implemented", "Hold kept", "Overtaken", "Cannot verify")
+
+
+def _action(d: dict[str, Any]) -> str:
+    """The decision's action; briefs stored before the action field get it from their two values."""
+    action, cur, prop = str(d.get("action") or "other"), d.get("current"), d.get("proposed")
+    if action == "other" and cur is not None and prop is not None and _f(prop) != _f(cur):
+        return "increase" if _f(prop) > _f(cur) else "reduce"
+    return action
+
+
+def status_of(action: str, then: dict[str, Any] | None, now: dict[str, Any] | None,
+              proposed: float | None, current: float | None) -> str:
+    """One decision against the live rows of its campaign before (``then``) and now (None = not active)."""
+    action = _action({"action": action, "current": current, "proposed": proposed})
+    if action == "pause":
+        return "Not implemented" if now is not None else "Implemented"
+    if action == "resume":
+        return "Implemented" if now is not None else "Not implemented"
+    budget = (lambda r: _f(r.get("daily_budget")) if r and r.get("daily_budget") not in (None, "") else None)  # noqa: E731
+    b0, b1 = budget(then), budget(now)
+    same = (then is None) == (now is None) and b0 == b1
+    if action in ("keep", "watch"):
+        return "Hold kept" if same else "Overtaken"
+    if action not in ("increase", "reduce"):
+        return "Cannot verify"
+    if now is None:
+        return "Overtaken"  # paused instead of a budget change
+    if b0 is None or b1 is None:
+        return "Cannot verify"  # lifetime budget, or the campaign was not active at the last brief
+    if proposed is not None and abs(b1 - proposed) < 0.5:
+        return "Implemented"  # at the target, even when it was set before the last brief's snapshot
+    sign, moved = (1 if action == "increase" else -1), b1 - b0
+    if moved == 0:
+        return "Not implemented"
+    if sign * moved < 0:
+        return "Overtaken"
+    if proposed is None or sign * (proposed - b0) <= 0:
+        return "Implemented"
+    return "Implemented" if sign * moved >= sign * (proposed - b0) - 0.5 else "Partly implemented"
+
+
+def decisions(prev: dict[str, Any] | None, live: dict[str, Any]) -> str:
+    """PDF-ready block for [[DECISIONS]]: one row per previous Meta-campaign decision with its status, the other live
+    changes, and the summary line counted from the table. Empty when there is no previous brief."""
+    if prev is None:
+        return ""
+    rep = prev.get("report") or {}
+    if "proposals" not in rep:  # not "no decisions": they could not be read
+        return ("The last brief's decisions could not be read from its answer, so none are tracked this hour (this is "
+                "not '0 decisions').")
+    snap_then = (rep.get("live_state") or {}).get("meta_campaigns_list") or {}
+    snap_now = live.get("meta_campaigns_list") or {}
+    rows_then, rows_now = snap_then.get("rows"), snap_now.get("rows")
+    names = {**(snap_then.get("names") or {}), **(snap_now.get("names") or {})}
+    changed = _changed_keys(snap_then, snap_now) if rows_then is not None and rows_now is not None else {}
+    table, seen, counts = [], set(), {s: 0 for s in STATUSES}
+    for d in rep.get("proposals") or []:
+        entity = str(d.get("entity") or "")
+        if _norm(entity).startswith("account"):
+            continue  # the account call is read on the "All Meta campaigns" impact row
+        action, cur, prop = _action(d), d.get("current"), d.get("proposed")
+        rec = action + (f" {_rs(_f(cur))}→{_rs(_f(prop))}" if cur is not None and prop is not None else
+                        f" to {_rs(_f(prop))}" if prop is not None else "")
+        key = matched(entity, names)
+        if rows_then is None or rows_now is None:
+            status, live_change = "Cannot verify", "snapshot not read"
+        elif key is None:
+            status, live_change = "Cannot verify", "no single Meta campaign by this name"
+        else:
+            seen.add(key)
+            status = status_of(action, rows_then.get(key), rows_now.get(key),
+                               None if prop is None else _f(prop), None if cur is None else _f(cur))
+            live_change = changed.get(key, "none")
+        counts[status] += 1
+        label = ((names.get(key) if key else None) or entity).replace("|", "/")  # a '|' would split the cell
+        table.append(f"| {label} | {rec} | {live_change} | {status} |")
+    others = [f"- {names.get(k) or k}: {c}" for k, c in sorted(changed.items(), key=lambda kv: names.get(kv[0]) or kv[0])
+              if k not in seen]
+    m = len(table)
+    out = ["| Decision | Recommended | Live change | Status |\n|---|---|---|---|", *table] if table else \
+          ["No Meta-campaign decisions in the last brief."]
+    out += ["", "**Other live changes not in the brief:**", *(others or ["None."]), "",
+            f"**{counts['Implemented']} of {m} decisions implemented; {counts['Partly implemented']} partly; "
+            f"{counts['Not implemented']} not; {counts['Cannot verify']} cannot verify; {counts['Hold kept']} hold kept; "
+            f"{counts['Overtaken']} overtaken.**"]
+    return "\n".join(out)

@@ -32,7 +32,7 @@ from seleric_swarm.agent.dependencies import SelericDeps
 from seleric_swarm.agent.live_rows import as_query_result, same_hours, same_hours_args
 from seleric_swarm.conversations.contracts import Artifact, ArtifactProvenance
 from seleric_swarm.protocols.mcp.servers.seleric_remote import ADS_READ_TOOLS
-from seleric_swarm.services.bots import eda
+from seleric_swarm.services import eda
 from seleric_swarm.services.mcp_query import relabel_undated, with_date_axis
 
 _log = logging.getLogger("seleric.agent.mcp_toolset")
@@ -611,7 +611,7 @@ async def _take_dataset(ctx: RunContext[SelericDeps], gateway: Any, state: TurnS
 
 
 async def _eda(gateway: Any, args: dict[str, Any], today: date | None) -> tuple[Any, bool]:
-    """The bot's EDA pack (services/bots/eda.py), from the same MCP calls the bot could make itself."""
+    """The bot's EDA pack (services/eda.py), from the same MCP calls the bot could make itself."""
     day = today or ist_today()
 
     async def call(name: str, a: dict[str, Any]) -> tuple[Any, bool]:

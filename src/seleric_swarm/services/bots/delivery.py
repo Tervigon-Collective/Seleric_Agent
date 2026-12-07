@@ -79,9 +79,18 @@ def recipients(bot: dict[str, Any], trigger: dict[str, Any] | None) -> list[str]
     return list(own or (bot.get("notify") or {}).get("email") or [])
 
 
+def schedule_requires_pdf(trigger: dict[str, Any] | None) -> bool:
+    """True when the schedule's task tells the bot to attach a PDF via ``build_report_pdf``."""
+    return "build_report_pdf" in str(((trigger or {}).get("config") or {}).get("task") or "").lower()
+
+
 def _attachments(files: list[Attachment] | None) -> tuple[Attachment, ...]:
     """Only real files with bytes (agent-built PDF/xlsx); never invent an attachment from the answer alone."""
     return tuple(a for a in (files or []) if isinstance(a, Attachment) and a.name and a.content)
+
+
+def _has_pdf(files: tuple[Attachment, ...]) -> bool:
+    return any(a.name.lower().endswith(".pdf") for a in files)
 
 
 async def email(bot: dict[str, Any], run: dict[str, Any], outcome: str | None, why: str, answer: str,
@@ -103,12 +112,21 @@ async def email(bot: dict[str, Any], run: dict[str, Any], outcome: str | None, w
         to += [a for a in found.addresses if a not in to]
     if not to:
         return {"tool": "email", "outcome": "failed", "summary": "None of the bot's email recipients resolve any more."}
+    files = _attachments(attachments)
+    # Briefs that must attach a PDF must not go out body-only (2026-12-06 hourly: attachments=[]).
+    if schedule_requires_pdf(trigger) and not _has_pdf(files):
+        return {
+            "tool": "email",
+            "target": ", ".join(to),
+            "outcome": "failed",
+            "summary": "PDF was required but not built; email not sent.",
+            "detail": {"attachments": []},
+        }
     footer = f"Started by: {run['trigger_kind']} — {run['reason'][:300]}\n\nSent by the Seleric bot \"{bot['name']}\" (read-only)."
     body, found = tables(f"{_body(answer) or why}\n\n{footer}")
     title = ((trigger or {}).get("config") or {}).get("title")  # a schedule's report is named by its schedule
     rendered = render_ad_hoc(AdHoc(subject=f"[Seleric bot] {bot['name']}: {title}" if title else subject(bot, outcome, why),
                                    body=body, tables=found))
-    files = _attachments(attachments)
     draft = Draft(sender=mail.sender, to=tuple(to), subject=rendered.subject, html=rendered.html, text=rendered.text,
                   attachments=files)
     try:

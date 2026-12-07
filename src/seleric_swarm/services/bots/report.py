@@ -12,7 +12,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-from seleric_swarm.services.bots import eda
+from seleric_swarm.services import eda
 
 _log = logging.getLogger("seleric.bots")
 
@@ -28,6 +28,9 @@ METRICS: dict[str, tuple[str, str]] = {
 
 class Proposal(BaseModel):
     entity: str = Field(description="Campaign, ad set, ad or 'Account', copied exactly as the answer writes it")
+    action: Literal["increase", "reduce", "pause", "resume", "keep", "watch", "other"] = Field(
+        "other", description="What the decision does: increase or reduce the budget, pause, resume (turn on), keep as is, "
+                             "watch (no change now); other only when none fits")
     field: str = Field("", description="What would change, e.g. 'daily budget' or 'status'; empty when nothing changes")
     current: float | None = Field(None, description="Current value as a plain number in rupees (no ₹, no commas); null when the answer gives none")
     proposed: float | None = Field(None, description="Proposed value as a plain number in rupees; null when it is not a value change")
@@ -88,15 +91,58 @@ async def extract(runtime: Any, answer: str, shown: list[str]) -> Extracted | No
     model = helper_chat_model(runtime.settings)  # "" = the adapter's primary model
     skip = (f"Already shown from code, so leave out of checks every row that measures one of these, however it is worded "
             f"(e.g. 'ad spend' matches 'Ad spend so far'): {'; '.join(shown)}.\n\n") if shown else ""
-    try:
-        res = await runtime.llm.complete_structured(LLMRequest(
-            messages=[ChatMessage(role="system", content=SYSTEM), ChatMessage(role="user", content=f"{skip}Answer:\n{answer}")],
-            model=model, temperature=0, max_tokens=4000, timeout_s=60,
-            metadata=LLMRequestMetadata(agent_id="bot_report", query_class="bot_report"), tags=["bot_report"]), Extracted)
-    except Exception:  # the inbox falls back to the Markdown answer
-        _log.warning("bot_report_extract_failed", exc_info=True)
-        return None
-    return res.value if isinstance(res.value, Extracted) else Extracted.model_validate(res.value)
+    req = LLMRequest(
+        messages=[ChatMessage(role="system", content=SYSTEM), ChatMessage(role="user", content=f"{skip}Answer:\n{answer}")],
+        model=model, temperature=0, max_tokens=4000, timeout_s=60,
+        metadata=LLMRequestMetadata(agent_id="bot_report", query_class="bot_report"), tags=["bot_report"])
+    # Twice: the next brief tracks these proposals, and one timeout lost a whole hour's decisions (2026-12-07 15:15).
+    for attempt in (1, 2):
+        try:
+            res = await runtime.llm.complete_structured(req, Extracted)
+            return res.value if isinstance(res.value, Extracted) else Extracted.model_validate(res.value)
+        except Exception:  # after the second failure the inbox falls back to the Markdown answer
+            _log.warning("bot_report_extract_failed attempt=%s", attempt, exc_info=True)
+    return None
+
+
+ACTIONS = ("increase", "reduce", "pause", "resume", "keep", "watch")
+
+
+def _rupees(text_: str) -> float | None:
+    """The first '₹1,23,456' in the text as a number; None when there is none (e.g. '₹—')."""
+    at = text_.find("₹")
+    digits = ""
+    for ch in text_[at + 1:] if at >= 0 else "":
+        if ch.isdigit():
+            digits += ch
+        elif ch not in ",.":
+            break
+    return float(digits) if digits else None
+
+
+def decision_list(answer: str) -> list[dict[str, Any]] | None:
+    """The answer's "Decisions this hour" bullets, read in code (format set by the bot's instructions:
+    "<campaign> — <action> — daily budget ₹<current> → ₹<proposed>"). None when the answer has no such list.
+    The next brief tracks these, so they must not depend on a helper model that can time out (2026-12-07)."""
+    lines, out, inside = answer.splitlines(), [], False
+    for raw in lines:
+        line = raw.strip().replace("**", "")
+        if not inside:
+            inside = "decisions this hour" in line.casefold()
+            continue
+        if not line:
+            continue
+        if not line.startswith(("- ", "* ")):
+            break
+        parts = [x.strip() for x in line[2:].replace(" – ", " — ").split(" — ")]
+        word = parts[1].split()[0].casefold().strip("(:,.") if len(parts) > 1 and parts[1] else ""
+        value = parts[2] if len(parts) > 2 else ""
+        left, _, right = value.partition("→")
+        out.append({"entity": parts[0], "action": word if word in ACTIONS else "other",
+                    "field": "daily budget" if "budget" in value else "", "current": _rupees(left),
+                    "proposed": _rupees(right) if right else None, "condition": "",
+                    "reason": " — ".join(parts[1:2] + parts[3:])})
+    return out if inside else None
 
 
 async def build(runtime: Any, run: dict[str, Any], answer: str, steps: list[dict[str, Any]]) -> dict[str, Any] | None:
@@ -105,4 +151,8 @@ async def build(runtime: Any, run: dict[str, Any], answer: str, steps: list[dict
         return None
     checks = code_checks(steps)
     got = await extract(runtime, answer, [c["label"] for c in checks])
-    return {"version": 1, "eda_checks": checks, **(got.model_dump() if got else {"extract_failed": True})}
+    out = {"version": 1, "eda_checks": checks, **(got.model_dump() if got else {"extract_failed": True})}
+    listed = decision_list(answer)
+    if listed is not None:  # code reads the decision list; the helper model's copy is only a fallback
+        out["proposals"] = listed
+    return out

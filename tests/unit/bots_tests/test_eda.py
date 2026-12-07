@@ -5,7 +5,8 @@ from datetime import date, timedelta
 
 from seleric_swarm.agent.live_rows import HOUR_FIELD
 from seleric_swarm.agent.mcp_toolset import tool_defs
-from seleric_swarm.services.bots import eda, store, worker
+from seleric_swarm.services import eda
+from seleric_swarm.services.bots import store, worker
 
 TODAY = date(2026, 11, 23)
 LPV = eda.LPV
