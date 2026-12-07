@@ -104,6 +104,12 @@ def _wd(day: date) -> str:
     return day.strftime("%A")
 
 
+def title_date(day: str, cut: int | None = None) -> str:
+    """'Monday 7 December 2026' (', to 12:00 IST' on an hourly run): built here, not by the model."""
+    d = date.fromisoformat(day)
+    return f"{_wd(d)} {d.day} {d:%B %Y}" + (f", to {_hhmm(cut)} IST" if cut is not None else "")
+
+
 # ---------- data ----------
 
 async def _query(mcp: Any, brand: str, measures: list[str], start: date, end: date, gran: str = "day",
@@ -407,6 +413,9 @@ def compute(data: dict[str, Any], day: date, cfg: dict[str, Any], cut_hour: int 
             "release_ok": re_net is not None and re_net >= net and closing_profit is not None and closing_profit >= cushion,
             "allowance": release_allowance(cap, spent, margin * re_net - spent, cushion) if re_net is not None else 0.0,
         }
+        t = plan["today"]  # before the release hour, or with the rule unmet, only the opening ceiling is open
+        t["released"] = end >= int(cfg["release_hour"]) and t["release_ok"]
+        t["allowed_now"] = t["allowance"] if t["released"] else max(0.0, opening - spent)
     return plan
 
 
@@ -446,8 +455,11 @@ def _execution(p: dict[str, Any], day: date) -> str:
             f"x {p['k']:.3f} (sales before returns per rupee of placement) x (1 − {_pct(p['return_rate'])}).",
             f"Reserve at {_ampm(p['release_hour'])}: release only if the reforecast reaches {_rs(p['forecast'])} and "
             f"margin {_pct(p['margin'])} x reforecast − cap ≥ {_rs(p['cushion'])}. Now: "
-            f"{'conditions met' if t['release_ok'] else 'conditions not met'} (the rule applies from {_ampm(p['release_hour'])}); further spend allowed = max(0, min(cap − spend, "
-            f"margin x reforecast − spend − cushion)) = {_rs(t['allowance'])}.",
+            f"{'conditions met' if t['release_ok'] else 'conditions not met'}. Further spend allowed now: "
+            f"{_rs(t['allowed_now'])} ("
+            + ("reserve released: max(0, min(cap − spend, margin x reforecast − spend − cushion))" if t["released"] else
+               f"opening ceiling − spend; the reserve opens only from {_ampm(p['release_hour'])} with the conditions met")
+            + f"). If released at {_ampm(p['release_hour'])} on today's figures: {_rs(t['allowance'])}.",
             f"Dashboard today so far (posts 40–95 min late, returns on booking date): net sales {_rs(t['net_posted'] or 0)}, "
             f"profit {_rs(t['profit_posted'] or 0)}, closed returns {_rs(t['returns_posted'] or 0)}."]
     return "\n".join(lines)

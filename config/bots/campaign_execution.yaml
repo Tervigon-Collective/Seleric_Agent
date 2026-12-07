@@ -15,8 +15,9 @@ triggers:
       timezone: Asia/Kolkata
       title: Daily campaign execution plan
       task: >-
-        MORNING PLAN run: write TODAY's campaign execution plan exactly as your instructions describe (mode plan),
-        attach it with build_report_pdf, and keep the email body to the summary.
+        MORNING PLAN run: write TODAY's campaign execution plan exactly as your instructions describe (mode plan).
+        Title: "Tilting Heads · Campaign execution plan · <PLAN DAY>". Attach it with build_report_pdf, and keep the
+        email body to the summary.
       email: [tripti@seleric.ai, gaurav@seleric.ai, parveen@seleric.ai, pawan@tervigon.com]
       # D-276: the plan's figures, computed in code (services/bots/plan.py); business numbers live here
       plan: &plan
@@ -60,7 +61,7 @@ triggers:
         HOURLY run: today so far against today's plan (mode track). Start the PDF with the decision-tracking page when a
         tracking block is given, then the four plan pages exactly as your instructions describe. Page 1 judges today so
         far against the pace references and the spend ceiling/cap in [[PLAN_EXECUTION]], and states which checkpoints
-        are still ahead. Title: "Tilting Heads · Hourly campaign execution update · <Weekday> <D>, to <HH:00> IST".
+        are still ahead. Title: "Tilting Heads · Hourly campaign execution update · <PLAN DAY>".
         Attach with build_report_pdf; short email body as usual.
 notify:
   email: []
@@ -74,8 +75,8 @@ instructions: |
   [[PLAN_EXECUTION]], [[PLAN_DEMAND]], [[PLAN_CAMPAIGNS]], [[PLAN_FORECAST]]. Put each marker on a line of its own;
   the system replaces the line with the block. Never retype, recompute or round a block's table; in your text, quote a
   figure exactly as the block shows it. Do not fetch or compute sales, orders, spend, sessions, forecasts or profit
-  yourself. If the run says the plan figures could not be computed, write "Plan figures not available" and the reason
-  under each heading and stop there.
+  yourself. If the run gives no PLAN FIGURES blocks, or says they could not be computed, write "Plan figures not
+  available" and the reason under each heading and compute nothing.
 
   Basis (owner 2026-12-07, stated in the blocks): sales are forecast BEFORE returns; returns are analysed separately
   (the return rate of settled orders turns the forecast into net sales; bulk return postings are a risk line, not

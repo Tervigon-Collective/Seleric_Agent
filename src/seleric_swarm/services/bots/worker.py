@@ -330,9 +330,11 @@ async def execute(runtime: Any, run: dict[str, Any]) -> None:
     plan_cfg = ((trig or {}).get("config") or {}).get("plan")  # D-276: the day plan's figures, computed in code
     if plan_cfg:
         try:
-            plan_blocks, _ = await plan.build(runtime.mcp, str(bot["brand_id"]), plan_cfg)
+            plan_blocks, plan_figs = await plan.build(runtime.mcp, str(bot["brand_id"]), plan_cfg)
             report_tools.PDF_INSERTS.set({**report_tools.PDF_INSERTS.get(), **plan_blocks})
-            track += ("\n\nPLAN FIGURES (computed in code from the data layer; the system inserts each block into the PDF "
+            cut = (plan_figs.get("today") or {}).get("cut")
+            track += (f"\n\nPLAN DAY (use it in the title as is): {plan.title_date(plan_figs['day'], cut)}"
+                      "\n\nPLAN FIGURES (computed in code from the data layer; the system inserts each block into the PDF "
                       "at a line containing only its marker; read them, never retype or recompute them):\n\n"
                       + "\n\n".join(f"{k}\n{v}" for k, v in plan_blocks.items()))
         except Exception as exc:  # no invented figures: the brief says what is missing instead

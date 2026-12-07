@@ -73,6 +73,10 @@ def test_hour_share_reforecast_and_release():
     assert t["release_ok"] is (0.55 * re_net - 36_000 >= 5_000)
     assert abs(t["allowance"] - min(36_000 - 4_000, 0.55 * re_net - 4_000 - 5_000)) < 1e-6
     assert abs(p["checkpoints"][0]["target"] - 120_000 * 11 / 24) < 1e-6
+    assert t["released"] is False and t["allowed_now"] == 28_800.0 - 4_000.0  # before 5 p.m.: opening ceiling only
+    hourly[(DAY.isoformat(), 9)] = (150_000.0, 9.0)  # a strong day: reforecast 1,50,000 net at an 18:00 cut
+    late = plan.compute(data, DAY, CFG, cut_hour=17)
+    assert late["today"]["released"] is True and late["today"]["allowed_now"] == late["today"]["allowance"]
 
 
 def test_campaign_signals_rank_by_profit_per_rupee():
@@ -105,3 +109,8 @@ def test_sku_windows_and_pipe_in_names():
     out = plan.sku_windows([(d, 10, "X | Unisex", 2.0), (d, 12, "X | Unisex", 1.0), (d, 21, "Y", 1.0)], [d], [], 6)
     assert out[0] == {"product": "X | Unisex", "recent": [2.0, 1.0, 0, 0, 0], "weekdays": [0, 0, 0, 0, 0]}
     assert plan._table(["a"], [["X | Unisex"]]).splitlines()[-1] == "| X / Unisex |"
+
+
+def test_title_date():
+    assert plan.title_date("2026-12-07") == "Monday 7 December 2026"
+    assert plan.title_date("2026-12-07", 12) == "Monday 7 December 2026, to 12:00 IST"
