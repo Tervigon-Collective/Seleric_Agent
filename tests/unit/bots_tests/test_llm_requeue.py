@@ -43,3 +43,14 @@ def test_policy_failure_is_not_requeued():
 
 def test_max_requeues_constant():
     assert store.BOT_LLM_MAX_REQUEUES == 2
+
+
+def test_rate_limited_requeue_waits_out_the_token_minute():
+    from types import SimpleNamespace
+
+    from seleric_swarm.services.bots.worker import RATE_LIMIT_DELAY_S, _retry_delay_s
+
+    rt = SimpleNamespace(settings=SimpleNamespace(run_retry_delay_s=5.0, run_retry_jitter_s=0.0))
+    assert _retry_delay_s(rt, 0) == 5.0 and _retry_delay_s(rt, 1) == 10.0
+    assert _retry_delay_s(rt, 0, rate_limited=True) == RATE_LIMIT_DELAY_S
+    assert _retry_delay_s(rt, 1, rate_limited=True) == 2 * RATE_LIMIT_DELAY_S

@@ -30,18 +30,19 @@ class MailRuntime:
 
 _runtime: MailRuntime | None = None
 _disabled = False
+_installed = False  # set_mail_runtime's runtime keeps its own contacts; one built from settings rereads the file
 
 
 def set_mail_runtime(runtime: MailRuntime | None) -> None:
     """Install a runtime (tests, app start-up), or None to go back to building one from the settings."""
-    global _runtime, _disabled
-    _runtime, _disabled = runtime, False
+    global _runtime, _disabled, _installed
+    _runtime, _disabled, _installed = runtime, False, runtime is not None
 
 
 def disable_mail() -> None:
     """No mail at all, whatever the settings say (tests must never build a real sender from a developer's .env)."""
-    global _runtime, _disabled
-    _runtime, _disabled = None, True
+    global _runtime, _disabled, _installed
+    _runtime, _disabled, _installed = None, True, False
 
 
 def contacts_path() -> Path:
@@ -87,7 +88,7 @@ def get_mail_runtime() -> MailRuntime | None:
     # Contacts can change from the Schedules UI; always reread so the API and bots-cron
     # pick up adds without a process restart. The Graph client and store stay cached.
     if _runtime is not None:
-        return replace(_runtime, contacts=load_contacts())
+        return _runtime if _installed else replace(_runtime, contacts=load_contacts())
     s = get_settings()
     if not all((s.azure_tenant_id, s.azure_client_id, s.azure_client_secret, s.email_sender)):
         return None

@@ -28,6 +28,9 @@ METRICS: dict[str, tuple[str, str]] = {
 
 class Proposal(BaseModel):
     entity: str = Field(description="Campaign, ad set, ad or 'Account', copied exactly as the answer writes it")
+    action: Literal["increase", "reduce", "pause", "resume", "keep", "watch", "other"] = Field(
+        "other", description="What the decision does: increase or reduce the budget, pause, resume (turn on), keep as is, "
+                             "watch (no change now); other only when none fits")
     field: str = Field("", description="What would change, e.g. 'daily budget' or 'status'; empty when nothing changes")
     current: float | None = Field(None, description="Current value as a plain number in rupees (no ₹, no commas); null when the answer gives none")
     proposed: float | None = Field(None, description="Proposed value as a plain number in rupees; null when it is not a value change")

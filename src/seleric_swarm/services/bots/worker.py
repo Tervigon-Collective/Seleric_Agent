@@ -277,10 +277,15 @@ def llm_transient_failure(*, status: str, error_code: str | None, error: str | N
     ))
 
 
-def _retry_delay_s(runtime: Any, attempt: int) -> float:
+RATE_LIMIT_DELAY_S = 60.0  # Azure limits tokens per minute: a retry inside the same minute meets the same limit
+
+
+def _retry_delay_s(runtime: Any, attempt: int, rate_limited: bool = False) -> float:
     import random
 
     base = float(getattr(getattr(runtime, "settings", None), "run_retry_delay_s", 5.0) or 5.0)
+    if rate_limited:  # 2026-12-07 09:00: requeued after 5 s and 10 s, both 429 again, then the run timed out
+        base = max(base, RATE_LIMIT_DELAY_S)
     jitter = float(getattr(getattr(runtime, "settings", None), "run_retry_jitter_s", 1.0) or 0.0)
     delay = base * (2 ** max(0, attempt))
     return delay + (random.uniform(0.0, jitter) if jitter > 0 else 0.0)
@@ -317,11 +322,15 @@ async def execute(runtime: Any, run: dict[str, Any]) -> None:
         with engine.begin() as conn:
             prev_brief = tracking.previous(conn, bot["bot_id"], run["run_id"])
         track = "\n\n" + tracking.block(prev_brief, live)
+        if dec_text := tracking.decisions(prev_brief, live):  # status + summary line decided in code, not by the model
+            report_tools.PDF_INSERTS.set({**report_tools.PDF_INSERTS.get(), "[[DECISIONS]]": dec_text})
+            track += ("\n\nDECISIONS (computed in code; the system inserts this exact block, statuses and summary line "
+                      "included, at a line containing only [[DECISIONS]]; read it, never retype or recount it):\n" + dec_text)
         account = next((s["args"].get("account_id") for s in specs if s["args"].get("account_id")), "")
         try:  # measured in code; a failure leaves the tracking without impact, never an invented one
             impact_text, impact_data = await tracking.impact(runtime.mcp, prev_brief, live, account)
             if impact_text:  # the PDF tool puts this exact block where the model writes [[IMPACT]]
-                report_tools.PDF_INSERTS.set({"[[IMPACT]]": impact_text})
+                report_tools.PDF_INSERTS.set({**report_tools.PDF_INSERTS.get(), "[[IMPACT]]": impact_text})
                 track += ("\n\nIMPACT (computed in code; the system inserts this exact block into the PDF at a line "
                           "containing only [[IMPACT]]; read it, never retype it):\n" + impact_text)
         except Exception as exc:
@@ -330,7 +339,7 @@ async def execute(runtime: Any, run: dict[str, Any]) -> None:
     plan_cfg = ((trig or {}).get("config") or {}).get("plan")  # D-276: the day plan's figures, computed in code
     if plan_cfg:
         try:
-            plan_blocks, plan_figs = await plan.build(runtime.mcp, str(bot["brand_id"]), plan_cfg)
+            plan_blocks, plan_figs = await plan.build(runtime.mcp, str(bot["brand_id"]), plan_cfg, live=live)
             report_tools.PDF_INSERTS.set({**report_tools.PDF_INSERTS.get(), **plan_blocks})
             cut = (plan_figs.get("today") or {}).get("cut")
             track += (f"\n\nPLAN DAY (use it in the title as is): {plan.title_date(plan_figs['day'], cut)}"
@@ -378,7 +387,7 @@ async def execute(runtime: Any, run: dict[str, Any]) -> None:
     attempt_so_far = int(run.get("attempt") or 0)
     if llm_transient_failure(status=status, error_code=error_code, error=error, answer=answer, exc=caught_exc) \
             and attempt_so_far < store.BOT_LLM_MAX_REQUEUES:
-        delay = _retry_delay_s(runtime, attempt_so_far)
+        delay = _retry_delay_s(runtime, attempt_so_far, rate_limited=error_code == "LLM_RATE_LIMITED")
         why = error_code or (error or answer or "LLM transient failure")[:200]
         with engine.begin() as conn:
             new_attempt = store.requeue_run(conn, run["run_id"], delay_s=delay, why=why)

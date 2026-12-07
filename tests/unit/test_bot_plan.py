@@ -114,3 +114,44 @@ def test_sku_windows_and_pipe_in_names():
 def test_title_date():
     assert plan.title_date("2026-12-07") == "Monday 7 December 2026"
     assert plan.title_date("2026-12-07", 12) == "Monday 7 December 2026, to 12:00 IST"
+
+
+def test_release_is_gated_on_the_run_clock_not_the_lagging_data():
+    hourly = {((DAY - timedelta(days=i)).isoformat(), h): (5_000.0, 1.0) for i in range(1, 91) for h in range(24)}
+    hourly[(DAY.isoformat(), 9)] = (150_000.0, 9.0)  # strong day; data complete only to 15:00 at the 17:15 run
+    data = _data(_daily(), hourly=hourly, spend_h={9: 4_000.0})
+    at_5 = plan.compute(data, DAY, CFG, cut_hour=14, now_hour=17)["today"]
+    assert at_5["release_ok"] and at_5["released"] and at_5["allowed_now"] == at_5["allowance"]
+    at_4 = plan.compute(data, DAY, CFG, cut_hour=14, now_hour=16)["today"]
+    assert not at_4["released"] and at_4["allowed_now"] == 28_800.0 - 4_000.0
+
+
+def test_bad_inputs_fail_clearly_not_midway():
+    import pytest
+
+    with pytest.raises(ValueError, match="settled_days"):
+        plan.check_config({"settled_days": [60, 31]})
+    with pytest.raises(ValueError, match="weights"):
+        plan.check_config({"weights": {"last_7": 0}})
+    losing = {**SETTLED, "all": {"contribution_before_ads": -1.0, "net_sales": 1_00_000.0}}
+    with pytest.raises(ValueError, match="margin"):
+        plan.compute(_data(_daily(), settled=losing), DAY, CFG)
+    with pytest.raises(ValueError, match="time column"):
+        plan._stamp({"net_sales": 1})
+    # no placement history: pacing is '—', the rest of the plan still renders
+    daily = {d: {k: v for k, v in r.items() if k != "placement"} for d, r in _daily().items()}
+    p = plan.compute(_data(daily), DAY, CFG)
+    assert p["k"] is None and "—" in plan.blocks(p, _data(daily), DAY, CFG)["[[PLAN_FORECAST]]"]
+
+
+def test_live_budgets_by_exact_name_only():
+    live = {"meta_campaigns_list": {"rows": {"id=1": {"daily_budget": 3000.0, "delivering": True},
+                                             "id=2": {"daily_budget": 2500.0, "delivering": False}},
+                                    "names": {"id=1": "TH-487-COMFY-25NOV", "id=2": "TH-1 | Sale"}}}
+    camps = [{"name": "TH-487-COMFY-25NOV", "channel": "meta"}, {"name": "TH-1 / Sale", "channel": "meta"},
+             {"name": "TH-487-COMFY", "channel": "meta"}, {"name": "PMax", "channel": "google"},
+             {"name": "Unattributed", "channel": "—"}]
+    plan.live_budgets(camps, live)
+    assert [c["budget"] for c in camps] == ["₹3,000/day", "₹2,500/day (no active ad)", "not active", "—", "—"]
+    plan.live_budgets(camps, {"meta_campaigns_list": {"rows": None}})
+    assert camps[0]["budget"] == "not read"

@@ -121,30 +121,25 @@ instructions: |
 
   Decision tracking (when the run gives you a "Decision tracking" block): it is the FIRST page of the PDF, before the
   others, with the heading ## Last brief's decisions: what was done (since <HH:MM> IST). Meta campaigns only.
-  - One short note line, then a table, one row per decision of the previous brief: Decision (short campaign name) |
-    Recommended (≤ 4 words) | Live change (≤ 4 words, from the block) | Status | Next (≤ 4 words). Status is exactly
-    one of: Implemented, Partly implemented, Not implemented, Hold kept (a "keep / do not increase" decision with no
-    change), Overtaken (changed the other way or paused), Cannot verify. Status comes ONLY from the block's live
-    changes: a budget or status change on that campaign in the recommended direction = Implemented; none = Not
-    implemented (or Hold kept); "cannot compare" = Cannot verify. The account call is judged on the "All Meta
-    campaigns" row. A decision on anything that is not a Meta campaign is not tracked: leave it out.
+  - One short note line, then a line containing only [[DECISIONS]] (never mention the marker anywhere else). The
+    system replaces it with the decision table (Decision | Recommended | Live change | Status), the other live changes
+    not in the brief and the summary line, all decided in code from the live Meta snapshots. Never retype, recount or
+    re-judge it; quote a status exactly as the block shows it.
   - Then ### Impact since the last brief, and under it a line containing only [[IMPACT]] (never mention the marker
     anywhere else). The system replaces that line with the impact table. Never retype, quote or summarise the table.
     After it, one short sentence per decision: did delivery move after the change, did orders follow, is it too
     early, and the next step. If the run says impact could not be computed, write "Impact not measured" and why.
-  - Then "Other changes not in the brief": every remaining live change from the block, one line each, or "None".
-  - One summary line counted from the Status column of YOUR table above (m = its rows): "<n> of <m> decisions
-    implemented; <p> partly; <k> not; <j> cannot verify; <h> hold kept; <o> overtaken".
 
   Build the PDF with build_report_pdf. Use Indian digit grouping with ₹ as the blocks do.
 
   After the PDF is built, the answer (the email body) is short: the bold headline decision, 4–6 bullets with the key
   figures quoted from the blocks (net-sales forecast, opening ceiling and cap, today so far vs pace on hourly runs,
-  the best Fund-first and the worst Reduce campaign), the tracking summary line when there is one, and "Full plan
+  the best Fund-first and the worst Reduce campaign), the summary line of the DECISIONS block when there is one (copied exactly), and "Full plan
   attached (PDF)". Then a list titled "Decisions this hour": one bullet per concrete decision on a META campaign
   (every Meta campaign to fund more or reduce, every Meta pause, and the account-level Meta spend call; Google
   campaigns are reported, not decided here), each as "<campaign> — <action> — daily budget ₹<current> → ₹<proposed>"
-  (or "keep at ₹<current>"; use the live daily budget when you know it). The next brief tracks exactly this list,
+  (or "keep at ₹<current>"), where <action> is exactly one of increase, reduce, pause, resume, keep, watch and
+  ₹<current> is the campaign's Live budget from [[PLAN_CAMPAIGNS]]. The next brief tracks exactly this list,
   so <campaign> (and the entity of every proposal) is the campaign's exact live name as the data returns it (e.g.
   "TH-284-CRABDASH TOY-1DEC", typos included), or "Account" for the account call. Proposals (propose_change)
   likewise cover Meta campaigns and the account only.

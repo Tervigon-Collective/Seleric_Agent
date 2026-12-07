@@ -18,7 +18,7 @@ import asyncio
 from datetime import date, datetime, timedelta
 from typing import Any
 
-from seleric_swarm.services.bots.tracking import IST, _rs
+from seleric_swarm.services.bots.tracking import IST, _rs, _squash
 
 WINDOWS = ((0, 11), (11, 14), (14, 17), (17, 20), (20, 24))
 DEFAULTS: dict[str, Any] = {
@@ -52,8 +52,14 @@ def check_config(cfg: Any) -> dict[str, Any]:
         raise ValueError(f"plan: {exc}") from exc
     if not 0 < out.get("cap_pct", 0.4) <= 1 or not 0 < out.get("opening_share", 0.8) <= 1:
         raise ValueError("plan: cap_pct and opening_share must be in (0, 1]")
-    if set(out.get("weights", DEFAULTS["weights"])) - {"same_weekday_4", "same_weekday_8", "last_7", "last_3", "last_10"}:
+    weights = out.get("weights", DEFAULTS["weights"])
+    if set(weights) - {"same_weekday_4", "same_weekday_8", "last_7", "last_3", "last_10"}:
         raise ValueError("plan.weights: windows are same_weekday_4, same_weekday_8, last_7, last_3, last_10")
+    if any(v < 0 for v in weights.values()) or not sum(weights.values()) > 0:
+        raise ValueError("plan.weights: no negative weight, and at least one above zero")
+    sd = out.get("settled_days", DEFAULTS["settled_days"])
+    if len(sd) != 2 or not 0 < sd[0] < sd[1]:
+        raise ValueError("plan.settled_days: [youngest, oldest] order age in days, e.g. [31, 60]")
     return out
 
 
@@ -80,7 +86,10 @@ def _mean(xs: list[float]) -> float | None:
 
 def _stamp(row: dict[str, Any]) -> str:
     """The row's time bucket ('2026-12-06T05:00:00.000'), whatever the view calls its time dimension."""
-    return next(str(v) for k, v in row.items() if k.endswith((".day", ".hour", ".month")))
+    stamp = next((str(v) for k, v in row.items() if k.endswith((".day", ".hour", ".month"))), None)
+    if stamp is None:
+        raise ValueError(f"row without a time column: {sorted(row)}")
+    return stamp
 
 
 def _hhmm(h: int) -> str:
@@ -98,6 +107,10 @@ def _cell(v: Any) -> str:
 def _table(head: list[str], rows: list[list[Any]]) -> str:
     return "\n".join(["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
                      + ["| " + " | ".join(_cell(c) for c in r) + " |" for r in rows])
+
+
+def _k(v: float | None) -> str:
+    return "—" if v is None else f"{v:.3f}"
 
 
 def _wd(day: date) -> str:
@@ -351,6 +364,29 @@ def sku_windows(sku: list[tuple[str, int, str, float]], recent: list[str], weekd
     return out
 
 
+def live_budgets(camps: list[dict[str, Any]], live: dict[str, Any] | None) -> None:
+    """Each Meta campaign row gets its live daily budget from the run's snapshot (``budget``), so a decision can say
+    "₹current → ₹proposed" and the next brief can track it (2026-12-07: every decision came back without budgets).
+    Exact names only (letters and digits): a wrong budget is worse than none."""
+    snap = (live or {}).get("meta_campaigns_list") or {}
+    rows, names = snap.get("rows"), snap.get("names") or {}
+    by_name = {_squash(n): k for k, n in names.items() if n}
+    for a in camps:
+        if a["name"] == "Unattributed" or "meta" not in str(a["channel"]).casefold():
+            a["budget"] = "—"
+            continue
+        if rows is None:
+            a["budget"] = "not read"
+            continue
+        r = rows.get(by_name.get(_squash(a["name"]), ""))
+        if r is None:  # the snapshot lists ACTIVE campaigns only
+            a["budget"] = "not active"
+            continue
+        b, lb = _f(r.get("daily_budget")), _f(r.get("lifetime_budget"))
+        a["budget"] = (f"{_rs(b)}/day" if b else f"{_rs(lb)} lifetime" if lb else "—") + (
+            " (no active ad)" if r.get("delivering") is False else "")
+
+
 def release_allowance(cap: float, spent: float, closing_profit: float, cushion: float) -> float:
     """Reserve rule: the smaller of the cap left and the modelled closing profit at current spend less the cushion,
     never below zero."""
@@ -359,12 +395,17 @@ def release_allowance(cap: float, spent: float, closing_profit: float, cushion: 
 
 # ---------- the plan ----------
 
-def compute(data: dict[str, Any], day: date, cfg: dict[str, Any], cut_hour: int | None = None) -> dict[str, Any]:
+def compute(data: dict[str, Any], day: date, cfg: dict[str, Any], cut_hour: int | None = None,
+            now_hour: int | None = None) -> dict[str, Any]:
+    """The plan for *day*. ``cut_hour`` = last complete data hour (hourly runs); ``now_hour`` = the run's IST clock
+    hour, which gates the reserve release (the data lags the clock by about two hours)."""
     daily, w = data["daily"], windows(day)
     fc = forecast(daily, day, cfg)
     rate, margin = settled_rates(data["settled"])
     if fc["value"] is None or rate is None or margin is None:
         raise ValueError("missing history: sales forecast, settled return rate or margin")
+    if margin <= 0:
+        raise ValueError(f"settled contribution margin is {margin:.1%}: no spend cap can be profitable")
     bt = backtest(daily, day, cfg)
     mae = _mean([abs(b["error"]) for b in bt]) or 0.0
     S = fc["value"]
@@ -414,7 +455,8 @@ def compute(data: dict[str, Any], day: date, cfg: dict[str, Any], cut_hour: int 
             "allowance": release_allowance(cap, spent, margin * re_net - spent, cushion) if re_net is not None else 0.0,
         }
         t = plan["today"]  # before the release hour, or with the rule unmet, only the opening ceiling is open
-        t["released"] = end >= int(cfg["release_hour"]) and t["release_ok"]
+        # 2026-12-07: gated on the data cut, the 5 p.m. release slipped to the ~7 p.m. run (data lags ~2 h)
+        t["released"] = (end if now_hour is None else now_hour) >= int(cfg["release_hour"]) and t["release_ok"]
         t["allowed_now"] = t["allowance"] if t["released"] else max(0.0, opening - spent)
     return plan
 
@@ -436,6 +478,9 @@ def _execution(p: dict[str, Any], day: date) -> str:
              f"return rate of settled orders). Spend = Meta + Google. Cap = {p['cap_pct']:.0%} x net-sales forecast; "
              f"opening ceiling = {_pct(_div(p['opening'], p['cap']), 0)} of the cap; the reserve is the rest.", "",
              _table(["Checkpoint", "Cumulative pace reference"], rows)]
+    if p.get("no_cut"):
+        lines += ["", "Today so far: no complete hour of today's orders, spend and sessions has arrived yet (the data "
+                      "lags the clock by about two hours); the plan above stands until it does."]
     if "today" in p:
         t = p["today"]
         gap = (lambda a, b: _rs(a - b) if b else "—")  # noqa: E731
@@ -452,7 +497,7 @@ def _execution(p: dict[str, Any], day: date) -> str:
               gap(t["reforecast"], p["forecast"]) if t["reforecast"] is not None else "—"]]),
             "",
             f"Reforecast = placement so far ÷ {_pct(t['share'], 0)} (usual share by {_hhmm(t['cut'])}, 4 {_wd(day)}s) "
-            f"x {p['k']:.3f} (sales before returns per rupee of placement) x (1 − {_pct(p['return_rate'])}).",
+            f"x {_k(p['k'])} (sales before returns per rupee of placement) x (1 − {_pct(p['return_rate'])}).",
             f"Reserve at {_ampm(p['release_hour'])}: release only if the reforecast reaches {_rs(p['forecast'])} and "
             f"margin {_pct(p['margin'])} x reforecast − cap ≥ {_rs(p['cushion'])}. Now: "
             f"{'conditions met' if t['release_ok'] else 'conditions not met'}. Further spend allowed now: "
@@ -506,7 +551,7 @@ def _demand(p: dict[str, Any], data: dict[str, Any], day: date) -> str:
 
 
 def _campaigns(p: dict[str, Any], day: date, days: int) -> str:
-    rows = [[a["name"], a["channel"], _rs(a["y_spend"]), f"{a['y_orders']:.0f}", _rs(a["y_profit"]), _rs(a["p_profit"]),
+    rows = [[a["name"], a["channel"], a.get("budget", "—"), _rs(a["y_spend"]), f"{a['y_orders']:.0f}", _rs(a["y_profit"]), _rs(a["p_profit"]),
              f"{a['per_rupee']:+.2f}" if a["per_rupee"] is not None else "—", _rs(a["p_dash"]), a["signal"]]
             for a in p["campaigns"]]
     sku_rows = []
@@ -514,14 +559,15 @@ def _campaigns(p: dict[str, Any], day: date, days: int) -> str:
         sku_rows.append([s["product"], "Last 10 days"] + [f"{n:.0f}" for n in s["recent"]])
         sku_rows.append(["", f"8 {_wd(day)}s"] + [f"{n:.0f}" for n in s["weekdays"]])
     return "\n".join([
-        _table(["Campaign", "Channel", "Yesterday spend", "Yesterday orders", "Yesterday profit", f"Prior {days}d profit",
+        _table(["Campaign", "Channel", "Live budget", "Yesterday spend", "Yesterday orders", "Yesterday profit", f"Prior {days}d profit",
                 "Profit per ₹ (prior)", f"Prior {days}d dashboard profit", "Profit signal"], rows), "",
         f"Campaigns that spent yesterday. Profit = margin {_pct(p['margin'])} x the campaign's sales before returns x (1 − "
         f"{_pct(p['return_rate'])} return rate) − its ad spend, the same model as the plan. Dashboard profit books returns "
         f"on their posting date (bulk postings land on the campaigns that sold those orders weeks earlier). Prior = {days} "
         f"completed days ending the day before yesterday. Signal (first match): Watch (new) = "
         f"under 3 days of spend; Fund first = prior profit > 0 and yesterday ≥ 0; Reduce = both negative; Control = the two "
-        f"disagree. Within the cap, budget goes to Fund-first campaigns in order of profit per ₹.", "",
+        f"disagree. Within the cap, budget goes to Fund-first campaigns in order of profit per ₹. Live budget = the Meta "
+        f"daily budget read just before this run (not active = not in the account's active campaigns).", "",
         "### Orders containing each product by hour (IST)",
         _table(["Product", "Sample"] + [f"{lo:02d}–{hi:02d}" for lo, hi in WINDOWS], sku_rows), "",
         "Top products by orders over the last 10 days. A multi-item order counts under each of its products."])
@@ -572,9 +618,9 @@ def _forecast(p: dict[str, Any], data: dict[str, Any], day: date) -> str:
         f"{_rs(p['forecast'])} and margin x reforecast − cap ≥ {_rs(p['cushion'])}. Then limit further spend to the smaller "
         f"of {_rs(cap)} less spend to date and margin x reforecast − spend to date − {_rs(p['cushion'])}, floored at zero.",
         "",
-        f"Pacing: 4 {_wd(day)}s gave {p['k']:.3f} sales before returns per rupee of placement sales (incl. GST), so "
+        f"Pacing: 4 {_wd(day)}s gave {_k(p['k'])} sales before returns per rupee of placement sales (incl. GST), so "
         f"{_rs(p['sales_forecast'])} implies about {_rs(p['implied_placement'] or 0)} placement sales. By {pace} the day had "
-        f"typically booked that share. Reforecast = observed placement ÷ elapsed share x {p['k']:.3f} x {keep:.3f}."])
+        f"typically booked that share. Reforecast = observed placement ÷ elapsed share x {_k(p['k'])} x {keep:.3f}."])
 
 
 def blocks(plan: dict[str, Any], data: dict[str, Any], day: date, cfg: dict[str, Any]) -> dict[str, str]:
@@ -585,11 +631,17 @@ def blocks(plan: dict[str, Any], data: dict[str, Any], day: date, cfg: dict[str,
             "[[PLAN_FORECAST]]": _forecast(plan, data, day)}
 
 
-async def build(mcp: Any, brand: str, cfg_in: dict[str, Any] | None, now: datetime | None = None) -> tuple[dict[str, str], dict[str, Any]]:
-    """PDF blocks keyed by marker, plus the plan figures for the model. ``mode: track`` adds today so far."""
+async def build(mcp: Any, brand: str, cfg_in: dict[str, Any] | None, now: datetime | None = None,
+                live: dict[str, Any] | None = None) -> tuple[dict[str, str], dict[str, Any]]:
+    """PDF blocks keyed by marker, plus the plan figures for the model. ``mode: track`` adds today so far; ``live`` is
+    the run's Meta snapshot (live budgets)."""
     cfg = {**DEFAULTS, **(cfg_in or {})}
-    day = (now or datetime.now(IST)).astimezone(IST).date()
+    now = (now or datetime.now(IST)).astimezone(IST)
+    day = now.date()
     data = await fetch(mcp, brand, day, cfg)
-    cut = await _complete_hour(mcp, brand, day) if cfg.get("mode") == "track" else None
-    plan = compute(data, day, cfg, cut)
+    track = cfg.get("mode") == "track"
+    cut = await _complete_hour(mcp, brand, day) if track else None
+    plan = compute(data, day, cfg, cut, now.hour)
+    plan["no_cut"] = track and cut is None
+    live_budgets(plan["campaigns"], live)
     return blocks(plan, data, day, cfg), plan
