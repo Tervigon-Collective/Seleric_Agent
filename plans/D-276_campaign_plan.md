@@ -51,3 +51,25 @@ The 12:15 IST hourly brief on 2026-12-07 was wrong:
 - Amazon returns are not in r. Amazon event-date returns are about 17–18% of gross.
 - No hourly gross ex-GST or hourly campaign sales exist in Cube. Orders arrive 40–95 min late. The 10:15 reforecast is noisy.
 - Today's 09:00 run failed on LLM_RATE_LIMITED twice (environmental).
+
+## Audit 2026-12-07 15:00–16:00 IST (owner: "list all problems and bugs, fix their root cause")
+
+| # | Problem | Root cause | State |
+|---|---|---|---|
+| 1 | Two email tests failing for days | `get_mail_runtime` replaced an installed runtime's contacts with the contacts file on every call | Fixed (mail/session.py); production builds from settings, unaffected |
+| 2 | Decisions carried no budgets (`current`/`proposed` null) | The plan never showed live Meta budgets | Fixed: Live budget column from the run's snapshot (+ "no active ad") |
+| 3 | Tracking summary line miscounted | The model classified Status and counted it | Fixed: `tracking.decisions` / `status_of` decide in code; [[DECISIONS]] block; `Proposal.action` |
+| 4 | Already-at-target budget read "Not implemented" (found on live data) | Compared only to the last snapshot | Fixed: at the proposed value = Implemented |
+| 5 | 5 p.m. reserve release would slip to ~7 p.m. | Release gated on the data cut (lags ~2 h) | Fixed: gated on the run's clock hour |
+| 6 | 09:00 run failed (429 x2, then timeout) | Own token volume vs per-minute limit; requeues after 5 s / 10 s fell in the same minute | Fixed: rate-limited requeue waits ≥ 60 s |
+| 7 | One extraction timeout lost an hour's decisions | Single 60 s extraction call, no retry | Fixed: one retry |
+| 8 | Crashes on margin ≤ 0, missing pacing ratio, odd rows/config | No guards | Fixed: clear errors / "—" |
+| 9 | Hourly cut ~2 h behind the clock | Upstream: orders and paid media both complete only ~2 h late | Not code; split cuts would gain nothing (both at 12:00 at 15:05) |
+| 10 | Product-split double count (₹67,796 for ₹44,036) | metrics_query lets order measures be summed over product rows | Open: data-layer fix needs owner go (Agent_Core main push deploys) |
+| 11 | Sandbox rejects owner constants (0.4, 0.5) | No-hardcoding literal guard | Open: owner question; plan no longer needs run_python |
+
+Checked, not bugs: net sales subtract RTO inside `returns_closed` (no double count with r); hourly spend includes Google
+(6 Dec hourly = daily, ₹21,200 + ₹15,610); placement ₹48,533 / 18 to 13:00 ties to ClickHouse once 7 exchange-replacement
+orders are excluded, as Cube does.
+Amazon rate restated: refunds 17.9% of Amazon gross in the settled window (refund-paid date), ~34% over May–Dec
+(batch postings Jul/Aug/Nov). Blend 9.6% at the settled window's Amazon share (12.7%), 8.7% at the last 28 days' (3.4%).

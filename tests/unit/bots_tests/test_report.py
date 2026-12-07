@@ -30,3 +30,20 @@ def test_build_skips_chat_and_keeps_code_checks_when_extraction_fails():
     assert asyncio.run(report.build(RT(), {"trigger_kind": "chat"}, "hi", [])) is None
     report_ = asyncio.run(report.build(RT(), {"trigger_kind": "cron"}, "**x**", []))
     assert report_ == {"version": 1, "eda_checks": [], "extract_failed": True}
+
+
+def test_extraction_is_retried_once_after_a_timeout():
+    from types import SimpleNamespace
+
+    calls = []
+
+    class LLM:
+        async def complete_structured(self, req, schema):
+            calls.append(1)
+            if len(calls) == 1:
+                raise TimeoutError("Request timed out.")
+            return SimpleNamespace(value=schema(headline="ok", proposals=[{"entity": "A", "action": "pause"}]))
+
+    rt = SimpleNamespace(settings=None, llm=LLM())
+    got = asyncio.run(report.build(rt, {"trigger_kind": "cron"}, "**ok**", []))
+    assert len(calls) == 2 and got["proposals"][0]["action"] == "pause"

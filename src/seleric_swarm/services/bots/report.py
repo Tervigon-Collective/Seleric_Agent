@@ -91,15 +91,18 @@ async def extract(runtime: Any, answer: str, shown: list[str]) -> Extracted | No
     model = helper_chat_model(runtime.settings)  # "" = the adapter's primary model
     skip = (f"Already shown from code, so leave out of checks every row that measures one of these, however it is worded "
             f"(e.g. 'ad spend' matches 'Ad spend so far'): {'; '.join(shown)}.\n\n") if shown else ""
-    try:
-        res = await runtime.llm.complete_structured(LLMRequest(
-            messages=[ChatMessage(role="system", content=SYSTEM), ChatMessage(role="user", content=f"{skip}Answer:\n{answer}")],
-            model=model, temperature=0, max_tokens=4000, timeout_s=60,
-            metadata=LLMRequestMetadata(agent_id="bot_report", query_class="bot_report"), tags=["bot_report"]), Extracted)
-    except Exception:  # the inbox falls back to the Markdown answer
-        _log.warning("bot_report_extract_failed", exc_info=True)
-        return None
-    return res.value if isinstance(res.value, Extracted) else Extracted.model_validate(res.value)
+    req = LLMRequest(
+        messages=[ChatMessage(role="system", content=SYSTEM), ChatMessage(role="user", content=f"{skip}Answer:\n{answer}")],
+        model=model, temperature=0, max_tokens=4000, timeout_s=60,
+        metadata=LLMRequestMetadata(agent_id="bot_report", query_class="bot_report"), tags=["bot_report"])
+    # Twice: the next brief tracks these proposals, and one timeout lost a whole hour's decisions (2026-12-07 15:15).
+    for attempt in (1, 2):
+        try:
+            res = await runtime.llm.complete_structured(req, Extracted)
+            return res.value if isinstance(res.value, Extracted) else Extracted.model_validate(res.value)
+        except Exception:  # after the second failure the inbox falls back to the Markdown answer
+            _log.warning("bot_report_extract_failed attempt=%s", attempt, exc_info=True)
+    return None
 
 
 async def build(runtime: Any, run: dict[str, Any], answer: str, steps: list[dict[str, Any]]) -> dict[str, Any] | None:
