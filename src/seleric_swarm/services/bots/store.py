@@ -138,6 +138,13 @@ def check_schedule(config: dict[str, Any]) -> dict[str, Any]:
             raise BotError("snapshot needs a list of {tool: a live ad read tool, args, fields}")
         out["snapshot"] = [{"tool": x["tool"], "args": dict(x.get("args") or {}), "fields": [str(f) for f in x["fields"]]}
                            for x in specs]
+    if config.get("plan"):  # D-276: the day plan's figures, computed in code (services/bots/plan.py)
+        from seleric_swarm.services.bots.plan import check_config
+
+        try:
+            out["plan"] = check_config(config["plan"])
+        except ValueError as exc:
+            raise BotError(str(exc)) from exc
     if config.get("email"):
         out["email"] = check_notify({"email": list(config["email"])})["email"]
     return out
@@ -330,8 +337,9 @@ def update_trigger(conn: Connection, bot_id: str, trigger_id: str, config: dict[
     if row is None:
         raise KeyError(trigger_id)
     # D-268: the Schedules UI / save_schedule often omit snapshot; keep the live-tracking specs already on the cron
-    if row["kind"] == "cron" and "snapshot" not in config and (row["config"] or {}).get("snapshot"):
-        config = {**config, "snapshot": row["config"]["snapshot"]}
+    for key in ("snapshot", "plan"):  # D-276: the plan config is kept the same way
+        if row["kind"] == "cron" and key not in config and (row["config"] or {}).get(key):
+            config = {**config, key: row["config"][key]}
     config = check_trigger(row["kind"], config)
     sets = "config = CAST(:c AS jsonb)"
     params: dict[str, Any] = {"c": _j(config), "t": trigger_id}

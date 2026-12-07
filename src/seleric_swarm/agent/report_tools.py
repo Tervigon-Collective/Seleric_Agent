@@ -48,6 +48,23 @@ XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 PDF_INSERTS: ContextVar[dict[str, str]] = ContextVar("pdf_inserts", default={})
 
 
+def _insert(lines: list[str], inserts: dict[str, str]) -> list[str]:
+    """Each marker's block replaces the first line that is exactly the marker; a marker mentioned inside a sentence is
+    dropped from it (2026-12-07: a basis line naming [[IMPACT]] printed the impact table twice)."""
+    out, done = [], set()
+    for line in lines:
+        key = line.strip()
+        if key in inserts:
+            if key not in done:
+                out.append(inserts[key])
+                done.add(key)
+            continue
+        for marker in inserts:
+            line = line.replace(marker, "")
+        out.append(line)
+    return out
+
+
 def _slug(title: str, fallback: str) -> str:
     return (_SAFE.sub("-", (title or "").strip()).strip("-")[:90] or fallback)
 
@@ -463,13 +480,14 @@ def build_report_tools(state: TurnState) -> list[Any]:
         """
         del ctx  # figures already baked into body_markdown by the model
         name = f"{_slug(title, 'report')}.pdf"
-        missing = [k for k in PDF_INSERTS.get() if k not in (body_markdown or "")]
+        inserts = PDF_INSERTS.get()
+        lines = (body_markdown or "").splitlines()
+        missing = [k for k in inserts if not any(line.strip() == k for line in lines)]
         if missing:
             return ToolResult(success=False, retryable=True, error_code="REPORT_PDF",
                               summary=f"Put a line containing only {missing[0]} where that block belongs; the system "
                                       "inserts the computed block there. Then build again.")
-        for marker, block in PDF_INSERTS.get().items():
-            body_markdown = body_markdown.replace(marker, block)
+        body_markdown = "\n".join(_insert(lines, inserts))
         try:
             content = markdown_to_pdf(title, body_markdown)
         except Exception as exc:

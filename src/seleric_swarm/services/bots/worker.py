@@ -30,6 +30,7 @@ from seleric_swarm.services.bots import (
     finding_handoff,
     hindsight,
     meter_tool,
+    plan,
     proposals,
     report,
     schedule,
@@ -326,6 +327,18 @@ async def execute(runtime: Any, run: dict[str, Any]) -> None:
         except Exception as exc:
             _log.warning("bot_impact_failed run=%s", run["run_id"], exc_info=True)
             track += f"\n\nIMPACT: could not be computed ({type(exc).__name__}); write 'Impact not measured' on the page."
+    plan_cfg = ((trig or {}).get("config") or {}).get("plan")  # D-276: the day plan's figures, computed in code
+    if plan_cfg:
+        try:
+            plan_blocks, _ = await plan.build(runtime.mcp, str(bot["brand_id"]), plan_cfg)
+            report_tools.PDF_INSERTS.set({**report_tools.PDF_INSERTS.get(), **plan_blocks})
+            track += ("\n\nPLAN FIGURES (computed in code from the data layer; the system inserts each block into the PDF "
+                      "at a line containing only its marker; read them, never retype or recompute them):\n\n"
+                      + "\n\n".join(f"{k}\n{v}" for k, v in plan_blocks.items()))
+        except Exception as exc:  # no invented figures: the brief says what is missing instead
+            _log.warning("bot_plan_failed run=%s", run["run_id"], exc_info=True)
+            track += (f"\n\nPLAN FIGURES: could not be computed ({type(exc).__name__}: {str(exc)[:200]}). Do not compute "
+                      "them yourself: write 'Plan figures not available' and this reason under each page heading.")
     if format_row:
         recall_rows.append(format_row)
     with engine.begin() as conn:  # before the run, so the sidebar shows it first

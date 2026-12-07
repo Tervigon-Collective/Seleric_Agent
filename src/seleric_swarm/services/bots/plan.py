@@ -1,0 +1,583 @@
+"""D-276: the Campaign Execution day plan (the Sunday-forecast template), every figure computed in code.
+
+The model used to fetch and add up these figures itself. On 2026-12-07 it summed sales over product-split rows
+(₹67,796 / 23 orders for ₹44,036 / 17) and left most cells "No data". Here the data layer is read in code and each
+page's tables are built as PDF-ready markdown; the model only writes the analysis around the markers.
+
+Basis (owner, 2026-12-07): sales are forecast BEFORE returns (dashboard net sales + closed returns, every day kept);
+returns are analysed separately: the order-date return rate of settled orders (31-60 days old, Shopify returns + RTO)
+turns that forecast into expected net sales, which drive the cap (cap_pct x expected net), the opening ceiling
+(opening_share x cap) and modelled profit (settled contribution margin). Booking-date return postings are a separate
+risk line. Placement sales incl. GST pace the day by hour; campaigns are ranked by profit per rupee.
+Weights, cap, cushion and windows come from the trigger's ``plan`` config, not from here.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import date, datetime, timedelta
+from typing import Any
+
+from seleric_swarm.services.bots.tracking import IST, _rs
+
+WINDOWS = ((0, 11), (11, 14), (14, 17), (17, 20), (20, 24))
+DEFAULTS: dict[str, Any] = {
+    "cap_pct": 0.40, "opening_share": 0.80, "cushion": 5000, "bulk_multiple": 3.0, "campaign_days": 10, "sku_count": 6,
+    "settled_days": [31, 60], "weights": {"same_weekday_4": 0.5, "same_weekday_8": 0.25, "last_7": 0.25},
+    "checkpoints": [11, 14, 17, 20], "release_hour": 17,
+}
+MARKERS = ("[[PLAN_EXECUTION]]", "[[PLAN_DEMAND]]", "[[PLAN_CAMPAIGNS]]", "[[PLAN_FORECAST]]")
+
+
+def check_config(cfg: Any) -> dict[str, Any]:
+    """A trigger's ``plan`` config: known keys only, numbers where numbers belong. Raises ValueError."""
+    if not isinstance(cfg, dict):
+        raise ValueError("plan must be a mapping")
+    unknown = set(cfg) - set(DEFAULTS) - {"mode"}
+    if unknown:
+        raise ValueError(f"plan: unknown keys {sorted(unknown)}")
+    if cfg.get("mode", "plan") not in ("plan", "track"):
+        raise ValueError("plan.mode must be plan or track")
+    out = dict(cfg)
+    try:
+        for k in ("cap_pct", "opening_share", "cushion", "bulk_multiple", "campaign_days", "sku_count", "release_hour"):
+            if k in out:
+                out[k] = float(out[k]) if k in ("cap_pct", "opening_share", "cushion", "bulk_multiple") else int(out[k])
+        if "weights" in out:
+            out["weights"] = {str(k): float(v) for k, v in dict(out["weights"]).items()}
+        for k in ("checkpoints", "settled_days"):
+            if k in out:
+                out[k] = [int(x) for x in out[k]]
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"plan: {exc}") from exc
+    if not 0 < out.get("cap_pct", 0.4) <= 1 or not 0 < out.get("opening_share", 0.8) <= 1:
+        raise ValueError("plan: cap_pct and opening_share must be in (0, 1]")
+    if set(out.get("weights", DEFAULTS["weights"])) - {"same_weekday_4", "same_weekday_8", "last_7", "last_3", "last_10"}:
+        raise ValueError("plan.weights: windows are same_weekday_4, same_weekday_8, last_7, last_3, last_10")
+    return out
+
+
+# ---------- small helpers ----------
+
+def _f(v: Any) -> float:
+    try:
+        return float(v or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _pct(v: float | None, digits: int = 1) -> str:
+    return "—" if v is None else f"{v * 100:.{digits}f}%"
+
+
+def _div(a: float, b: float) -> float | None:
+    return a / b if b else None
+
+
+def _mean(xs: list[float]) -> float | None:
+    return sum(xs) / len(xs) if xs else None
+
+
+def _stamp(row: dict[str, Any]) -> str:
+    """The row's time bucket ('2026-12-06T05:00:00.000'), whatever the view calls its time dimension."""
+    return next(str(v) for k, v in row.items() if k.endswith((".day", ".hour", ".month")))
+
+
+def _hhmm(h: int) -> str:
+    return f"{h % 24:02d}:00"
+
+
+def _ampm(h: int) -> str:
+    return "noon" if h == 12 else f"{h % 12 or 12} {'a.m.' if h < 12 else 'p.m.'}"
+
+
+def _cell(v: Any) -> str:
+    return str(v).replace("|", "/")  # campaign and product names carry '|', which would split a table cell
+
+
+def _table(head: list[str], rows: list[list[Any]]) -> str:
+    return "\n".join(["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
+                     + ["| " + " | ".join(_cell(c) for c in r) + " |" for r in rows])
+
+
+def _wd(day: date) -> str:
+    return day.strftime("%A")
+
+
+# ---------- data ----------
+
+async def _query(mcp: Any, brand: str, measures: list[str], start: date, end: date, gran: str = "day",
+                 dims: list[str] | None = None, **extra: Any) -> list[dict[str, Any]]:
+    from seleric_swarm.agent.mcp_toolset import _execute
+
+    args: dict[str, Any] = {"brand_id": brand, "measures": measures, "granularity": gran, "limit": 50000,
+                            "time_range": {"start": start.isoformat(), "end": end.isoformat()}, **extra}
+    if dims:
+        args["dimensions"] = dims
+    payload, err = await _execute(mcp, "metrics_query", args)
+    if err or not isinstance(payload, dict) or not isinstance(payload.get("rows"), list):
+        raise RuntimeError(f"metrics_query {measures}: " + str(payload.get("error") if isinstance(payload, dict) else payload)[:200])
+    return payload["rows"]
+
+
+async def _complete_hour(mcp: Any, brand: str, day: date) -> int | None:
+    """The last hour of *day* every hourly source has fully delivered (D-271 coverage); None before the first."""
+    from seleric_swarm.agent.mcp_toolset import _execute
+
+    payload, err = await _execute(mcp, "build_dataset_query", {
+        "brand_id": brand, "name": "plan_coverage", "grain": "hour", "measures": ["total_sales", "ad_spend", "sessions"],
+        "time_range": {"start": day.isoformat(), "end": day.isoformat()}})
+    if err or not isinstance(payload, dict):
+        raise RuntimeError("coverage: " + str(payload)[:200])
+    marks = [s.get("latest_complete_bucket") for s in payload.get("sources") or []]
+    if not marks or any(not m for m in marks):
+        return None
+    last = min(str(m) for m in marks)
+    return int(last[11:13]) if last[:10] == day.isoformat() else None
+
+
+def _sum_rows(rows: list[dict[str, Any]], keys: list[str]) -> dict[str, float]:
+    return {k: sum(_f(r.get(k)) for r in rows) for k in keys}
+
+
+async def fetch(mcp: Any, brand: str, day: date, cfg: dict[str, Any]) -> dict[str, Any]:
+    """Every series the plan needs, keyed by IST date (and hour). *day* is the plan day; history ends the day before."""
+    start = day - timedelta(days=90)  # 8 same weekdays before each of the 4 back-tested weekdays, plus 28 days
+    camp_start = day - timedelta(days=int(cfg["campaign_days"]) + 1)
+    s_lo, s_hi = (day - timedelta(days=int(n)) for n in reversed(cfg["settled_days"]))  # oldest first
+    sku_days = sorted({day - timedelta(days=i) for i in range(1, 11)} | {day - timedelta(days=7 * i) for i in range(2, 9)})
+    (pnl, spend, web, atc, plat, hourly, sess_h, camps, settled_pnl, settled_ret, spend_h, *sku) = await asyncio.gather(
+        _query(mcp, brand, ["net_sales", "contribution_before_ads", "net_profit", "returns_closed", "orders"], start, day),
+        _query(mcp, brand, ["ad_spend"], start, day),
+        _query(mcp, brand, ["sessions", "add_to_cart_rate", "checkout_rate", "conversion_rate"], start, day),
+        _query(mcp, brand, ["add_to_cart_events"], start, day),
+        _query(mcp, brand, ["clicks", "impressions", "ad_spend"], start, day, dims=["ad_platform"]),
+        _query(mcp, brand, ["total_sales", "payment_orders"], start, day, "hour"),
+        _query(mcp, brand, ["sessions"], day - timedelta(days=60), day, "hour"),
+        _query(mcp, brand, ["campaign_net_profit", "campaign_ad_spend", "campaign_orders", "campaign_net_sales",
+                            "campaign_returns_closed"], camp_start, day - timedelta(days=1),
+               dims=["campaign_name", "channel"]),
+        _query(mcp, brand, ["gross_sales", "discounts", "cancels", "net_sales", "contribution_before_ads"], s_lo, s_hi, "month",
+               dims=["sales_platform"]),
+        _query(mcp, brand, ["return_revenue", "rto_revenue"], s_lo, s_hi, "month", date_axis="order_date"),
+        _query(mcp, brand, ["ad_spend"], day, day, "hour"),
+        *(_query(mcp, brand, ["payment_orders"], d, d, "hour", dims=["basket_product_title"]) for d in sku_days),
+    )
+    data: dict[str, Any] = {"daily": {}, "hourly": {}, "sessions_h": {}, "campaigns": [], "sku": [], "spend_h": {},
+                            "settled": {"from": s_lo.isoformat(), "to": s_hi.isoformat()}}
+    daily = data["daily"]
+    for rows in (pnl, spend, web, atc):
+        for r in rows:
+            d = daily.setdefault(_stamp(r)[:10], {})
+            for k, v in r.items():
+                if not k.startswith(("report_date", "session_date", "event_date")):
+                    d[k] = _f(v)
+    for d in daily.values():  # sales before returns = what net sales would be with no return booked that day
+        if "net_sales" in d:
+            d["sales_br"] = d["net_sales"] + d.get("returns_closed", 0.0)
+    for r in plat:
+        d = daily.setdefault(_stamp(r)[:10], {})
+        p = str(r.get("ad_platform") or "other")
+        for k in ("clicks", "impressions", "ad_spend"):
+            d[f"{p}_{k}"] = d.get(f"{p}_{k}", 0.0) + _f(r.get(k))
+    for r in hourly:
+        s = _stamp(r)
+        data["hourly"][(s[:10], int(s[11:13]))] = (_f(r.get("total_sales")), _f(r.get("payment_orders")))
+    for r in sess_h:
+        s = _stamp(r)
+        data["sessions_h"][(s[:10], int(s[11:13]))] = _f(r.get("sessions"))
+    for r in spend_h:
+        data["spend_h"][int(_stamp(r)[11:13])] = _f(r.get("ad_spend"))
+    data["campaigns"] = [{"day": _stamp(r)[:10], "name": str(r.get("campaign_name") or "Unattributed"),
+                          "channel": str(r.get("finance_channel") or r.get("channel") or ""),
+                          "profit": _f(r.get("campaign_net_profit")), "spend": _f(r.get("campaign_ad_spend")),
+                          "orders": _f(r.get("campaign_orders")),
+                          "sales_br": _f(r.get("campaign_net_sales")) + _f(r.get("campaign_returns_closed"))} for r in camps]
+    for rows in sku:
+        for r in rows:
+            s = _stamp(r)
+            data["sku"].append((s[:10], int(s[11:13]), str(r.get("basket_product_title") or ""), _f(r.get("payment_orders"))))
+    for (d, _h), (sales, orders) in data["hourly"].items():  # placement per day = sum of its hours (order date)
+        row = daily.setdefault(d, {})
+        row["placement"] = row.get("placement", 0.0) + sales
+        row["placement_orders"] = row.get("placement_orders", 0.0) + orders
+    keys = ["gross_sales", "discounts", "cancels", "net_sales", "contribution_before_ads"]
+    data["settled"] |= {"shopify": _sum_rows([r for r in settled_pnl if r.get("sales_platform") == "shopify"], keys),
+                        "all": _sum_rows(settled_pnl, keys), **_sum_rows(settled_ret, ["return_revenue", "rto_revenue"])}
+    return data
+
+
+# ---------- math (pure; tested) ----------
+
+def windows(day: date) -> dict[str, list[str]]:
+    """Comparison windows for plan day *day*, all completed days before it."""
+    def iso(n: int) -> str:
+        return (day - timedelta(days=n)).isoformat()
+    return {"last_3": [iso(i) for i in range(1, 4)], "last_7": [iso(i) for i in range(1, 8)],
+            "last_10": [iso(i) for i in range(1, 11)], "last_28": [iso(i) for i in range(1, 29)],
+            "same_weekday_4": [iso(7 * i) for i in range(1, 5)], "same_weekday_8": [iso(7 * i) for i in range(1, 9)],
+            "same_weekday_12": [iso(7 * i) for i in range(1, 13)]}
+
+
+def avg(daily: dict[str, dict[str, float]], days: list[str], key: str) -> float | None:
+    return _mean([daily[d][key] for d in days if d in daily and key in daily[d]])
+
+
+def forecast(daily: dict[str, dict[str, float]], day: date, cfg: dict[str, Any]) -> dict[str, Any]:
+    """Weighted forecast of sales before returns for *day*, from data before it."""
+    w = windows(day)
+    parts = {k: avg(daily, w[k], "sales_br") for k in cfg["weights"]}
+    used = {k: v for k, v in parts.items() if v is not None}
+    total_w = sum(float(cfg["weights"][k]) for k in used)
+    value = sum(float(cfg["weights"][k]) * v for k, v in used.items()) / total_w if total_w else None
+    return {"value": value, "parts": parts}
+
+
+def backtest(daily: dict[str, dict[str, float]], day: date, cfg: dict[str, Any]) -> list[dict[str, Any]]:
+    """The same rule replayed for each of the last 4 same weekdays, using only data before each."""
+    out = []
+    for i in range(1, 5):
+        d = day - timedelta(days=7 * i)
+        actual = daily.get(d.isoformat(), {}).get("sales_br")
+        f = forecast(daily, d, cfg)["value"]
+        if actual is not None and f is not None:
+            out.append({"day": d.isoformat(), "forecast": f, "actual": actual, "error": f - actual})
+    return out
+
+
+def settled_rates(settled: dict[str, Any]) -> tuple[float | None, float | None]:
+    """(return rate, contribution margin) of settled orders.
+
+    Return rate = Shopify returns + RTO of orders placed in the window (order date) ÷ their sales before returns
+    (gross − discounts − cancels). Margin = contribution before ads ÷ net sales over the same days, all platforms."""
+    shop, alln = settled.get("shopify") or {}, settled.get("all") or {}
+    base = shop.get("gross_sales", 0.0) - shop.get("discounts", 0.0) - shop.get("cancels", 0.0)
+    rate = _div(settled.get("return_revenue", 0.0) + settled.get("rto_revenue", 0.0), base)
+    return rate, _div(alln.get("contribution_before_ads", 0.0), alln.get("net_sales", 0.0))
+
+
+def bulk_postings(daily: dict[str, dict[str, float]], day: date, multiple: float) -> dict[str, float]:
+    """Days of the last 28 whose closed returns exceed multiple x the 28-day mean: backlog closures, not demand."""
+    days = windows(day)["last_28"]
+    mean = avg(daily, days, "returns_closed") or 0.0
+    return {d: daily[d]["returns_closed"] for d in days if d in daily and daily[d].get("returns_closed", 0.0) > multiple * mean > 0}
+
+
+def ratio_sum(daily: dict[str, dict[str, float]], days: list[str], num: str, den: str) -> float | None:
+    keep = [daily[d] for d in days if d in daily]
+    return _div(sum(r.get(num, 0.0) for r in keep), sum(r.get(den, 0.0) for r in keep))
+
+
+def weighted_rate(daily: dict[str, dict[str, float]], days: list[str], rate: str) -> float | None:
+    keep = [daily[d] for d in days if d in daily]
+    return _div(sum(r.get(rate, 0.0) * r.get("sessions", 0.0) for r in keep), sum(r.get("sessions", 0.0) for r in keep))
+
+
+def hour_share(series: dict[tuple[str, int], float], days: list[str], by_hour: int) -> float | None:
+    """Average share of a day's total booked before *by_hour* (IST), over *days* with any activity."""
+    shares = []
+    for d in days:
+        vals = {h: v for (dd, h), v in series.items() if dd == d}
+        total = sum(vals.values())
+        if total > 0:
+            shares.append(sum(v for h, v in vals.items() if h < by_hour) / total)
+    return _mean(shares)
+
+
+def campaign_rows(rows: list[dict[str, Any]], day: date, days: int, margin: float, rate: float) -> list[dict[str, Any]]:
+    """Campaigns that spent yesterday (plus Unattributed): yesterday vs the prior *days* ending the day before
+    yesterday, ranked by prior profit per rupee within each signal.
+
+    Modelled profit = margin x sales before returns x (1 − return rate) − spend: the brand model per campaign, so a
+    bulk return posting on one day does not swing a campaign. Dashboard profit (returns on booking date) is shown too."""
+    y = (day - timedelta(days=1)).isoformat()
+    prior = {(day - timedelta(days=i)).isoformat() for i in range(2, days + 2)}
+    agg: dict[str, dict[str, Any]] = {}
+    for r in rows:
+        a = agg.setdefault(r["name"], {"name": r["name"], "channel": r["channel"], "y_profit": 0.0, "y_spend": 0.0,
+                                       "y_orders": 0.0, "p_profit": 0.0, "p_spend": 0.0, "p_dash": 0.0, "p_days": set()})
+        model = margin * r.get("sales_br", 0.0) * (1.0 - rate) - r["spend"]
+        if r["day"] == y:
+            a["y_profit"] += model
+            a["y_spend"] += r["spend"]
+            a["y_orders"] += r["orders"]
+        elif r["day"] in prior:
+            a["p_profit"] += model
+            a["p_dash"] += r["profit"]
+            a["p_spend"] += r["spend"]
+            if r["spend"] > 0:
+                a["p_days"].add(r["day"])
+    out = []
+    for a in agg.values():
+        unattributed = a["name"] == "Unattributed"
+        if not (a["y_spend"] > 0 or unattributed):
+            continue
+        days_live = len(a["p_days"]) + 1
+        if unattributed:
+            signal, a["channel"] = "—", "—"
+        elif days_live < 3:
+            signal = "Watch (new)"
+        elif a["p_profit"] > 0 and a["y_profit"] >= 0:
+            signal = "Fund first"
+        elif a["p_profit"] < 0 and a["y_profit"] < 0:
+            signal = "Reduce"
+        else:
+            signal = "Control"
+        a["per_rupee"] = _div(a["p_profit"], a["p_spend"])
+        a["days_live"], a["signal"] = days_live, signal
+        out.append(a)
+    order = {"Fund first": 0, "Control": 1, "Watch (new)": 2, "Reduce": 3, "—": 4}
+    return sorted(out, key=lambda a: (order[a["signal"]], -(a["per_rupee"] if a["per_rupee"] is not None else -9e9)))
+
+
+def sku_windows(sku: list[tuple[str, int, str, float]], recent: list[str], weekdays: list[str], top: int) -> list[dict[str, Any]]:
+    """Orders containing each product by IST window, for the *top* products by orders over *recent* days."""
+    totals: dict[str, float] = {}
+    for d, _h, p, n in sku:
+        if d in recent and p:
+            totals[p] = totals.get(p, 0.0) + n
+    out = []
+    for p in sorted(totals, key=lambda k: -totals[k])[:top]:
+        row: dict[str, Any] = {"product": p}
+        for label, days in (("recent", recent), ("weekdays", weekdays)):
+            row[label] = [sum(n for d, h, pp, n in sku if pp == p and d in days and lo <= h < hi) for lo, hi in WINDOWS]
+        out.append(row)
+    return out
+
+
+def release_allowance(cap: float, spent: float, closing_profit: float, cushion: float) -> float:
+    """Reserve rule: the smaller of the cap left and the modelled closing profit at current spend less the cushion,
+    never below zero."""
+    return max(0.0, min(cap - spent, closing_profit - cushion))
+
+
+# ---------- the plan ----------
+
+def compute(data: dict[str, Any], day: date, cfg: dict[str, Any], cut_hour: int | None = None) -> dict[str, Any]:
+    daily, w = data["daily"], windows(day)
+    fc = forecast(daily, day, cfg)
+    rate, margin = settled_rates(data["settled"])
+    if fc["value"] is None or rate is None or margin is None:
+        raise ValueError("missing history: sales forecast, settled return rate or margin")
+    bt = backtest(daily, day, cfg)
+    mae = _mean([abs(b["error"]) for b in bt]) or 0.0
+    S = fc["value"]
+    keep = 1.0 - rate
+    net, down, strong = S * keep, max(0.0, S - mae) * keep, (S + mae) * keep
+    cap_pct, cushion = float(cfg["cap_pct"]), float(cfg["cushion"])
+    cap = cap_pct * net
+    opening = float(cfg["opening_share"]) * cap
+    k = ratio_sum(daily, w["same_weekday_4"], "sales_br", "placement")  # sales before returns per rupee of placement
+    implied_placement = S / k if k else None
+    hourly_sales = {key: v[0] for key, v in data["hourly"].items()}
+    checkpoints = []
+    for h in cfg["checkpoints"]:
+        share = hour_share(hourly_sales, w["same_weekday_4"], h)
+        checkpoints.append({"hour": h, "share": share, "session_share": hour_share(data["sessions_h"], w["same_weekday_4"], h),
+                            "target": implied_placement * share if implied_placement and share else None})
+    sessions_plan = avg(daily, w["same_weekday_4"], "sessions")
+    plan: dict[str, Any] = {
+        "day": day.isoformat(), "weekday": _wd(day), "sales_forecast": S, "parts": fc["parts"], "return_rate": rate,
+        "margin": margin, "forecast": net, "backtest": bt, "mae": mae, "downside": down, "strong": strong,
+        "cap": cap, "opening": opening, "reserve": cap - opening, "cap_pct": cap_pct, "cushion": cushion, "k": k,
+        "implied_placement": implied_placement, "checkpoints": checkpoints, "sessions_plan": sessions_plan,
+        "rates": {r: weighted_rate(daily, w["same_weekday_4"], r) for r in ("add_to_cart_rate", "checkout_rate", "conversion_rate")},
+        "avg12": avg(daily, w["same_weekday_12"], "sales_br"), "bulk": bulk_postings(daily, day, float(cfg["bulk_multiple"])),
+        "campaigns": campaign_rows(data["campaigns"], day, int(cfg["campaign_days"]), margin, rate),
+        "sku": sku_windows(data["sku"], w["last_10"], w["same_weekday_8"], int(cfg["sku_count"])),
+        "settled": data["settled"],
+    }
+    if cut_hour is not None:  # hourly run: today so far, cut at the end of the last complete hour
+        end, today_s = cut_hour + 1, day.isoformat()
+        so_far = sum(v for (d, h), v in hourly_sales.items() if d == today_s and h < end)
+        spent = sum(v for h, v in data["spend_h"].items() if h < end)
+        share = hour_share(hourly_sales, w["same_weekday_4"], end)
+        sess_share = hour_share(data["sessions_h"], w["same_weekday_4"], end)
+        re_net = so_far / share * k * keep if share and k else None
+        closing_profit = margin * re_net - cap if re_net is not None else None  # if the whole cap is spent
+        posted = daily.get(today_s, {})
+        plan["today"] = {
+            "cut": end, "placement": so_far, "spend": spent, "share": share,
+            "orders": sum(v[1] for (d, h), v in data["hourly"].items() if d == today_s and h < end),
+            "sessions": sum(v for (d, h), v in data["sessions_h"].items() if d == today_s and h < end),
+            "pace_target": implied_placement * share if implied_placement and share else None,
+            "session_target": sessions_plan * sess_share if sessions_plan and sess_share else None,
+            "reforecast": re_net, "net_posted": posted.get("net_sales"), "profit_posted": posted.get("net_profit"),
+            "returns_posted": posted.get("returns_closed"),
+            "release_ok": re_net is not None and re_net >= net and closing_profit is not None and closing_profit >= cushion,
+            "allowance": release_allowance(cap, spent, margin * re_net - spent, cushion) if re_net is not None else 0.0,
+        }
+    return plan
+
+
+# ---------- markdown blocks ----------
+
+def _execution(p: dict[str, Any], day: date) -> str:
+    tiles = _table(["Net-sales forecast", "Opening spend ceiling", "Spend cap (reserve)", "Expected returns"],
+                   [[_rs(p["forecast"]), _rs(p["opening"]), f"{_rs(p['cap'])} ({_rs(p['reserve'])})",
+                     f"{_pct(p['return_rate'])} = {_rs(p['sales_forecast'] - p['forecast'])}"]])
+    rows = []
+    for i, c in enumerate(p["checkpoints"]):
+        sess = (f"; sessions about {p['sessions_plan'] * c['session_share']:,.0f}"
+                if i == 0 and p["sessions_plan"] and c["session_share"] else "")
+        rows.append([_ampm(c["hour"]), f"{_rs(c['target']) if c['target'] else '—'} placement sales "
+                                       f"({_pct(c['share'], 0)} of the day){sess}"])
+    lines = [tiles, "",
+             f"Basis: net-sales forecast = sales before returns {_rs(p['sales_forecast'])} x (1 − {_pct(p['return_rate'])} "
+             f"return rate of settled orders). Spend = Meta + Google. Cap = {p['cap_pct']:.0%} x net-sales forecast; "
+             f"opening ceiling = {_pct(_div(p['opening'], p['cap']), 0)} of the cap; the reserve is the rest.", "",
+             _table(["Checkpoint", "Cumulative pace reference"], rows)]
+    if "today" in p:
+        t = p["today"]
+        gap = (lambda a, b: _rs(a - b) if b else "—")  # noqa: E731
+        lines += ["", f"### {_wd(day)} so far, to {_hhmm(t['cut'])} IST", _table(
+            ["Measure", "So far", "Pace reference", "Gap"],
+            [["Placement sales incl. GST", _rs(t["placement"]), _rs(t["pace_target"]) if t["pace_target"] else "—",
+              gap(t["placement"], t["pace_target"])],
+             ["Orders placed", f"{t['orders']:.0f}", "—", "—"],
+             ["Sessions", f"{t['sessions']:,.0f}", f"{t['session_target']:,.0f}" if t["session_target"] else "—",
+              f"{t['sessions'] - t['session_target']:+,.0f}" if t["session_target"] else "—"],
+             ["Ad spend (Meta + Google)", _rs(t["spend"]), f"ceiling {_rs(p['opening'])} / cap {_rs(p['cap'])}",
+              f"{_rs(p['opening'] - t['spend'])} / {_rs(p['cap'] - t['spend'])} left"],
+             ["Reforecast net sales", _rs(t["reforecast"]) if t["reforecast"] is not None else "—", _rs(p["forecast"]),
+              gap(t["reforecast"], p["forecast"]) if t["reforecast"] is not None else "—"]]),
+            "",
+            f"Reforecast = placement so far ÷ {_pct(t['share'], 0)} (usual share by {_hhmm(t['cut'])}, 4 {_wd(day)}s) "
+            f"x {p['k']:.3f} (sales before returns per rupee of placement) x (1 − {_pct(p['return_rate'])}).",
+            f"Reserve at {_ampm(p['release_hour'])}: release only if the reforecast reaches {_rs(p['forecast'])} and "
+            f"margin {_pct(p['margin'])} x reforecast − cap ≥ {_rs(p['cushion'])}. Now: "
+            f"{'conditions met' if t['release_ok'] else 'conditions not met'} (the rule applies from {_ampm(p['release_hour'])}); further spend allowed = max(0, min(cap − spend, "
+            f"margin x reforecast − spend − cushion)) = {_rs(t['allowance'])}.",
+            f"Dashboard today so far (posts 40–95 min late, returns on booking date): net sales {_rs(t['net_posted'] or 0)}, "
+            f"profit {_rs(t['profit_posted'] or 0)}, closed returns {_rs(t['returns_posted'] or 0)}."]
+    return "\n".join(lines)
+
+
+def _demand(p: dict[str, Any], data: dict[str, Any], day: date) -> str:
+    daily, w = data["daily"], windows(day)
+    cols = [("Last 3 days", w["last_3"]), ("Last 7 days", w["last_7"]), (f"4 {_wd(day)}s", w["same_weekday_4"]),
+            (f"8 {_wd(day)}s", w["same_weekday_8"])]
+
+    def num(key: str, days: list[str], money: bool = False) -> str:
+        v = avg(daily, days, key)
+        return "—" if v is None else _rs(v) if money else f"{v:,.0f}"
+
+    rows = [["Sessions"] + [num("sessions", d) for _, d in cols],
+            ["Add-to-cart actions"] + [num("add_to_cart_events", d) for _, d in cols],
+            ["Sessions adding to cart"] + [_pct(weighted_rate(daily, d, "add_to_cart_rate"), 2) for _, d in cols],
+            ["Sessions reaching checkout"] + [_pct(weighted_rate(daily, d, "checkout_rate"), 2) for _, d in cols],
+            ["Purchasing sessions"] + [_pct(weighted_rate(daily, d, "conversion_rate"), 2) for _, d in cols],
+            ["Meta CTR"] + [_pct(ratio_sum(daily, d, "meta_clicks", "meta_impressions"), 2) for _, d in cols],
+            ["Google CTR"] + [_pct(ratio_sum(daily, d, "google_clicks", "google_impressions"), 2) for _, d in cols],
+            ["Placement basket, incl. GST"] + [_rs(v) if (v := ratio_sum(daily, d, "placement", "placement_orders")) else "—"
+                                                for _, d in cols],
+            ["Sales before returns"] + [num("sales_br", d, True) for _, d in cols],
+            ["Closed returns posted"] + [num("returns_closed", d, True) for _, d in cols],
+            ["Dashboard net sales"] + [num("net_sales", d, True) for _, d in cols]]
+    s, r = p["sessions_plan"], p["rates"]
+    lines = [_table(["Daily average"] + [c for c, _ in cols], rows), ""]
+    if s and all(r.values()):
+        lines.append(f"Planning case (4 {_wd(day)}s): {s:,.0f} sessions x {_pct(r['add_to_cart_rate'], 2)} cart / "
+                     f"{_pct(r['checkout_rate'], 2)} checkout / {_pct(r['conversion_rate'], 2)} purchase = about "
+                     f"{s * r['add_to_cart_rate']:,.0f} cart sessions, {s * r['checkout_rate']:,.0f} checkout sessions and "
+                     f"{s * r['conversion_rate']:,.0f} purchasing sessions.")
+    yd = daily.get((day - timedelta(days=1)).isoformat(), {})
+    if yd:
+        lines += ["", f"Yesterday ({(day - timedelta(days=1)).strftime('%A %d %b')}, full day): sales before returns "
+                      f"{_rs(yd.get('sales_br', 0))}, closed returns posted {_rs(yd.get('returns_closed', 0))}, dashboard net "
+                      f"sales {_rs(yd.get('net_sales', 0))}, ad spend {_rs(yd.get('ad_spend', 0))}, dashboard profit "
+                      f"{_rs(yd.get('net_profit', 0))}; placement sales incl. GST {_rs(yd.get('placement', 0))} from "
+                      f"{yd.get('placement_orders', 0):.0f} orders."]
+    lines += ["", "Rates are weighted by sessions. Sales before returns = dashboard net sales + closed returns posted that "
+                  "day. Dashboard orders and purchasing web sessions use different definitions."]
+    return "\n".join(lines)
+
+
+def _campaigns(p: dict[str, Any], day: date, days: int) -> str:
+    rows = [[a["name"], a["channel"], _rs(a["y_spend"]), f"{a['y_orders']:.0f}", _rs(a["y_profit"]), _rs(a["p_profit"]),
+             f"{a['per_rupee']:+.2f}" if a["per_rupee"] is not None else "—", _rs(a["p_dash"]), a["signal"]]
+            for a in p["campaigns"]]
+    sku_rows = []
+    for s in p["sku"]:
+        sku_rows.append([s["product"], "Last 10 days"] + [f"{n:.0f}" for n in s["recent"]])
+        sku_rows.append(["", f"8 {_wd(day)}s"] + [f"{n:.0f}" for n in s["weekdays"]])
+    return "\n".join([
+        _table(["Campaign", "Channel", "Yesterday spend", "Yesterday orders", "Yesterday profit", f"Prior {days}d profit",
+                "Profit per ₹ (prior)", f"Prior {days}d dashboard profit", "Profit signal"], rows), "",
+        f"Campaigns that spent yesterday. Profit = margin {_pct(p['margin'])} x the campaign's sales before returns x (1 − "
+        f"{_pct(p['return_rate'])} return rate) − its ad spend, the same model as the plan. Dashboard profit books returns "
+        f"on their posting date (bulk postings land on the campaigns that sold those orders weeks earlier). Prior = {days} "
+        f"completed days ending the day before yesterday. Signal (first match): Watch (new) = "
+        f"under 3 days of spend; Fund first = prior profit > 0 and yesterday ≥ 0; Reduce = both negative; Control = the two "
+        f"disagree. Within the cap, budget goes to Fund-first campaigns in order of profit per ₹.", "",
+        "### Orders containing each product by hour (IST)",
+        _table(["Product", "Sample"] + [f"{lo:02d}–{hi:02d}" for lo, hi in WINDOWS], sku_rows), "",
+        "Top products by orders over the last 10 days. A multi-item order counts under each of its products."])
+
+
+def _forecast(p: dict[str, Any], data: dict[str, Any], day: date) -> str:
+    wl = {"same_weekday_4": f"4 {_wd(day)}s", "same_weekday_8": f"8 {_wd(day)}s", "last_7": "7 recent days"}
+    calc = " + ".join(f"{float(p['weights_cfg'][k]):.0%} x {_rs(v)} ({wl.get(k, k)})" for k, v in p["parts"].items() if v is not None)
+    m, cap, opening, keep = p["margin"], p["cap"], p["opening"], 1.0 - p["return_rate"]
+    scen = [["Downside", p["downside"], opening], ["Central / reserve held", p["forecast"], opening],
+            ["Central / reserve used", p["forecast"], cap], ["Strong", p["strong"], cap]]
+    st = p["settled"]
+    shop = st.get("shopify") or {}
+    base = shop.get("gross_sales", 0.0) - shop.get("discounts", 0.0) - shop.get("cancels", 0.0)
+    daily, w = data["daily"], windows(day)
+    pace = ", ".join(f"{_ampm(c['hour'])} {_pct(c['share'], 0)}" for c in p["checkpoints"])
+    bulk = "; ".join(f"{d} {_rs(v)}" for d, v in sorted(p["bulk"].items())) or "none"
+    return "\n".join([
+        f"### How the {_rs(p['forecast'])} estimate was calculated",
+        f"Sales before returns: {calc} = {_rs(p['sales_forecast'])}."
+        + (f" Across 12 {_wd(day)}s it averaged {_rs(p['avg12'])}." if p["avg12"] else ""),
+        f"Expected returns on these orders: {_pct(p['return_rate'])} x {_rs(p['sales_forecast'])} = "
+        f"{_rs(p['sales_forecast'] - p['forecast'])}, so net sales {_rs(p['forecast'])}.",
+        "",
+        _table(["Back-test day", "Forecast then", "Actual (before returns)", "Error"],
+               [[b["day"], _rs(b["forecast"]), _rs(b["actual"]), _rs(b["error"])] for b in p["backtest"]]),
+        "",
+        f"Average absolute error {_rs(p['mae'])} on sales before returns. Downside / strong = (forecast ∓ error) x "
+        f"(1 − return rate) = {_rs(p['downside'])} / {_rs(p['strong'])} net sales.",
+        "",
+        _table(["Closing scenario", "Net sales", "Total spend", "Modelled profit"], [[n, _rs(s), _rs(sp), _rs(m * s - sp)] for n, s, sp in scen]),
+        "",
+        f"Modelled profit = margin {_pct(m)} x net sales − spend (contribution before ads ÷ net sales of settled orders, "
+        f"{st['from']} to {st['to']}); excludes fixed overhead and tax. At {_rs(cap)} spend, break-even is "
+        f"{_rs(cap / m)} net sales; at the downside {_rs(p['downside'])} that spend gives {_rs(m * p['downside'] - cap)}.",
+        "",
+        "### Returns, analysed separately",
+        f"Return rate {_pct(p['return_rate'])} = Shopify returns {_rs(st.get('return_revenue', 0))} + RTO "
+        f"{_rs(st.get('rto_revenue', 0))} on orders placed {st['from']} to {st['to']} (order date) ÷ their sales before "
+        f"returns {_rs(base)} (gross − discounts − cancels). Applied to all sales (Amazon returns are not in this rate).",
+        f"Dashboard postings by booking date: closed returns averaged {_rs(avg(daily, w['same_weekday_4'], 'returns_closed') or 0)} "
+        f"on the last 4 {_wd(day)}s, {_rs(avg(daily, w['last_7'], 'returns_closed') or 0)} over 7 days and "
+        f"{_rs(avg(daily, w['last_28'], 'returns_closed') or 0)} over 28 days. Bulk postings in the last 28 days (over "
+        f"{p['bulk_multiple']:g}x the 28-day mean): {bulk}. A bulk posting can turn the dashboard day negative without any "
+        f"change in demand; it is kept out of the forecast and the reserve rule.",
+        "",
+        f"Reserve rule: at {_ampm(p['release_hour'])}, release the {_rs(p['reserve'])} reserve only if the reforecast reaches "
+        f"{_rs(p['forecast'])} and margin x reforecast − cap ≥ {_rs(p['cushion'])}. Then limit further spend to the smaller "
+        f"of {_rs(cap)} less spend to date and margin x reforecast − spend to date − {_rs(p['cushion'])}, floored at zero.",
+        "",
+        f"Pacing: 4 {_wd(day)}s gave {p['k']:.3f} sales before returns per rupee of placement sales (incl. GST), so "
+        f"{_rs(p['sales_forecast'])} implies about {_rs(p['implied_placement'] or 0)} placement sales. By {pace} the day had "
+        f"typically booked that share. Reforecast = observed placement ÷ elapsed share x {p['k']:.3f} x {keep:.3f}."])
+
+
+def blocks(plan: dict[str, Any], data: dict[str, Any], day: date, cfg: dict[str, Any]) -> dict[str, str]:
+    plan = {**plan, "weights_cfg": cfg["weights"], "release_hour": int(cfg["release_hour"]),
+            "bulk_multiple": float(cfg["bulk_multiple"])}
+    return {"[[PLAN_EXECUTION]]": _execution(plan, day), "[[PLAN_DEMAND]]": _demand(plan, data, day),
+            "[[PLAN_CAMPAIGNS]]": _campaigns(plan, day, int(cfg["campaign_days"])),
+            "[[PLAN_FORECAST]]": _forecast(plan, data, day)}
+
+
+async def build(mcp: Any, brand: str, cfg_in: dict[str, Any] | None, now: datetime | None = None) -> tuple[dict[str, str], dict[str, Any]]:
+    """PDF blocks keyed by marker, plus the plan figures for the model. ``mode: track`` adds today so far."""
+    cfg = {**DEFAULTS, **(cfg_in or {})}
+    day = (now or datetime.now(IST)).astimezone(IST).date()
+    data = await fetch(mcp, brand, day, cfg)
+    cut = await _complete_hour(mcp, brand, day) if cfg.get("mode") == "track" else None
+    plan = compute(data, day, cfg, cut)
+    return blocks(plan, data, day, cfg), plan

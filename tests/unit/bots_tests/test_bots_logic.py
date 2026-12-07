@@ -72,8 +72,19 @@ def test_campaign_execution_template_seeds_daily_and_hourly_with_snapshot():
     assert {c["cron"] for c in crons} == {"0 9 * * *", "15 10-23 * * *"}
     assert all(c.get("snapshot") for c in crons)
     hourly = next(c for c in crons if c["cron"] == "15 10-23 * * *")
-    assert "same-hours" in hourly["task"] and len(hourly["task"]) <= store.MAX_TASK_CHARS
-    assert "first match wins" in tpl["instructions"]
+    assert len(hourly["task"]) <= store.MAX_TASK_CHARS
+    # D-276: both carry the plan config (kept through validation); figures come from the [[PLAN_*]] blocks
+    assert {c["plan"]["mode"] for c in crons} == {"plan", "track"} and hourly["plan"]["cap_pct"] == 0.4
+    assert all(m in tpl["instructions"] for m in ("[[PLAN_EXECUTION]]", "[[PLAN_DEMAND]]", "[[PLAN_CAMPAIGNS]]", "[[PLAN_FORECAST]]"))
+
+
+def test_plan_config_is_checked():
+    from seleric_swarm.services.bots import plan
+
+    assert plan.check_config({"mode": "track", "cap_pct": "0.35"})["cap_pct"] == 0.35
+    for bad in ({"mode": "x"}, {"cap": 1}, {"cap_pct": 2}, {"weights": {"last_99": 1}}):
+        with pytest.raises(ValueError):
+            plan.check_config(bad)
 
 
 def test_extra_tools_widen_the_allowlist_only_for_that_call():

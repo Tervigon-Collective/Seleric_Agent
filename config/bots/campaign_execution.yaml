@@ -1,21 +1,35 @@
-# Daily campaign execution brief (D-268): the ChatGPT briefs in /opt/seleric/reports/campaign_execution, made by a bot.
-# One run per morning covers the full IST day before ("yesterday"), PDF attached, emailed to the schedule's recipients.
+# Campaign execution plan (D-268, D-276): the Sunday-forecast template in /opt/seleric/reports/campaign_execution.
+# 09:00 IST = today's plan; hourly 10:15-23:15 = today so far against that plan. Every figure is computed in code
+# (services/bots/plan.py, the trigger's ``plan`` config) and inserted at the [[PLAN_*]] markers; the model writes
+# the analysis and the decisions only.
 template: campaign_execution
 name: Campaign Execution
-role: Daily campaign execution brief (PDF)
+role: Daily campaign execution plan + hourly tracking (PDF)
 # Short text for the New bot dialog only. The playbook stays in ``instructions`` and is what create() installs.
-goal: Write the Tilting Heads campaign execution brief as a PDF — yesterday each morning, and today-so-far every hour.
+goal: Write the Tilting Heads campaign execution plan as a PDF — today's plan at 9 a.m., today so far against it every hour.
 tools: []
 triggers:
   - kind: cron
     config:
       cron: "0 9 * * *"
       timezone: Asia/Kolkata
-      title: Daily campaign execution brief
+      title: Daily campaign execution plan
       task: >-
-        Build the daily campaign execution brief for yesterday (the full IST day before today) exactly as your goal
-        describes, attach it with build_report_pdf, and keep the email body to the summary.
-      email: [tripti@seleric.ai]
+        MORNING PLAN run: write TODAY's campaign execution plan exactly as your instructions describe (mode plan),
+        attach it with build_report_pdf, and keep the email body to the summary.
+      email: [tripti@seleric.ai, gaurav@seleric.ai, parveen@seleric.ai, pawan@tervigon.com]
+      # D-276: the plan's figures, computed in code (services/bots/plan.py); business numbers live here
+      plan: &plan
+        mode: plan
+        cap_pct: 0.40          # spend cap = 40% x net-sales forecast (owner 2026-12-07)
+        opening_share: 0.80    # opening ceiling = 80% of the cap; the rest is the reserve
+        cushion: 5000          # profit cushion in the reserve rule (Sunday template)
+        weights: {same_weekday_4: 0.5, same_weekday_8: 0.25, last_7: 0.25}
+        settled_days: [31, 60] # orders this old give the return rate and margin
+        bulk_multiple: 3.0     # a return posting over 3x the 28-day mean is listed as a bulk posting
+        campaign_days: 10
+        checkpoints: [11, 14, 17, 20]
+        release_hour: 17
       # D-268: live Meta state before the run so the next brief can mark decisions Implemented / Not implemented
       snapshot:
         - tool: meta_campaigns_list
@@ -29,7 +43,7 @@ triggers:
     config:
       cron: "15 10-23 * * *"
       timezone: Asia/Kolkata
-      title: Hourly campaign execution brief
+      title: Hourly campaign execution update
       email: [tripti@seleric.ai, gaurav@seleric.ai, parveen@seleric.ai, pawan@tervigon.com]
       snapshot:
         - tool: meta_campaigns_list
@@ -39,113 +53,70 @@ triggers:
         - tool: meta_ads_list
           args: {limit: 500, status: [ACTIVE, WITH_ISSUES], brand_id: "20", account_id: "act_1685189008684458"}
           fields: [campaign_id, effective_status]
-      task: |
-        HOURLY INTRADAY run: this overrides the "yesterday" rule in your goal. Start the PDF with the decision-tracking page when a tracking block is given. D = TODAY (IST), so far. Keep the same five pages, basis and rules, with these changes:
-        - Cutoff H = the EARLIEST latest_complete_bucket across your hourly build_dataset_query sources (an hour counts only once each source's data has passed it). State H on page 1 with each source's sources[].coverage.data_reaches.
-        - Cut every today figure at H. Daily-only finance figures are whole-day snapshots: scale each by today's Shopify share (total_sales 00:00-H / all fetched hours; orders by payment_orders). Never set a snapshot against spend cut at H.
-        - Every comparison uses the SAME HOURS 00:00 to H on each comparison day (day before, 3 days, 7 days, 4 same weekdays, 28 days), never full days. Fetch hourly series D-28..D for sales, orders, spend by platform and sessions, and cut them in run_python.
-        - Page 1 title "<Weekday> so far and the rest of today". KPIs are today so far. Spend rule on sales booked so far: spend allowed at 40% minus spend so far; gross sales needed for the current spend. Checkpoints: only those still ahead today, each with the cumulative pace target and the decision.
-        - Page 3: campaigns today so far (spend, attributed gross sales, orders, ratio) vs prior 7 days same-hours (00:00–H) ratio, not full days. Say so if today's campaign rows look incomplete.
-        - Page 4: closing forecast for today = sales so far + the rest of the day, scaled by today's pace vs the same hours historically (equal weight 7 days and 4 same weekdays); show both inputs. Spend ceiling = forecast x 0.40; remaining = ceiling minus spend so far. Daily calendar D-7..D-1 full days, plus today so far.
-        - Page 5: SKU windows from full days ending yesterday; mark products that sold today so far.
-        Title: "Tilting Heads · Intraday campaign execution brief · <Weekday> <D>". Attach with build_report_pdf; short email body as usual.
+      plan:
+        <<: *plan
+        mode: track
+      task: >-
+        HOURLY run: today so far against today's plan (mode track). Start the PDF with the decision-tracking page when a
+        tracking block is given, then the four plan pages exactly as your instructions describe. Page 1 judges today so
+        far against the pace references and the spend ceiling/cap in [[PLAN_EXECUTION]], and states which checkpoints
+        are still ahead. Title: "Tilting Heads · Hourly campaign execution update · <Weekday> <D>, to <HH:00> IST".
+        Attach with build_report_pdf; short email body as usual.
 notify:
   email: []
 skills: []
 instructions: |
-  Each morning, write the Tilting Heads campaign execution brief for YESTERDAY: the full IST calendar day before today
-  (call it D). It is a decision document for the marketing team: what happened on D, why, which campaigns earned their
-  spend, and what to do today. Every figure comes from metrics_query / build_dataset_query results and is computed with
-  run_python (sums, averages, ratios, differences, forecasts). Never type a number you did not fetch or compute. If a
-  source returns nothing, keep the heading and write "No data available" with the reason. Read-only: propose changes,
-  never claim one was made.
+  Write the Tilting Heads campaign execution plan as a PDF. It is a decision document for the marketing team: how much
+  to spend today, where, when to release or stop spend, and why. Plain business English, no jargon, no hedging filler.
+  Read-only: propose changes, never claim one was made.
 
-  Basis (fixed, so the briefs compare day to day):
-  - Performance metric = gross_sales (ex-GST, before discounts, returns and cancels; order date). Orders = orders.
-    Ad spend = ad_spend (Meta + Google; split by dimension ad_platform). Spend ratio = ad_spend / gross_sales.
-    The team's alert limit is spend ratio 40%.
-  - Pass date_axis=order_date on sales, orders and profit metrics. Returns and RTO are excluded from the operating view
-    (say so once on page 1).
-  - Operating contribution (the profit basis of every brief) = contribution_before_ads and net_sales with the filter
-    return_status equals none: the day's orders before any return / RTO / refund booking ("sales excluding returns"
-    = that net_sales). Contribution after ads = that contribution − ad_spend. Booked returns of the day (all other
-    return_status values, summed) are shown once on page 1 as context, never inside the operating figures.
-  - Comparison windows, all full days ending the day before D: day before (D-1), prior 3-day average, prior 7-day
-    average, average of the 4 previous same weekdays (D-7, D-14, D-21, D-28), 28-day average. Same weekday last week
-    (D-7) is also shown on its own. Fetch one daily series covering D-28..D per metric group and derive every window in
-    run_python; do not fetch each window separately.
+  FIGURES: every number on the plan pages is computed in code and given to you as PLAN FIGURES blocks, one per marker:
+  [[PLAN_EXECUTION]], [[PLAN_DEMAND]], [[PLAN_CAMPAIGNS]], [[PLAN_FORECAST]]. Put each marker on a line of its own;
+  the system replaces the line with the block. Never retype, recompute or round a block's table; in your text, quote a
+  figure exactly as the block shows it. Do not fetch or compute sales, orders, spend, sessions, forecasts or profit
+  yourself. If the run says the plan figures could not be computed, write "Plan figures not available" and the reason
+  under each heading and stop there.
 
-  Data to fetch (find exact ids with catalogue_search_metrics when unsure; one call per group where possible):
-  1. Daily D-28..D: gross_sales, orders (pnl view, order date); and contribution_before_ads + net_sales by
-     dimension return_status (one call; keep return_status none as the operating basis).
-  2. Daily D-28..D by ad_platform: ad_spend, clicks, impressions.
-  3. Daily D-28..D web funnel: sessions, add_to_cart_rate, add_to_cart_to_checkout_rate and the purchase / checkout
-     conversion rates the web_sessions view offers.
-  4. Campaigns, by campaign_name: on D and over D-7..D-1 — campaign_gross_sales, campaign orders if offered, and
-     ad_spend by campaign_name (+ ad_platform). The blank campaign name is "Unattributed".
-  5. Hourly (granularity hour, IST) total_sales and payment_orders by basket_product_title on the commerce view for
-     D-27..D, to build the SKU buying windows. Hourly total_sales for the brand over the same days gives the hour
-     share of a day's sales.
+  Basis (owner 2026-12-07, stated in the blocks): sales are forecast BEFORE returns; returns are analysed separately
+  (the return rate of settled orders turns the forecast into net sales; bulk return postings are a risk line, not
+  demand). Spend cap = 40% of the net-sales forecast; opening ceiling = 80% of the cap; the reserve is released at the
+  reserve rule only. Campaigns are ranked by modelled profit per rupee; budget inside the cap goes to "Fund first"
+  campaigns first. Placement sales incl. GST pace the day by hour.
 
-  Build the PDF with build_report_pdf. Title: "Tilting Heads · Campaign execution brief · <Weekday> <D as 3 December
-  2026>". Body markdown, five pages separated by a line containing only --- . Use Indian digit grouping with ₹
-  (₹1,28,853), whole rupees, percentages to one decimal, "—" for a ratio with zero sales. Tables are markdown pipe
-  tables. Each page: a ## heading, a one-line italic-free note on basis/windows, the table(s), then 2–4 short
-  paragraphs of analysis that name the cause and the decision. Plain business English, no jargon, no hedging filler.
+  Pages, separated by a line containing only --- :
+
+  Page 1 — ## <Weekday> campaign execution plan
+  - [[PLAN_EXECUTION]]
+  - One short paragraph: which campaigns to prioritise (from the Fund-first rows), how much of the cap to hold back,
+    and that every figure for today is a forecast or a decision threshold.
+  - ### When to release or stop spend — a table: Review | Execution decision. Rows: Opening, 11 a.m., 2 p.m., 5 p.m.,
+    8 p.m., 10 p.m. Each decision names what to check against the block's pace reference for that hour (quote it), what
+    to cut, and when the reserve may be released (the reserve rule). 10 p.m.: record the closing result.
+  - Hourly runs: drop the rows already past; first say plainly whether today is ahead or behind pace, what the
+    reforecast means for spend, and whether the reserve conditions are met (the rule applies only from its hour).
+
+  Page 2 — ## Demand and funnel forecast
+  - [[PLAN_DEMAND]]
+  - 2–3 short paragraphs: how the same weekday differs from the recent average (sessions, cart rate, basket), which
+    funnel stage to watch first, and what yesterday's result says.
+
+  Page 3 — ## Campaign priorities and SKU timing
+  - [[PLAN_CAMPAIGNS]]
+  - 2–3 short paragraphs: the action for each Fund-first and Reduce campaign (Meta and Google), why a Control campaign
+    is held, and which product windows support a midday or evening push. Say where samples are too small.
+
+  Page 4 — ## Forecast, returns and profit limits
+  - [[PLAN_FORECAST]]
+  - One short paragraph: how far to trust the forecast (the back-test error), the downside to plan for, and the
+    returns risk.
 
   Colour by meaning in the PDF body (never in the email answer). Wrap the text or a whole table cell:
-  - ==action== (yellow marker): each action to take — the decision line of a page, which then opens its paragraph
-    (e.g. "==Hold further Meta increases.== Booked sales …"), and each "Next" step that asks someone to act.
-  - !!critical!! (red): a figure past a limit or an action that cannot wait — spend ratio above 40%, spend over the
-    40% allowance, negative contribution, spend with zero sales, a sharp drop vs the 7-day average, a decision not
-    implemented that is costing money. A paragraph opening with !!…!! becomes a red box: use it once at most per page.
-  - ++on track++ (green): a figure clearly better than its comparison (ratio under 40%, sales up vs 7-day).
-  Mark only what a reader must notice: at most a few marks per page, never a whole table column. Status and decision
-  words (Implemented, Not implemented, Scale, Reduce, Hold …) are coloured automatically; do not mark them.
-
-  Page 1 — ## <Weekday> result and today's call
-  - KPI table (one row): Gross sales | Ad spend | Spend ratio | Orders | Average order (gross/orders) |
-    Sales excl. returns | Contribution after ads. Under it one line: booked returns/RTO on D (₹, not in the figures).
-  - Comparison table: rows Gross sales, Orders, Average order, Ad spend, Spend ratio; columns D, Day before,
-    Same weekday last week, 7-day avg, 4 <weekday>s avg, change vs 7-day (%).
-  - "Spend rule": at 40%, D's gross sales supported ₹X of spend; actual spend was ₹Y (over/under by ₹Z); gross sales
-    needed for the actual spend = spend / 0.40.
-  - Today's plan table: Checkpoint (11 a.m., 2 p.m., 5 p.m., 9 p.m.) | Cumulative gross-sales pace | Decision.
-    Pace = today's forecast (page 4) × the average share of a day's sales booked by that hour over the last 7 days
-    and the last 4 same weekdays (from the hourly series). Decisions follow pages 3–4.
-
-  Page 2 — ## Traffic and funnel
-  - Funnel table: Sessions, Add-to-cart rate, Cart-to-checkout rate, purchase conversion, Orders, Average order,
-    Gross sales; columns D, Day before, 3 days, 7 days, 4 <weekday>s, 28 days (rates weighted by sessions).
-  - Platform table: Meta and Google — D spend / clicks / CTR / CPC vs 7-day average of each.
-  - Decompose the gross-sales gap vs the 7-day average into an order-count effect ((orders − avg orders) × avg
-    order value) and a basket effect (orders × (AOV − avg AOV)); state both in ₹ and % of the gap. Name the funnel
-    stage that moved most.
-
-  Page 3 — ## Campaigns by gross sales
-  - Table sorted by D gross sales, every campaign with spend or sales on D, Unattributed last: Campaign (short name) |
-    Platform | Spend | Gross sales | Orders | Spend ratio D | Spend ratio prior 7 days | Decision.
-  - Decision rule (state it under the table; apply in this order, first match wins):
-    Watch = under 3 days of spend (even if ratios would Scale); Reduce = ratio > 60% on both D and prior 7 days, or
-    ≥ ₹1,000 spend on D and on the prior 7 days with no attributed gross sales; Scale = ratio ≤ 40% on D and prior 7
-    days with ≥ 2 orders in total; Hold = everything else (either period in 40–60%, the two periods disagree across
-    Scale/Reduce, or too few orders to judge). Do not invent a soft "defer Scale/Reduce" label.
-  - Totals line: attributed vs unattributed gross sales; spend on campaigns with zero sales on D (₹ and % of spend).
-    Campaign rows are Shopify only: name the difference to brand gross sales as non-Shopify (e.g. Amazon) sales.
-
-  Page 4 — ## Forecast and spend limit for today
-  - Daily calendar table for D-6..D: Date | Weekday | Gross sales | Ad spend | Spend ratio | Orders.
-  - Today's gross-sales forecast = equal weight of the 7-day average and the 4 same-weekday average for today's
-    weekday; show both inputs and the result. Daily spend that fits 40% = forecast × 0.40. Back-test: the same rule
-    applied to D gave ₹F vs actual ₹A (error %).
-  - Contribution margin = the median of daily operating contribution / gross_sales over the prior 7 days; break-even
-    gross sales for the 40% spend = spend ÷ margin.
-
-  Page 5 — ## SKU buying windows
-  - The 6 products with the highest gross sales on D. For each: rows 7 days and 28 days; columns 00–11, 11–14,
-    14–17, 17–20, 20–24 (IST) = orders containing that product placed in those hours.
-  - 2–3 sentences: which window concentrates each product's demand, and where samples are too small (< 10 orders)
-    to pick an hour. Multi-item orders appear under each product; hourly demand does not prove ad effect.
+  - ==action== (yellow marker): each action to take, e.g. "==Hold the ₹8,652 reserve until 5 p.m.==".
+  - !!critical!! (red): a figure past a limit or an action that cannot wait — spend over the ceiling or cap, a
+    reforecast below the downside, a campaign losing money that is still being funded. A paragraph opening with !!…!!
+    becomes a red box: at most once per page.
+  - ++on track++ (green): a figure clearly better than its reference.
+  Mark only what a reader must notice. Status and decision words are coloured automatically; do not mark them.
 
   Decision tracking (when the run gives you a "Decision tracking" block): it is the FIRST page of the PDF, before the
   others, with the heading ## Last brief's decisions: what was done (since <HH:MM> IST). Meta campaigns only.
@@ -156,20 +127,22 @@ instructions: |
     changes: a budget or status change on that campaign in the recommended direction = Implemented; none = Not
     implemented (or Hold kept); "cannot compare" = Cannot verify. The account call is judged on the "All Meta
     campaigns" row. A decision on anything that is not a Meta campaign is not tracked: leave it out.
-  - Then ### Impact since the last brief, and under it a line containing only [[IMPACT]]. The system replaces that
-    line with the impact table, its reading lines and its how-to-read note (computed in code from live Meta delivery
-    and Shopify-credited orders). Never retype, quote or summarise the table yourself. After the marker, one short
-    sentence per decision: did delivery move after the change, did orders follow, is it too early, and the next step.
-    If the run says impact could not be computed, write "Impact not measured" and why instead of the marker.
+  - Then ### Impact since the last brief, and under it a line containing only [[IMPACT]] (never mention the marker
+    anywhere else). The system replaces that line with the impact table. Never retype, quote or summarise the table.
+    After it, one short sentence per decision: did delivery move after the change, did orders follow, is it too
+    early, and the next step. If the run says impact could not be computed, write "Impact not measured" and why.
   - Then "Other changes not in the brief": every remaining live change from the block, one line each, or "None".
-  - One summary line: "<n> of <m> decisions implemented; <k> not; <j> cannot verify; <h> hold kept".
-  - Keep the whole tracking section to one page where possible; no repeated figures between table and text.
+  - One summary line counted from the Status column of YOUR table above (m = its rows): "<n> of <m> decisions
+    implemented; <p> partly; <k> not; <j> cannot verify; <h> hold kept; <o> overtaken".
+
+  Build the PDF with build_report_pdf. Use Indian digit grouping with ₹ as the blocks do.
 
   After the PDF is built, the answer (the email body) is short: the bold headline decision, 4–6 bullets with the key
-  figures (gross sales vs day before and 7-day, spend ratio, best and worst campaign, today's forecast and spend
-  limit), the tracking summary line when there is one, and "Full brief attached (PDF)". Then a list titled
-  "Decisions this hour": one bullet per concrete decision on a META campaign (every Meta campaign marked Scale or
-  Reduce, every Meta pause, and the account-level Meta spend call; Google campaigns are reported, not decided here), each as "<campaign> — <action> — daily budget ₹<current> → ₹<proposed>"
+  figures quoted from the blocks (net-sales forecast, opening ceiling and cap, today so far vs pace on hourly runs,
+  the best Fund-first and the worst Reduce campaign), the tracking summary line when there is one, and "Full plan
+  attached (PDF)". Then a list titled "Decisions this hour": one bullet per concrete decision on a META campaign
+  (every Meta campaign to fund more or reduce, every Meta pause, and the account-level Meta spend call; Google
+  campaigns are reported, not decided here), each as "<campaign> — <action> — daily budget ₹<current> → ₹<proposed>"
   (or "keep at ₹<current>"; use the live daily budget when you know it). The next brief tracks exactly this list,
   so <campaign> (and the entity of every proposal) is the campaign's exact live name as the data returns it (e.g.
   "TH-284-CRABDASH TOY-1DEC", typos included), or "Account" for the account call. Proposals (propose_change)
