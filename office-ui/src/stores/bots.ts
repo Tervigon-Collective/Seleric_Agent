@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { ApiError } from "../api/http";
-import { botsApi, type Bot, type BotActivity, type BotChanges, type BotRun, type BotSkill, type BotTemplate, type TriggerKind, type BotTrigger } from "../api/bots";
+import { botsApi, type Bot, type BotActivity, type BotChanges, type BotRun, type BotSkill, type BotTemplate, type Proposal, type TriggerKind, type BotTrigger } from "../api/bots";
 
 /** Bot runs take tens of seconds; polling every 10 s while a bot is open shows a run finishing promptly. */
 export const POLL_MS = 10_000;
@@ -205,3 +205,39 @@ export const useBotsStore = create<BotsStore>((set, get) => {
     },
   };
 });
+
+/** The bot's inbox for one screen. Skipped runs (nothing to say) are counted, not listed.
+ * A scheduled brief replaces the ones before it from the same schedule, so only the newest can still ask for a decision;
+ * older undismissed ones are kept apart. Alert, campaign-edit and manual runs each stand on their own. */
+export function inboxGroups(runs: BotRun[]) {
+  const shown = runs.filter((r) => r.outcome !== "skipped");
+  const decide: BotRun[] = [];
+  const older: BotRun[] = [];
+  const briefed = new Set<string>();
+  for (const r of shown) { // runs arrive newest first
+    const open = r.outcome === "action_needed" && !r.dismissed_at;
+    if (r.trigger_kind !== "cron") { if (open) decide.push(r); continue; }
+    if (!r.outcome) continue; // still running: the last finished brief stands until this one lands
+    // The newest finished brief of a schedule replaces the older ones, whatever it concluded.
+    const key = `${r.bot_id} ${r.trigger_id ?? ""}`;
+    const newest = !briefed.has(key);
+    briefed.add(key);
+    if (open) (newest ? decide : older).push(r);
+  }
+  return {
+    decide, older,
+    dismissed: shown.filter((r) => r.outcome === "action_needed" && r.dismissed_at),
+    calm: shown.filter((r) => r.outcome !== "action_needed"),
+    shown, skipped: runs.length - shown.length,
+  };
+}
+
+/** Proposals the approval flow can run on Meta from the report alone: a budget with a new value, or a status flip.
+ * A filed request matching the run (useBotProposals.matchFor) makes any proposal approvable on top of these. */
+/** Still applies on Meta: not yet done, not overtaken by a later change, and the campaign still delivers. */
+export const stillOpen = (p: Proposal) => !p.live || p.live.state === "open";
+
+export function approvableFromReport(p: Proposal): boolean {
+  const field = (p.field || "").trim().toLowerCase();
+  return stillOpen(p) && ((["daily budget", "lifetime budget"].includes(field) && p.proposed != null) || field === "status");
+}

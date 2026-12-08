@@ -14,6 +14,8 @@ export interface BotTrigger {
     /** D-257 schedules: what to do, in plain words; its email layout; its own recipients. */
     title?: string; task?: string; email?: string[];
     format_doc?: { bank: string; document_id: string; name: string };
+    /** D-268: live ad reads taken before each run so the brief can track the last decisions. */
+    snapshot?: { tool: string; args?: Record<string, unknown>; fields: string[] }[];
   };
   enabled: boolean;
   next_run_at: string | null;
@@ -98,7 +100,14 @@ export interface Bot {
 
 /** D-253: the run's answer as data. eda_checks are computed in code from bot_eda; the rest is read out of the answer. */
 export interface EdaCheck { metric: string; label: string; unit: "inr" | "count" | "pct"; now: number; p10: number; p50: number | null; p90: number; read: "Low" | "Normal" | "High" }
-export interface Proposal { entity: string; field: string; current: number | null; proposed: number | null; condition: string; reason: string }
+/** D-274: where a recommendation stands on Meta now (from the latest 15-minute check); absent = not judged yet. */
+export interface LiveVerdict { state: "open" | "done" | "changed" | "not_running"; note?: string; checked_at?: string; key?: string }
+export interface Proposal {
+  entity: string; field: string; current: number | null; proposed: number | null; condition: string; reason: string;
+  live?: LiveVerdict | null;
+  /** The decision thread that follows this change: its approval or Meta change, then its impact at 3, 24 and 72 h. */
+  thread_id?: string;
+}
 /** D-262: a Meta change the bot filed; a named person approves it here, then it runs through the MCP guardrails. */
 export interface BotCreative { key: string; filename: string; content_type: string; size_bytes: number }
 
@@ -139,6 +148,8 @@ export interface RunReport {
 
 export interface BotRun extends BotRunSummary {
   bot_id: string;
+  /** The trigger that fired the run (null for manual and chat runs). */
+  trigger_id?: string | null;
   reason: string;
   query: string;
   answer: string | null;
@@ -174,7 +185,9 @@ export interface BotTemplate {
   name: string;
   role: string;
   tools: string[];
-  /** Prefill for the create modal; the YAML goal when the template was loaded. */
+  /** Short New-bot dialog text (never a multi-page playbook). */
+  goal?: string;
+  /** What create installs when instructions are omitted; may be a long playbook. */
   instructions?: string;
 }
 

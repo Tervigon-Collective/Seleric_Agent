@@ -58,7 +58,7 @@ export function PendingChanges({ botId }: { botId: string }) {
   if (shown.length === 0) return null;
   const waiting = shown.filter((r) => r.status === "previewed").length;
   return (
-    <section aria-label="Changes waiting for approval" className="mx-auto w-full max-w-[1240px] border-b px-7 py-4 max-md:px-4 min-[96rem]:px-10">
+    <section aria-label="Changes waiting for approval" className="w-full border-b px-6 py-4 max-md:px-4">
       <div className="flex flex-wrap items-center gap-3">
         <h3 className="m-0 text-sm font-bold">Waiting for approval <span className="tabular-nums text-muted-foreground">{waiting}</span></h3>
         {waiting > 0 && (

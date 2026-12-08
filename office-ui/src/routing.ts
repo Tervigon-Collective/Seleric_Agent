@@ -7,19 +7,22 @@ export interface AppRoute {
   opsPage: OpsPage;
 }
 
-const OPS_PAGES = new Set(["dashboard", "monitoring", "notifications", "live"]);
+const OPS_PAGES = new Set(["dashboard", "monitoring", "notifications", "bots"]);
 
 export function readRoute(url = new URL(location.href)): AppRoute {
   const ops = url.searchParams.get("ops");
   // Legacy deep link: ?notifications=1 → Monitoring / Notifications tab.
   const legacyNotify = url.searchParams.get("notifications") === "1";
+  const legacyBots = url.searchParams.has("bots"); // Bots used to be its own workspace; it is a Monitoring tab now
   return {
-    workspace: legacyNotify || url.searchParams.has("ops")
+    workspace: legacyNotify || legacyBots || url.searchParams.has("ops")
       ? "ops"
-      : url.searchParams.get("office") === "1" ? "office" : url.searchParams.has("bots") ? "bots" : "conversation",
+      : url.searchParams.get("office") === "1" ? "office" : "conversation",
     threadId: url.searchParams.get("thread"),
     missionId: url.searchParams.get("mission"),
-    opsPage: legacyNotify ? "notifications"
+    // ?ops=live is a legacy link to the removed Live ads tab.
+    opsPage: legacyNotify || ops === "live" ? "notifications"
+      : legacyBots && !ops ? "bots"
       : ops && OPS_PAGES.has(ops) ? ops as AppRoute["opsPage"] : "dashboard",
   };
 }
@@ -32,8 +35,9 @@ export function writeRoute(route: Partial<AppRoute>, replace = false): void {
     else url.searchParams.delete("office");
     if (route.workspace === "ops") url.searchParams.set("ops", route.opsPage ?? "dashboard");
     else url.searchParams.delete("ops");
-    if (route.workspace === "bots") url.searchParams.set("bots", "1");
-    else { url.searchParams.delete("bots"); url.searchParams.delete("bot"); url.searchParams.delete("run"); url.searchParams.delete("settings"); }
+    url.searchParams.delete("bots"); // legacy only for inbound deep links
+    // ?run= and ?settings= belong to the Bots tab
+    if (route.workspace !== "ops" || route.opsPage !== "bots") { url.searchParams.delete("bot"); url.searchParams.delete("run"); url.searchParams.delete("settings"); }
   }
   if ("threadId" in route) {
     if (route.threadId) url.searchParams.set("thread", route.threadId);

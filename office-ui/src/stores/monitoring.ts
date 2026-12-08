@@ -7,6 +7,7 @@ import {
   type ConfigMetric,
   type DomainView,
   type MonitoringState,
+  type PlanView,
   type SaveBody,
 } from "../api/monitoring";
 
@@ -28,6 +29,10 @@ type Busy = "saving" | "refreshing" | "resetting";
 
 interface MonitoringStore {
   state: MonitoringState | null;
+  /** The latest shadow plan and the figures it needs; read with the state so Today and the nav agree. */
+  plan: PlanView | null;
+  planError: string | null;
+  setPlan: (plan: PlanView) => void;
   loading: boolean;
   error: string | null;
   drafts: Record<string, Draft>;
@@ -99,6 +104,9 @@ export const useMonitoringStore = create<MonitoringStore>((set, get) => {
 
   return {
     state: null,
+    plan: null,
+    planError: null,
+    setPlan: (plan) => set({ plan, planError: null }),
     loading: false,
     error: null,
     drafts: {},
@@ -108,6 +116,8 @@ export const useMonitoringStore = create<MonitoringStore>((set, get) => {
 
     load: async () => {
       set({ loading: true, error: null });
+      // The plan is slower and optional: it never holds up the numbers, and its failure is its own message.
+      void monitoringApi.plan().then((plan) => set({ plan, planError: null }), (e) => set({ planError: message(e) }));
       try {
         const state = await monitoringApi.state();
         set((s) => {

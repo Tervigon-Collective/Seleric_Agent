@@ -37,12 +37,12 @@ function ThreadRow({ thread, selected, onChoose, onRename, onArchive }: {
       <Button
         variant="ghost"
         size="sm"
-        className="h-8 min-w-0 flex-1 justify-between gap-2 rounded-lg px-2.5 text-[13.5px] font-normal transition-colors duration-150"
+        className="h-8 min-w-0 flex-1 justify-between gap-2 rounded-lg px-2.5 pr-16 text-[13.5px] font-normal transition-colors duration-150"
         onClick={() => onChoose(thread.id)}
         aria-current={selected ? "page" : undefined}
         title={title}
       >
-        <span className="truncate">{title}</span>
+        <span className="min-w-0 truncate">{title}</span>
         
       </Button>
       <div className="absolute right-0.5 flex shrink-0 rounded-lg bg-accent opacity-0 transition-opacity duration-150 focus-within:opacity-100 group-hover:opacity-100 max-lg:opacity-100">
@@ -102,9 +102,10 @@ export function ThreadSidebar() {
   };
 
   return (
-    <div data-slot="thread-sidebar" className="flex min-h-0 flex-1 flex-col gap-2">
-      <ScrollArea className="min-h-0 flex-1 [&_[data-radix-scroll-area-viewport]>div]:!block">
-        <nav aria-label="Conversation list" className="flex flex-col gap-1">
+    <div data-slot="thread-sidebar" className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden">
+      {/* Root must be height-bounded or Radix grows with content and the rail clips with no scroll. */}
+      <ScrollArea className="h-full min-h-0 flex-1 overflow-hidden [&_[data-radix-scroll-area-viewport]>div]:!block">
+        <nav aria-label="Conversation list" className="flex flex-col gap-1 pr-1">
           {groups.map((group) => (
             <div key={group.label} className="flex flex-col gap-0.5">
               <div className="px-2.5 pt-3 pb-1 text-xs font-medium text-muted-foreground" aria-hidden="true">{group.label}</div>

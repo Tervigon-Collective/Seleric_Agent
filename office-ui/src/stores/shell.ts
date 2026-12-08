@@ -1,8 +1,9 @@
 import { create } from "zustand";
 
 export type DetailTab = "Causal" | "Debug" | "Memory";
-export type Workspace = "conversation" | "office" | "ops" | "bots";
-export type OpsPage = "dashboard" | "monitoring" | "notifications" | "live";
+export type Workspace = "conversation" | "office" | "ops";
+/** Monitoring's pages: Today (dashboard), Bots, Alerts (notifications), and Choose metrics (monitoring). */
+export type OpsPage = "dashboard" | "monitoring" | "notifications" | "bots";
 
 const DETAIL_TABS: readonly DetailTab[] = ["Debug", "Causal", "Memory"];
 const DETAILS_OPEN_KEY = "seleric.detailsOpen";
@@ -61,15 +62,16 @@ function initialWorkspace(): Workspace {
   // Legacy ?notifications=1 opens Monitoring on the Notifications tab.
   if (params.get("notifications") === "1") return "ops";
   if (params.get("office") === "1") return "office";
-  if (params.has("bots")) return "bots";
-  return params.has("ops") ? "ops" : "conversation";
+  return params.has("ops") || params.has("bots") ? "ops" : "conversation";
 }
 
 function initialOpsPage(): OpsPage {
   const params = new URLSearchParams(location.search);
   if (params.get("notifications") === "1") return "notifications";
   const ops = params.get("ops");
-  if (ops === "monitoring" || ops === "notifications" || ops === "live") return ops;
+  if (ops === "monitoring" || ops === "notifications" || ops === "bots") return ops;
+  if (params.has("bots")) return "bots"; // Bots used to be its own workspace
+  if (ops === "live") return "notifications"; // the Live ads tab is gone; old links land on Activity
   return "dashboard";
 }
 
