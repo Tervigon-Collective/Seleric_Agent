@@ -146,12 +146,14 @@ async def email(bot: dict[str, Any], run: dict[str, Any], outcome: str | None, w
 
 async def deliver(bot: dict[str, Any], run: dict[str, Any], outcome: str | None, why: str, answer: str,
                   previous_outcome: str | None, trigger: dict[str, Any] | None = None,
-                  attachments: list[Attachment] | None = None) -> list[dict[str, Any]]:
+                  attachments: list[Attachment] | None = None, status: str | None = None) -> list[dict[str, Any]]:
     """Activity rows (kind ``delivery``) for this run: none when the B20 rule keeps it on the Bots page."""
     reason = why_notify(run["trigger_kind"], outcome, previous_outcome)
     if reason is None:
         return []
     rows = [{"tool": "notification_center", "outcome": "completed", "decision": outcome,
              "summary": f"{subject(bot, outcome, why)} ({reason})", "detail": {"reason": reason}}]
+    if status == "failed":  # 2026-12-05/06 outage: 27 "could not complete" emails went to recipients (owner: stop)
+        return rows + [{"tool": "email", "outcome": "skipped", "summary": "Run failed; not emailed (Bots page only)."}]
     sent = await email(bot, run, outcome, why, answer, trigger, attachments=attachments)
     return rows + ([sent] if sent else [])

@@ -34,7 +34,9 @@ class LLMGateway:
     async def _route(self, request: LLMRequest, call: Callable[[LLMRequest], Awaitable[R]]) -> R:
         async def attempt(spec: ModelSpec) -> R:
             routed = request.model_copy(
-                update={"model": spec.id, "timeout_s": spec.timeout_s or request.timeout_s}
+                # a caller's explicit timeout wins: the 15 s fallback cap timed out every gpt-5-mini bot extraction (12-07)
+                update={"model": spec.id, "timeout_s": request.timeout_s if "timeout_s" in request.model_fields_set
+                        else spec.timeout_s or request.timeout_s}
             )
             return await call(routed)
 

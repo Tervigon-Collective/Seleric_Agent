@@ -141,6 +141,13 @@ def test_delivery_attaches_files_when_present_and_html_only_when_not() -> None:
     assert build_workbook([Dataset(name="X", columns=[Column("a", "A")], rows=[{"a": 1}])])[:2] == b"PK"
 
 
+def test_failed_run_is_not_emailed() -> None:
+    bot = {"bot_id": "bot_1", "name": "Marketing", "notify": {"email": ["Asha"]}}
+    run = {"run_id": "run_f", "trigger_kind": "cron", "reason": "schedule due"}
+    rows = asyncio.run(delivery.deliver(bot, run, None, "", "The agent could not complete this question.", None, status="failed"))
+    assert [r["tool"] for r in rows] == ["notification_center", "email"] and rows[1]["outcome"] == "skipped"
+
+
 def test_markdown_to_pdf_table_never_splits_a_word(tmp_path) -> None:
     import subprocess
     from pathlib import Path

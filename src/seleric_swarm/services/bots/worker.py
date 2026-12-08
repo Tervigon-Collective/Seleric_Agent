@@ -337,9 +337,11 @@ async def execute(runtime: Any, run: dict[str, Any]) -> None:
             _log.warning("bot_impact_failed run=%s", run["run_id"], exc_info=True)
             track += f"\n\nIMPACT: could not be computed ({type(exc).__name__}); write 'Impact not measured' on the page."
     plan_cfg = ((trig or {}).get("config") or {}).get("plan")  # D-276: the day plan's figures, computed in code
+    plan_camps: list[dict[str, Any]] = []
     if plan_cfg:
         try:
             plan_blocks, plan_figs = await plan.build(runtime.mcp, str(bot["brand_id"]), plan_cfg, live=live)
+            plan_camps = plan_figs.get("campaigns") or []
             report_tools.PDF_INSERTS.set({**report_tools.PDF_INSERTS.get(), **plan_blocks})
             cut = (plan_figs.get("today") or {}).get("cut")
             track += (f"\n\nPLAN DAY (use it in the title as is): {plan.title_date(plan_figs['day'], cut)}"
@@ -426,6 +428,9 @@ async def execute(runtime: Any, run: dict[str, Any]) -> None:
         outcome, why = code_verdict
         answer = with_outcome(answer, outcome, why)
     calls = tool_activity(steps)
+    signal_notes: list[str] = []
+    if plan_camps and answer:  # every Reduce campaign listed; seen changes are not decisions (2026-12-08)
+        answer, signal_notes = report.enforce_signals(answer, plan_camps)
     run_report = await report.build(runtime, run, answer, steps)
     if specs:  # the next brief diffs against this
         run_report = {**(run_report or {}), "live_state": live, "impact": json.loads(json.dumps(impact_data, default=str))}
@@ -445,6 +450,8 @@ async def execute(runtime: Any, run: dict[str, Any]) -> None:
             store.add_activity(conn, run["run_id"], bot["bot_id"], kind="memory", **row)
         if error:
             store.add_activity(conn, run["run_id"], bot["bot_id"], kind="note", outcome="failed", summary=error[:500])
+        for note in signal_notes:
+            store.add_activity(conn, run["run_id"], bot["bot_id"], kind="note", outcome="completed", summary=note)
         if overruled:
             store.add_activity(conn, run["run_id"], bot["bot_id"], kind="note", outcome="completed", decision=outcome,
                                summary=f"Verdict set in code (B34): the bot said {bot_said or 'nothing'}; {why}.")
@@ -466,7 +473,7 @@ async def execute(runtime: Any, run: dict[str, Any]) -> None:
             store.add_activity(conn, run["run_id"], bot["bot_id"], kind="note", outcome="completed",
                                summary=f"Wrote diagnosis onto finding(s): {', '.join(written)}")
     try:
-        sent = await delivery.deliver(bot, run, outcome, why, answer, previous, trig, attachments=run_attachments)
+        sent = await delivery.deliver(bot, run, outcome, why, answer, previous, trig, attachments=run_attachments, status=status)
     except Exception:
         _log.warning("bot_delivery_failed run=%s", run["run_id"], exc_info=True)
         sent = [{"tool": "notification_center", "outcome": "failed", "summary": "Delivery failed (see worker log)"}]

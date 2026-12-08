@@ -69,3 +69,16 @@ def test_code_read_decisions_survive_a_failed_extraction():
         settings = None
     out = asyncio.run(report.build(RT(), {"trigger_kind": "cron"}, "x\n\nDecisions this hour:\n- A — keep — daily budget ₹3,000 → keep", []))
     assert out["extract_failed"] and out["proposals"][0]["current"] == 3000.0
+
+
+def test_enforce_signals_adds_reduce_and_drops_seen_changes():
+    camps = [{"name": "TH-1", "channel": "Meta", "signal": "Reduce", "budget": "₹3,000/day"},
+             {"name": "TH-2", "channel": "Meta", "signal": "Fund first", "budget": "₹5,000/day"},
+             {"name": "G-1", "channel": "Google", "signal": "Reduce", "budget": "—"}]
+    answer = ("**Hold.**\n\nDecisions this hour:\n- Account — keep — daily budget ₹— → keep\n"
+              "- TH-2 — increase — daily budget ₹4,000 → ₹5,000\n\nOUTCOME: action_needed — x")
+    out, notes = report.enforce_signals(answer, camps)
+    got = report.decision_list(out)
+    assert [(d["entity"], d["action"]) for d in got] == [("Account", "keep"), ("TH-1", "reduce")]
+    assert got[1]["current"] == 3000.0 and out.endswith("OUTCOME: action_needed — x") and len(notes) == 2
+    assert report.enforce_signals("no list", camps) == ("no list", [])

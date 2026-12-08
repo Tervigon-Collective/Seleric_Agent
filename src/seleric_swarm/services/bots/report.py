@@ -156,3 +156,44 @@ async def build(runtime: Any, run: dict[str, Any], answer: str, steps: list[dict
     if listed is not None:  # code reads the decision list; the helper model's copy is only a fallback
         out["proposals"] = listed
     return out
+
+
+def _bullet_name(line: str) -> str:
+    return line.strip().replace("**", "")[2:].replace(" – ", " — ").split(" — ")[0].strip()
+
+
+def enforce_signals(answer: str, campaigns: list[dict[str, Any]]) -> tuple[str, list[str]]:
+    """The "Decisions this hour" list checked against the plan's profit signals, in code (owner 2026-12-08 "do all"):
+    every Meta campaign whose signal is Reduce is on the list (the model skipped them on 12-07), and a bullet that only
+    restates a change already live (proposed budget = live budget) is dropped. Returns the answer and what changed."""
+    lines = answer.splitlines()
+    head = next((i for i, ln in enumerate(lines) if "decisions this hour" in ln.casefold()), None)
+    if head is None:
+        return answer, []
+    end = head + 1
+    while end < len(lines) and (not lines[end].strip() or lines[end].strip().startswith(("- ", "* "))):
+        end += 1
+    while end > head + 1 and not lines[end - 1].strip():
+        end -= 1
+    meta = {c["name"]: c for c in campaigns if "meta" in str(c.get("channel", "")).casefold()}
+    live = {n: _rupees(str(c.get("budget", ""))) for n, c in meta.items()}
+    keep, notes, listed = [], [], set()
+    for ln in lines[head + 1:end]:
+        if not ln.strip():
+            continue
+        got = decision_list(f"Decisions this hour\n{ln.strip()}") or [{}]
+        d, name = got[0], _bullet_name(ln)
+        if d.get("action") in ("increase", "reduce") and d.get("proposed") and d["proposed"] == live.get(name):
+            notes.append(f"Dropped '{name}': ₹{d['proposed']:,.0f} is already its live budget (a change seen, not a decision).")
+            continue
+        listed.add(name)
+        keep.append(ln)
+    for name, c in meta.items():
+        if c.get("signal") == "Reduce" and name not in listed:
+            cur = live.get(name)
+            keep.append(f"- {name} — reduce — daily budget ₹{cur:,.0f} → ₹— — Reduce signal: modelled profit negative "
+                        f"yesterday and over the prior days (added in code)" if cur else
+                        f"- {name} — reduce — Reduce signal: modelled profit negative yesterday and over the prior days "
+                        f"(added in code; live budget {c.get('budget', '—')})")
+            notes.append(f"Added '{name}': Reduce signal, missing from the list.")
+    return "\n".join(lines[:head + 1] + keep + lines[end:]), notes

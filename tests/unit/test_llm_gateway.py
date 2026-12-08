@@ -137,3 +137,27 @@ async def test_all_models_unhealthy_raises_unavailable_without_calling_any():
         await gateway.complete(_request())
     assert exc_info.value.code == LLMErrorCode.UNAVAILABLE
     assert port.calls == []
+
+
+def test_explicit_request_timeout_beats_the_fallback_cap() -> None:
+    import asyncio
+
+    from seleric_swarm.llm.gateway import LLMGateway
+    from seleric_swarm.llm.model_spec import ModelSpec
+    from seleric_swarm.llm.port import ChatMessage, LLMRequest
+
+    seen = []
+
+    class Inner:
+        async def complete(self, request):
+            seen.append(request.timeout_s)
+            raise RuntimeError("stop")
+
+    gw = LLMGateway(Inner(), [ModelSpec(id="m", priority=0, timeout_s=15)])
+    for req in (LLMRequest(messages=[ChatMessage(role="user", content="x")], model="", timeout_s=60),
+                LLMRequest(messages=[ChatMessage(role="user", content="x")], model="")):
+        try:
+            asyncio.run(gw.complete(req))
+        except Exception:
+            pass
+    assert seen == [60, 15]
