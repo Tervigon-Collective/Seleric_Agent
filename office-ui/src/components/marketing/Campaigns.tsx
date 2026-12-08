@@ -15,7 +15,7 @@ import { FindingCard } from "../notifications/NotificationCenter";
 import { askSeleric } from "../ops/investigate";
 import { ApproverPicker, card, changeValues, GroupView, openCampaign, PageHeader, Pill, setParam, useParam } from "./parts";
 import { LaunchPage } from "./Launch";
-import { BandMeter, meterBasis } from "./meter";
+import { EntityGauge, meterBasis } from "./meter";
 import { useMeterStore } from "../../stores/meter";
 
 /**
@@ -116,7 +116,7 @@ function CampaignList({ rows }: { rows: CampaignRow[] }) {
     .sort((a, b) => rank(a) - rank(b) || (b.live?.daily_budget ?? 0) - (a.live?.daily_budget ?? 0) || a.name.localeCompare(b.name));
   const checked = rows.find((r) => r.live?.checked_at)?.live?.checked_at;
   const tabs: { v: Filter; label: string }[] = [{ v: "attention", label: "Needs attention" }, { v: "alerts", label: "Has alerts" }, { v: "all", label: "All" }];
-  const cols = "md:grid-cols-[minmax(0,1.3fr)_96px_150px_140px_minmax(0,0.8fr)_minmax(0,1.1fr)]";
+  const cols = "md:grid-cols-[minmax(0,1.2fr)_88px_164px_140px_minmax(0,0.8fr)_minmax(0,1.05fr)]";
   const meter = useMeterStore((m) => m.campaign);
   const graded = new Map((meter?.entities ?? []).map((e) => [squash(e.name), e]));
   return (
@@ -166,7 +166,7 @@ function CampaignList({ rows }: { rows: CampaignRow[] }) {
                     </span>
                     <span className="text-right text-[14px] tabular-nums">{r.live?.daily_budget != null ? inr(r.live.daily_budget) : "—"}</span>
                     <span className="max-md:col-span-2">{meter?.entities && (graded.get(squash(r.name))
-                      ? <BandMeter e={graded.get(squash(r.name))!} m={meter} /> : <span className="text-[12px] text-muted-foreground">No spend in the window</span>)}</span>
+                      ? <EntityGauge e={graded.get(squash(r.name))!} m={meter} /> : <span className="text-[12px] text-muted-foreground">No spend in the window</span>)}</span>
                     <span className="flex flex-wrap gap-1.5 max-md:col-span-2">
                       {r.decide?.options.map((o, i) => <WaitingPill key={i} o={o} />)}
                       {(r.decide?.options.length ?? 0) > 1 && <Pill tone="amber">Bots disagree</Pill>}
@@ -307,10 +307,11 @@ function CampaignAds({ name }: { name: string }) {
       {ads.length === 0 ? <p className={cn(card, "m-0 px-4 py-3.5 text-[13.5px] text-muted-foreground")}>No ad spent in the window.</p> : (
         <ul className={cn(card, "m-0 list-none overflow-hidden p-0")}>
           {ads.map((e) => (
-            <li key={e.id} className="grid grid-cols-[minmax(0,1fr)_140px] items-center gap-3 border-t px-4 py-3 first:border-t-0">
+            <li key={e.id} className="grid grid-cols-[minmax(0,1fr)_164px] items-center gap-3 border-t px-4 py-3 first:border-t-0">
               <span className="min-w-0"><span className="block truncate text-[13.5px] font-medium" title={`${e.name} · ad ${e.id}`}>{e.name}</span>
-                <span className="text-[12px] text-muted-foreground tabular-nums">{inr(e.spend)} spent{ads.filter((x) => x.name === e.name).length > 1 ? ` · ad …${e.id.slice(-6)}` : ""}</span></span>
-              <BandMeter e={e} m={m} />
+                <span className="block text-[12px] text-muted-foreground tabular-nums">{inr(e.spend)} spent</span>
+                {ads.filter((x) => x.name === e.name).length > 1 && <span className="block text-[12px] whitespace-nowrap text-muted-foreground tabular-nums">ad …{e.id.slice(-6)}</span>}</span>
+              <EntityGauge e={e} m={m} />
             </li>
           ))}
         </ul>

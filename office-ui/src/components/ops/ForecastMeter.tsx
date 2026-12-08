@@ -6,7 +6,7 @@ import { squash, useLedgerStore } from "../../stores/ledger";
 import { latestPlan, useMeterStore } from "../../stores/meter";
 import { useShellStore } from "../../stores/shell";
 import { inr, stamp } from "../bots/BotsWorkspace";
-import { DistributionGauge, meterBasis } from "../marketing/meter";
+import { meterBasis, SummaryGauge } from "../marketing/meter";
 import { openCampaign } from "../marketing/parts";
 
 const hh = (h: number) => `${String(h).padStart(2, "0")}:00`;
@@ -59,20 +59,18 @@ function CampaignMeter() {
   // The cut points come from every campaign that spent in the window; the count and the names are the live ones only.
   const live = ledger ? new Set(ledger.campaigns.filter((c) => c.status === "ACTIVE").map((c) => squash(c.name))) : null;
   const graded = m.entities.filter((e) => e.band && (!live || live.has(squash(e.name))));
-  const n = { good: 0, average: 0, bad: 0 };
-  for (const e of graded) n[e.band!] += 1;
   const worst = [...graded].sort((a, b) => a.per_rupee - b.per_rupee).filter((e) => e.band === "bad").slice(0, 3);
   return (
     <div aria-label="Campaign meter">
-      <div className="text-center text-[13px] text-muted-foreground">Live Meta campaigns · last {m.settings.days} days</div>
+      <div className="text-[13px] text-muted-foreground">Live Meta campaigns · last {m.settings.days} days</div>
       {graded.length === 0 ? <p className="m-0 mt-1 text-[13px] text-muted-foreground">Too few campaigns spent enough to compare.</p> : <>
-        <div className="mt-1"><DistributionGauge good={n.good} average={n.average} bad={n.bad} /></div>
+        <div className="mt-2"><SummaryGauge entities={graded} m={m} /></div>
         {worst.length > 0 && (
           <p className="m-0 mt-2 text-[12.5px]">Worst: {worst.map((e, i) => <span key={e.id}>{i > 0 && ", "}<Button variant="link" className="h-auto p-0 text-[12.5px] text-foreground underline" onClick={() => openCampaign(e.name)}>{e.name}</Button></span>)}</p>
         )}
       </>}
       <p className="m-0 mt-2 flex flex-wrap gap-x-2 text-[12px] text-muted-foreground">
-        <span>Bad, average and good = {meterBasis(m)}.</span>
+        <span>Each needle = {meterBasis(m)}; the big dial pools the live campaigns (total profit ÷ total spend).</span>
         <Button variant="link" className="h-auto p-0 text-[12px]" onClick={() => useShellStore.getState().openOps("campaigns")}>View campaigns →</Button>
       </p>
     </div>

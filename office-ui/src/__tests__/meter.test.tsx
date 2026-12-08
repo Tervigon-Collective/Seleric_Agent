@@ -6,7 +6,7 @@ import { ForecastMeter } from "../components/ops/ForecastMeter";
 import { MeterSettingsDialog } from "../components/marketing/MeterSettings";
 import { useBotsStore } from "../stores/bots";
 import { useLedgerStore } from "../stores/ledger";
-import { campaignScore } from "../components/marketing/meter";
+import { EntityGauge, pooled } from "../components/marketing/meter";
 import { latestPlan, meterPosition, useMeterStore } from "../stores/meter";
 
 const plan = (over: Partial<PlanSummary> = {}): PlanSummary => ({
@@ -50,10 +50,9 @@ describe("D-281 helpers", () => {
     expect(meterPosition(0.3, cuts, -1, 0.3)).toBe(1);
   });
 
-  it("reads the mix like a dial: good minus bad, average does not move it", () => {
-    expect(campaignScore(1, 1, 2)).toBeCloseTo(-25);
-    expect(campaignScore(1, 1, 1)).toBeCloseTo(0);
-    expect(campaignScore(14, 15, 13)).toBeCloseTo((1 / 42) * 100);
+  it("pools campaigns as one: total profit over total spend", () => {
+    expect(pooled(meter.entities!)).toBeCloseTo((2700 - 900 - 9000 - 4500) / 36000);
+    expect(pooled([])).toBeNull();
   });
 });
 
@@ -71,8 +70,11 @@ describe("On track: forecast and campaign meter", () => {
     const m = container.querySelector('[aria-label="Campaign meter"]')!.textContent;
     expect(m).toContain("Good1");
     expect(m).toContain("Average1");
-    expect(m).toContain("Bad2");
-    expect(m).toContain("-25.00 %"); // no ledger loaded: every graded campaign counts
+    expect(m).toContain("Bad2"); // no ledger loaded: every graded campaign counts
+    // pooled −₹0.33 per ₹ sits between the cut points (−0.4, +0.1): Average, needle in the middle third
+    expect(container.querySelector('[aria-label^="All live campaigns"]')?.getAttribute("aria-label")).toBe("All live campaigns: Average, −₹0.33 per ₹");
+    expect(m).toContain("−₹0.40");
+    expect(m).toContain("+₹0.10");
     expect(m).toContain("Worst: CHRISM_MASS-5DEC, WORSE");
     expect(m).toContain("profit per ₹ over the last 14 days, against all live Meta campaigns");
     useBotsStore.setState({ inbox: [] });
@@ -89,7 +91,7 @@ describe("On track: forecast and campaign meter", () => {
     expect(m).toContain("Good1");
     expect(m).toContain("Average1");
     expect(m).toContain("Bad1");
-    expect(m).toContain("0.00 %");
+    expect(container.querySelector('[aria-label^="All live campaigns"]')?.getAttribute("aria-label")).toBe("All live campaigns: Average, −₹0.27 per ₹");
     expect(m).toContain("Worst: CHRISM_MASS-5DEC");
     expect(m).not.toContain("WORSE");
     useLedgerStore.setState({ ledger: null });
@@ -102,6 +104,16 @@ describe("On track: forecast and campaign meter", () => {
     await act(async () => { await Promise.resolve(); });
     expect(container.textContent).toContain("No forecast yet today");
     expect(container.textContent).toContain("starts with Campaign Execution's next brief");
+  });
+});
+
+describe("Campaign and ad gauges", () => {
+  it("puts each campaign's needle in its band and says why when there is none", async () => {
+    await act(async () => root.render(<>{meter.entities!.map((e) => <EntityGauge key={e.id} e={e} m={meter} />)}
+      <EntityGauge e={{ ...meter.entities![0], id: "T", band: null, reason: "low_spend" }} m={meter} /></>));
+    const dials = [...container.querySelectorAll('svg[role="img"]')].map((d) => d.getAttribute("aria-label"));
+    expect(dials).toEqual(["Good: +₹0.30 per ₹", "Average: −₹0.10 per ₹", "Bad: −₹1.00 per ₹", "Bad: −₹0.50 per ₹"]);
+    expect(container.textContent).toContain("Too little spend to grade");
   });
 });
 

@@ -3,113 +3,133 @@ import type { Band, MeterEntity, PeerMeter } from "../../api/bots";
 import { meterPosition } from "../../stores/meter";
 
 /** D-281 Bad / Average / Good, from modelled profit per rupee against every Meta campaign (or ad) in the window. */
-export const BAND: Record<Band, { label: string; text: string; fill: string }> = {
-  bad: { label: "Bad", text: "text-[var(--danger)]", fill: "bg-[var(--signal)]" },
-  average: { label: "Average", text: "text-muted-foreground", fill: "bg-muted-foreground/45" },
-  good: { label: "Good", text: "text-[var(--success)]", fill: "bg-[var(--success)]" },
+export const BAND: Record<Band, { label: string; text: string; fill: string; stroke: string }> = {
+  bad: { label: "Bad", text: "text-[var(--danger)]", fill: "bg-[var(--signal)]", stroke: "stroke-[var(--signal)]" },
+  average: { label: "Average", text: "text-[var(--warning)]", fill: "bg-[var(--warning)]", stroke: "stroke-[var(--warning)]" },
+  good: { label: "Good", text: "text-[var(--success)]", fill: "bg-[var(--success)]", stroke: "stroke-[var(--success)]" },
 };
+const ORDER: Band[] = ["bad", "average", "good"];
 
 export const perRupee = (v: number) => `${v < 0 ? "−" : "+"}₹${Math.abs(v).toFixed(2)} per ₹`;
-
-/** How the mix reads on a −100 to 100 dial: good pulls right, bad pulls left, average stays put. */
-export function campaignScore(good: number, average: number, bad: number): number {
-  const n = good + average + bad;
-  return n ? ((good - bad) / n) * 100 : 0;
-}
-
-const ARC = { bad: "#fa3b2f", average: "#fce605", good: "#07920a" } as const;
-const GAUGE = { cx: 160, cy: 152, r: 112, stroke: 34 };
-
-function gaugePoint(value: number, radius: number): [number, number] {
-  const angle = Math.PI * (1 - (value + 100) / 200);
-  return [GAUGE.cx + radius * Math.cos(angle), GAUGE.cy - radius * Math.sin(angle)];
-}
-
-function arc(from: number, to: number): string {
-  const [x0, y0] = gaugePoint(from, GAUGE.r);
-  const [x1, y1] = gaugePoint(to, GAUGE.r);
-  return `M ${x0.toFixed(2)} ${y0.toFixed(2)} A ${GAUGE.r} ${GAUGE.r} 0 0 1 ${x1.toFixed(2)} ${y1.toFixed(2)}`;
-}
-
-function Face({ tone }: { tone: "good" | "average" | "bad" }) {
-  const color = tone === "average" ? "#e0b000" : ARC[tone];
-  const mouth = tone === "good" ? "M9.2 16.2c1.6 2.2 8 2.2 9.6 0" : tone === "bad" ? "M9.2 18.2c1.6-2.2 8-2.2 9.6 0" : "M9.5 16.6h9";
-  return (
-    <svg width="28" height="28" viewBox="0 0 28 28" aria-hidden="true">
-      <circle cx="14" cy="14" r="11.5" fill="none" stroke={color} strokeWidth="1.7" />
-      <circle cx="10.2" cy="12" r="1.15" fill={color} /><circle cx="17.8" cy="12" r="1.15" fill={color} />
-      <path d={mouth} fill="none" stroke={color} strokeWidth="1.7" strokeLinecap="round" />
-    </svg>
-  );
-}
-
-/** Semicircle dial for the live mix: red to 0, yellow to 40, green to 100, needle on the score. */
-export function DistributionGauge({ good, average, bad }: { good: number; average: number; bad: number }) {
-  const score = Math.max(-100, Math.min(100, campaignScore(good, average, bad)));
-  const angle = Math.PI * (1 - (score + 100) / 200);
-  const ux = Math.cos(angle), uy = -Math.sin(angle), px = -uy, py = ux;
-  const at = (along: number, side: number) => `${(GAUGE.cx + ux * along + px * side).toFixed(2)},${(GAUGE.cy + uy * along + py * side).toFixed(2)}`;
-  const tip = GAUGE.r - GAUGE.stroke / 2 - 6;
-  const needle = [at(tip, 0), at(tip * 0.7, 3.4), at(16, 8), at(16, -8), at(tip * 0.7, -3.4)].join(" ");
-  const rows = [
-    ["good", "Good", good],
-    ["average", "Average", average],
-    ["bad", "Bad", bad],
-  ] as const;
-  return (
-    <div className="flex flex-wrap items-center gap-x-4 gap-y-3">
-      <svg viewBox="0 0 320 192" className="h-auto w-full max-w-[300px] shrink-0" role="img"
-        aria-label={`Campaign score ${score.toFixed(2)} percent`}>
-        <path d={`${arc(-100, -50)} ${arc(-50, 0)}`} stroke={ARC.bad} strokeWidth={GAUGE.stroke} fill="none" />
-        <path d={arc(0, 40)} stroke={ARC.average} strokeWidth={GAUGE.stroke} fill="none" />
-        <path d={arc(40, 100)} stroke={ARC.good} strokeWidth={GAUGE.stroke} fill="none" />
-        {[-100, -80, -60, -40, -20, 0, 20, 40, 60, 80, 100].map((mark) => {
-          const [x, y] = gaugePoint(mark, GAUGE.r - GAUGE.stroke / 2 - 20);
-          return <text key={mark} x={x} y={y} textAnchor="middle" dominantBaseline="central" className="fill-muted-foreground" fontSize="7.5">{mark}</text>;
-        })}
-        <polygon points={needle} className="fill-foreground/75" />
-        <circle cx={GAUGE.cx} cy={GAUGE.cy} r="10" className="fill-foreground/85" />
-        <text x={GAUGE.cx} y={GAUGE.cy + 28} textAnchor="middle" className="fill-muted-foreground" fontSize="12">{score.toFixed(2)} %</text>
-      </svg>
-      <ul className="m-0 flex min-w-[148px] flex-1 list-none flex-col justify-center gap-4 p-0">
-        {rows.map(([tone, label, count]) => (
-          <li key={tone} className="flex items-center justify-between gap-4">
-            <span>
-              <span className="block text-[12.5px] leading-4 text-muted-foreground">{label}</span>
-              <span className="block text-[18px] leading-6 font-medium tabular-nums text-foreground">{count}</span>
-            </span>
-            <Face tone={tone} />
-          </li>
-        ))}
-      </ul>
-    </div>
-  );
-}
+const rupees = (v: number) => `${v < 0 ? "−" : "+"}₹${Math.abs(v).toFixed(2)}`;
 
 const REASON: Record<NonNullable<MeterEntity["reason"]>, string> = { low_spend: "Too little spend to grade", too_few: "Too few campaigns to compare" };
 
 /** The window and basis in words, so a "Reduce" beside "Average" can be explained (different windows). */
 export function meterBasis(m: PeerMeter): string {
-  const days = m.settings.days;
-  return `profit per ₹ over the last ${days} days, against all live Meta ${m.level === "ad" ? "ads" : "campaigns"}`;
+  return `profit per ₹ over the last ${m.settings.days} days, against all live Meta ${m.level === "ad" ? "ads" : "campaigns"}`;
 }
 
-/** One campaign's or ad's place: a three-part bar with its marker, its band and its profit per rupee. */
-export function BandMeter({ e, m, className }: { e: MeterEntity; m: PeerMeter; className?: string }) {
-  const graded = (m.entities ?? []).filter((x) => x.band);
-  const lo = Math.min(...graded.map((x) => x.per_rupee)), hi = Math.max(...graded.map((x) => x.per_rupee));
+function bandOf(v: number, cuts: { low: number; high: number }): Band {
+  return v < cuts.low ? "bad" : v > cuts.high ? "good" : "average";
+}
+
+/** Where the needle goes: the value placed among everyone graded (each band a third of the dial, edges = cut points). */
+function place(v: number, m: PeerMeter): number {
+  const graded = (m.entities ?? []).filter((x) => x.band).map((x) => x.per_rupee);
+  return meterPosition(v, m.cuts!, Math.min(v, ...graded), Math.max(v, ...graded));
+}
+
+/** All live campaigns as one: total modelled profit over total spend, the account's own reading on the same dial. */
+export function pooled(entities: MeterEntity[]): number | null {
+  const spend = entities.reduce((a, e) => a + e.spend, 0);
+  return spend > 0 ? entities.reduce((a, e) => a + e.profit, 0) / spend : null;
+}
+
+const SIZE = {
+  lg: { w: 240, r: 92, stroke: 26, ticks: true },
+  md: { w: 132, r: 50, stroke: 14, ticks: false },
+  sm: { w: 88, r: 34, stroke: 10, ticks: false },
+} as const;
+
+/**
+ * One gauge for every meter: a semicircle in three bands (Bad, Average, Good: each a third), the needle at ``at`` (0–1).
+ * ``edges`` labels the two band edges (the cut points) on the large dial.
+ */
+export function Gauge({ at, band, size = "md", edges, label }: {
+  at: number; band: Band; size?: keyof typeof SIZE; edges?: [string, string]; label: string;
+}) {
+  const s = SIZE[size];
+  const cx = s.w / 2, cy = s.r + s.stroke / 2 + 2, h = cy + (size === "lg" ? 22 : 8);
+  const point = (p: number, r: number) => [cx + r * Math.cos(Math.PI * (1 - p)), cy - r * Math.sin(Math.PI * (1 - p))] as const;
+  const arc = (a: number, b: number) => {
+    const [x0, y0] = point(a, s.r), [x1, y1] = point(b, s.r);
+    return `M ${x0.toFixed(2)} ${y0.toFixed(2)} A ${s.r} ${s.r} 0 0 1 ${x1.toFixed(2)} ${y1.toFixed(2)}`;
+  };
+  const gap = 0.006;
+  const p = Math.min(1, Math.max(0, at));
+  const [tx, ty] = point(p, s.r - s.stroke / 2 - (size === "sm" ? 2 : 4));
+  const ang = Math.PI * (1 - p), nx = -Math.sin(ang), ny = -Math.cos(ang), base = size === "lg" ? 6 : size === "md" ? 3.6 : 2.6;
+  const needle = `${tx.toFixed(2)},${ty.toFixed(2)} ${(cx + nx * base).toFixed(2)},${(cy + ny * base).toFixed(2)} ${(cx - nx * base).toFixed(2)},${(cy - ny * base).toFixed(2)}`;
+  return (
+    <svg viewBox={`0 0 ${s.w} ${h}`} width={s.w} height={h} role="img" aria-label={label} className="size-auto shrink-0 overflow-visible">
+      {ORDER.map((b, i) => (
+        <path key={b} d={arc(i / 3 + (i ? gap : 0), (i + 1) / 3 - (i < 2 ? gap : 0))} fill="none" strokeWidth={s.stroke}
+          className={cn(BAND[b].stroke, b !== band && "opacity-35")} />
+      ))}
+      {s.ticks && edges && [1 / 3, 2 / 3].map((e, i) => {
+        const [x, y] = point(e, s.r + s.stroke / 2 + 10);
+        return <text key={e} x={x} y={y} textAnchor={i ? "start" : "end"} dominantBaseline="central" fontSize="10" className="fill-muted-foreground">{edges[i]}</text>;
+      })}
+      <polygon points={needle} className="fill-foreground" />
+      <circle cx={cx} cy={cy} r={base + (size === "lg" ? 3 : 1.5)} className="fill-foreground" />
+    </svg>
+  );
+}
+
+/** One campaign's or ad's gauge with its band and profit per rupee; ungraded ones say why. */
+export function EntityGauge({ e, m, size = "sm", className }: { e: MeterEntity; m: PeerMeter; size?: "sm" | "md"; className?: string }) {
   if (!e.band || !m.cuts) {
     return <span className={cn("text-[12px] text-muted-foreground", className)} title={meterBasis(m)}>{e.reason ? REASON[e.reason] : "—"}</span>;
   }
-  const at = meterPosition(e.per_rupee, m.cuts, lo, hi);
   return (
-    <span className={cn("flex min-w-0 flex-col gap-1", className)} title={`${perRupee(e.per_rupee)} · ${meterBasis(m)}`}
-      aria-label={`${BAND[e.band].label}: ${perRupee(e.per_rupee)}`}>
-      <span className="relative flex h-1.5 w-full max-w-[140px] gap-px overflow-visible">
-        {(["bad", "average", "good"] as Band[]).map((b) => <i key={b} className={cn("block h-full flex-1 first:rounded-l-full last:rounded-r-full", BAND[b].fill, b !== e.band && "opacity-25")} />)}
-        <u aria-hidden className="absolute -top-[3px] h-3 w-0.5 rounded bg-foreground" style={{ left: `calc(${at * 100}% - 1px)` }} />
+    <span className={cn("flex items-end gap-2", className)} title={`${perRupee(e.per_rupee)} · ${meterBasis(m)}`}>
+      <Gauge at={place(e.per_rupee, m)} band={e.band} size={size} label={`${BAND[e.band].label}: ${perRupee(e.per_rupee)}`} />
+      <span className="pb-0.5 text-[12px] leading-tight tabular-nums">
+        <b className={cn("block font-semibold", BAND[e.band].text)}>{BAND[e.band].label}</b>
+        <span className="text-muted-foreground">{rupees(e.per_rupee)}/₹</span>
       </span>
-      <span className="text-[12px] tabular-nums"><b className={cn("font-semibold", BAND[e.band].text)}>{BAND[e.band].label}</b> <span className="text-muted-foreground">{perRupee(e.per_rupee)}</span></span>
     </span>
+  );
+}
+
+function Face({ tone }: { tone: Band }) {
+  const mouth = tone === "good" ? "M9.2 16.2c1.6 2.2 8 2.2 9.6 0" : tone === "bad" ? "M9.2 18.2c1.6-2.2 8-2.2 9.6 0" : "M9.5 16.6h9";
+  return (
+    <svg width="26" height="26" viewBox="0 0 28 28" aria-hidden="true" className={BAND[tone].text}>
+      <circle cx="14" cy="14" r="11.5" fill="none" stroke="currentColor" strokeWidth="1.7" />
+      <circle cx="10.2" cy="12" r="1.15" fill="currentColor" /><circle cx="17.8" cy="12" r="1.15" fill="currentColor" />
+      <path d={mouth} fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+/** The On track dial: the live campaigns pooled (total profit ÷ total spend) on the same dial as each campaign, with the
+ * counts in each band beside it. */
+export function SummaryGauge({ entities, m }: { entities: MeterEntity[]; m: PeerMeter }) {
+  const v = pooled(entities);
+  const n = { good: 0, average: 0, bad: 0 };
+  for (const e of entities) if (e.band) n[e.band] += 1;
+  if (v == null || !m.cuts) return null;
+  const band = bandOf(v, m.cuts);
+  return (
+    <div className="flex flex-wrap items-center gap-x-6 gap-y-3">
+      <div className="flex flex-col items-center">
+        <Gauge at={place(v, m)} band={band} size="lg" edges={[rupees(m.cuts.low), rupees(m.cuts.high)]}
+          label={`All live campaigns: ${BAND[band].label}, ${perRupee(v)}`} />
+        <div className="-mt-1 text-center text-[13px] tabular-nums">
+          <b className={cn("font-semibold", BAND[band].text)}>{BAND[band].label}</b> <span className="text-muted-foreground">all live · {perRupee(v)}</span>
+        </div>
+      </div>
+      <ul className="m-0 flex min-w-[140px] flex-1 list-none flex-col gap-3 p-0" aria-label="Campaigns by band">
+        {(["good", "average", "bad"] as const).map((b) => (
+          <li key={b} className="flex items-center justify-between gap-4">
+            <span><span className="block text-[12.5px] leading-4 text-muted-foreground">{BAND[b].label}</span>
+              <span className="block text-[18px] leading-6 font-medium tabular-nums text-foreground">{n[b]}</span></span>
+            <Face tone={b} />
+          </li>
+        ))}
+      </ul>
+    </div>
   );
 }
