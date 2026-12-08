@@ -65,18 +65,18 @@ export function DistributionGauge({ good, average, bad }: { good: number; averag
         <path d={arc(40, 100)} stroke={ARC.good} strokeWidth={GAUGE.stroke} fill="none" />
         {[-100, -80, -60, -40, -20, 0, 20, 40, 60, 80, 100].map((mark) => {
           const [x, y] = gaugePoint(mark, GAUGE.r - GAUGE.stroke / 2 - 20);
-          return <text key={mark} x={x} y={y} textAnchor="middle" dominantBaseline="central" fill="#9aa3ad" fontSize="7.5">{mark}</text>;
+          return <text key={mark} x={x} y={y} textAnchor="middle" dominantBaseline="central" className="fill-muted-foreground" fontSize="7.5">{mark}</text>;
         })}
-        <polygon points={needle} fill="#4a5463" />
-        <circle cx={GAUGE.cx} cy={GAUGE.cy} r="10" fill="#3e4854" />
-        <text x={GAUGE.cx} y={GAUGE.cy + 28} textAnchor="middle" fill="#8a93a0" fontSize="12">{score.toFixed(2)} %</text>
+        <polygon points={needle} className="fill-foreground/75" />
+        <circle cx={GAUGE.cx} cy={GAUGE.cy} r="10" className="fill-foreground/85" />
+        <text x={GAUGE.cx} y={GAUGE.cy + 28} textAnchor="middle" className="fill-muted-foreground" fontSize="12">{score.toFixed(2)} %</text>
       </svg>
       <ul className="m-0 flex min-w-[148px] flex-1 list-none flex-col justify-center gap-4 p-0">
         {rows.map(([tone, label, count]) => (
           <li key={tone} className="flex items-center justify-between gap-4">
             <span>
-              <span className="block text-[12.5px] leading-4 text-[#8b939e]">{label}</span>
-              <span className="block text-[18px] leading-6 font-medium tabular-nums text-[#243040]">{count}</span>
+              <span className="block text-[12.5px] leading-4 text-muted-foreground">{label}</span>
+              <span className="block text-[18px] leading-6 font-medium tabular-nums text-foreground">{count}</span>
             </span>
             <Face tone={tone} />
           </li>
