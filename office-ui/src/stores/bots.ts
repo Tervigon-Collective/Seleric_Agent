@@ -75,7 +75,10 @@ export const useBotsStore = create<BotsStore>((set, get) => {
 
     loadList: async (pickFirst = true) => {
       try {
-        const [{ bots }, t] = await Promise.all([botsApi.list(), get().templates.length ? null : botsApi.templates()]);
+        const [{ bots: listed }, t] = await Promise.all([botsApi.list(), get().templates.length ? null : botsApi.templates()]);
+        // The list leaves out triggers, skills and run tools; the Bots and Launch pages read them, so merge each bot's own.
+        // shortcut: one request per bot on every poll; fine for a handful of bots, add them to the list endpoint past that.
+        const bots = await Promise.all(listed.map(async (b) => ({ ...b, ...(await botsApi.get(b.bot_id).catch(() => ({}))) })));
         set({ bots, ...(t ? { templates: t.templates, readTools: t.read_tools } : {}) });
         const current = get().selectedId;
         // First open, or the open bot was deleted (here or elsewhere): open the one in the URL, else the first.

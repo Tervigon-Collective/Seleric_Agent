@@ -2,8 +2,11 @@ import { useEffect, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
 import { cn } from "cn";
-import { botsApi, type Bot, type BotRun, type LedgerDecision } from "../../api/bots";
-import { useApproverStore, useBotProposals } from "../../hooks/useBotProposals";
+import { botsApi, type AdChangeRequest, type Bot, type BotRun, type LedgerDecision, type Verdict } from "../../api/bots";
+import { CreativePreview } from "../bots/PendingChanges";
+import { cronText } from "../bots/BotSettingsPage";
+import { BotProposalsProvider, matchPending, useApproverStore, useBotProposals } from "../../hooks/useBotProposals";
+import type { DecideGroup, DecideOption } from "../../stores/decisions";
 import { useBotsStore } from "../../stores/bots";
 import { useConversationStore } from "../../stores/conversation";
 import { splitLead, useLedgerStore } from "../../stores/ledger";
@@ -144,49 +147,109 @@ function replaced(d: LedgerDecision): string | null {
   return `Replaces the ${stamp(prev.at)} proposal (${inr(prev.current)} → ${inr(prev.proposed)}).`;
 }
 
+function Actions({ label, approve, reject, reasoning, busy, compact }: {
+  label: string; approve: () => void; reject: () => void; reasoning: () => void; busy: boolean; compact: boolean;
+}) {
+  const { enabled, approver, busy: anyBusy } = useBotProposals();
+  return (
+    <div className={cn("flex flex-col gap-2", !compact && "md:col-span-2 xl:col-span-1")}>
+      <div className="flex gap-2">
+        <Button size="sm" className="flex-1 pointer-coarse:h-11" aria-label={`Approve: ${label}`} disabled={!approver || !enabled || anyBusy !== null} onClick={approve}>{busy ? "Running…" : "Approve"}</Button>
+        <Button size="sm" variant="outline" className="flex-1 pointer-coarse:h-11" aria-label={`Reject: ${label}`} disabled={!approver || anyBusy !== null} onClick={reject}>Reject</Button>
+      </div>
+      <Button size="sm" variant="ghost" className="text-muted-foreground pointer-coarse:h-11" onClick={reasoning}>View reasoning</Button>
+    </div>
+  );
+}
+
+const rowGrid = (compact: boolean) => cn("grid items-start gap-x-8 gap-y-4 border-t px-[22px] py-5 first:border-t-0 max-md:px-4",
+  compact ? "grid-cols-1 px-[18px]" : "grid-cols-1 md:grid-cols-[minmax(0,1fr)_220px] xl:grid-cols-[minmax(0,1.25fr)_240px_176px]");
+
+/** How a row sits in Decide: alone (titled by its campaign) or as one bot's option in a campaign's card (D-280). */
+interface RowPlace { compact?: boolean; inGroup?: boolean; onApproved?: () => Promise<void> }
+
 /** One change waiting for a named approver. Needs a BotProposalsProvider for its bot. */
-export function ChangeRow({ d, compact = false }: { d: LedgerDecision; compact?: boolean }) {
-  const { enabled, approver, busy, approveDecision, rejectDecision, matchFor } = useBotProposals();
+export function ChangeRow({ d, compact = false, inGroup = false, onApproved }: { d: LedgerDecision } & RowPlace) {
+  const { approver, busy, approveDecision, matchFor, decide, setMessage } = useBotProposals();
   const src = d.source;
   if (!src) return null;
   const last = d.recommended_by[d.recommended_by.length - 1];
   const { from, to } = changeValues(d);
   const p = src.proposal;
-  const pending = matchFor(src.run_id, p);
-  const why = [p.condition && `${p.condition.replace(/\.$/, "")}.`, p.reason].filter(Boolean).join(" ");
+  const why = [p.condition && (p.condition.endsWith(".") ? p.condition : `${p.condition}.`), p.reason].filter(Boolean).join(" ");
   const swap = replaced(d);
   const label = changeTitle(d);
-  const approve = async () => {
-    await approveDecision(src.run_id, src.index, p, label);
-    void useLedgerStore.getState().load();
-    void useBotsStore.getState().loadInbox();
-  };
+  const refresh = () => { void useLedgerStore.getState().load(); void useBotsStore.getState().loadInbox(); };
+  const approve = async () => { if (await approveDecision(src.run_id, src.index, p, label)) await onApproved?.(); refresh(); };
   const reject = async () => {
-    await rejectDecision(src.run_id, p);
-    void useLedgerStore.getState().load();
+    const pending = matchFor(src.run_id, p);
+    try {
+      if (pending) await decide(pending, false);
+      await botsApi.rejectDecision(d.decision_id, approver);
+      setMessage(`Rejected: ${label}. Briefs will not reopen it today.`);
+    } catch (e) { setMessage(e instanceof Error ? e.message : "Could not reject"); }
+    refresh();
   };
-  const busyHere = busy === `decision:${src.run_id}:${src.index}`;
   return (
-    <li className={cn("grid items-start gap-x-8 gap-y-3 border-t px-[22px] py-5 first:border-t-0 max-md:px-4",
-      compact ? "grid-cols-1" : "grid-cols-1 md:grid-cols-[minmax(0,1fr)_220px] xl:grid-cols-[minmax(0,1.25fr)_240px_176px]")}>
+    <li className={rowGrid(compact)}>
       <div className="min-w-0">
-        <Button variant="link" className="h-auto p-0 text-left text-[14px] font-semibold whitespace-normal text-foreground wrap-anywhere" onClick={() => openCampaign(d.campaign_name)}>{d.campaign_name || d.campaign_key}</Button>
-        <div className="mt-0.5 text-xs text-muted-foreground tabular-nums">{last ? `${last.bot} bot · ${stamp(last.at)}` : ""}</div>
+        {inGroup ? <p className="m-0 text-[14px] font-semibold">{last ? `${last.bot} bot` : "A bot"}<span className="font-normal text-muted-foreground tabular-nums"> · {last ? stamp(last.at) : ""}</span></p> : <>
+          {compact ? <p className="m-0 text-[14px] font-semibold wrap-anywhere">{d.campaign_name || d.campaign_key}</p>
+            : <Button variant="link" className="h-auto p-0 text-left text-[14px] font-semibold whitespace-normal text-foreground wrap-anywhere" onClick={() => openCampaign(d.campaign_name)}>{d.campaign_name || d.campaign_key}</Button>}
+          <div className="mt-0.5 text-xs text-muted-foreground tabular-nums">{last ? `${last.bot} bot · ${stamp(last.at)}` : ""}</div>
+        </>}
         {why && <p className="m-0 mt-1.5 max-w-[62ch] text-[13.5px] text-foreground/90">{why}</p>}
         {swap && <p className="m-0 mt-2 text-[12.5px] text-[var(--warning)]">{swap}</p>}
       </div>
       {from != null && to != null && d.change !== "pause" && d.change !== "resume"
         ? <BudgetMeter from={from} to={to} />
         : <div className="text-[18px] font-semibold">{VERB[d.change]} the campaign</div>}
-      <div className={cn("flex flex-col gap-2", !compact && "md:col-span-2 md:flex-row md:items-center xl:col-span-1 xl:flex-col xl:items-stretch")}>
-        <div className="flex gap-2">
-          <Button size="sm" className="flex-1 pointer-coarse:h-11" aria-label={`Approve: ${label}`} disabled={!approver || !enabled || busy !== null} onClick={() => void approve()}>{busyHere ? "Running…" : "Approve"}</Button>
-          {pending && <Button size="sm" variant="outline" className="flex-1 pointer-coarse:h-11" aria-label={`Reject: ${label}`} disabled={!approver || busy !== null} onClick={() => void reject()}>Reject</Button>}
-        </div>
-        <Button size="sm" variant="ghost" className="text-muted-foreground pointer-coarse:h-11" onClick={() => openInBots(src.run_id, src.bot_id)}>Open the brief</Button>
-      </div>
+      <Actions label={label} compact={compact} busy={busy === `decision:${src.run_id}:${src.index}`}
+        approve={() => void approve()} reject={() => void reject()} reasoning={() => openInBots(src.run_id, src.bot_id)} />
     </li>
   );
+}
+
+/** What a filed change does, as Decide shows a bot's advice: a budget meter, or the status change in words. */
+function FiledChange({ r }: { r: AdChangeRequest }) {
+  const live = useLedgerStore((s) => s.ledger?.campaigns.find((c) => c.key === r.target?.campaign_key));
+  const t = r.target;
+  if (t?.change === "budget" && t.after != null && live?.daily_budget != null) return <BudgetMeter from={live.daily_budget} to={t.after} />;
+  if (t?.change === "pause" || t?.change === "resume") return <div className="text-[18px] font-semibold">{t.change === "pause" ? "Pause" : "Restart"} the campaign</div>;
+  const launch = r.calls.some((c) => c.tool === "meta_campaigns_create");
+  return <div className="text-[13.5px] text-muted-foreground">{launch ? "New campaign" : "Change"} · {r.calls.length} step{r.calls.length === 1 ? "" : "s"} on Meta</div>;
+}
+
+/** A change a bot filed for approval (chat, a launch, a chat request): the same row as a bot's advice. */
+export function FiledRow({ r, botId, botName, compact = false, inGroup = false, onApproved }: { r: AdChangeRequest; botId: string; botName: string } & RowPlace) {
+  const { busy, decide } = useBotProposals();
+  const run = async (approve: boolean) => { if (await decide(r, approve) && approve) await onApproved?.(); void useLedgerStore.getState().load(); };
+  const reasoning = () => (r.bot_run_id ? openInBots(r.bot_run_id, botId) : openBotChat(botId));
+  return (
+    <li className={rowGrid(compact)}>
+      <div className="min-w-0">
+        {inGroup ? <p className="m-0 text-[14px] font-semibold">{botName} bot<span className="font-normal text-muted-foreground tabular-nums"> · {stamp(r.created_at)}</span></p> : <>
+          <p className="m-0 text-[14px] font-semibold wrap-anywhere">{r.summary}</p>
+          <div className="mt-0.5 text-xs text-muted-foreground tabular-nums">{botName} bot · {stamp(r.created_at)} · until {stamp(r.expires_at)}</div>
+        </>}
+        {r.reason && <p className="m-0 mt-1.5 max-w-[62ch] text-[13.5px] text-foreground/90 line-clamp-4">{r.reason}</p>}
+        {!!r.creatives?.length && <div className="mt-3 flex flex-wrap gap-3">{r.creatives.map((f) => <CreativePreview key={f.key} botId={botId} file={f} />)}</div>}
+      </div>
+      <FiledChange r={r} />
+      <Actions label={r.summary} compact={compact} busy={busy === r.request_id} approve={() => void run(true)} reject={() => void run(false)} reasoning={reasoning} />
+    </li>
+  );
+}
+
+/** A bot's chat, where creatives are uploaded and launches are planned from the SOP (D-267, D-269). */
+export function openBotChat(botId: string) {
+  const url = new URL(location.href);
+  url.searchParams.set("bot", botId);
+  url.searchParams.set("settings", "chat");
+  url.searchParams.delete("run");
+  history.replaceState(history.state, "", url);
+  void useBotsStore.getState().select(botId);
+  useShellStore.getState().openOps("bots");
 }
 
 /** Who approves, picked once for the session; the server also says whether ad actions are on. */
@@ -220,22 +283,91 @@ export function ApprovalMessage() {
   return message ? <p role="status" className="m-0 border-t px-[22px] py-2.5 text-[12.5px] text-muted-foreground max-md:px-4">{message}</p> : null;
 }
 
+
+/* ------------------------------------------------------------------ decide: one campaign, one or more bots' options */
+
+/** D-280: approving one bot's option for a campaign turns the others down for the day, with the same approver. */
+async function rejectOthers(g: DecideGroup, kept: DecideOption, approver: string): Promise<void> {
+  const filed = useLedgerStore.getState().filed;
+  await Promise.all(g.options.filter((o) => o !== kept).map(async (o) => {
+    if (o.kind === "filed") return botsApi.decideProposal(o.botId, o.r.request_id, false, approver);
+    const pending = matchPending(filed[o.botId] ?? [], o.d.source!.run_id, o.d.source!.proposal);
+    if (pending) await botsApi.decideProposal(o.botId, pending.request_id, false, approver);
+    return botsApi.rejectDecision(o.d.decision_id, approver);
+  }));
+}
+
+function OptionRow({ g, o, name, compact = false }: { g: DecideGroup; o: DecideOption; name: (id: string) => string; compact?: boolean }) {
+  const inGroup = g.options.length > 1;
+  const onApproved = inGroup ? () => rejectOthers(g, o, useApproverStore.getState().approver).catch(() => undefined) : undefined;
+  return (
+    <BotProposalsProvider botId={o.botId} shared>
+      <ul className="m-0 list-none p-0">
+        {o.kind === "change" ? <ChangeRow d={o.d} compact={compact} inGroup={inGroup} onApproved={onApproved} />
+          : <FiledRow r={o.r} botId={o.botId} botName={name(o.botId)} compact={compact} inGroup={inGroup} onApproved={onApproved} />}
+      </ul>
+      <ApprovalMessage />
+    </BotProposalsProvider>
+  );
+}
+
+/** A campaign waiting for a decision: its one option, or every bot's option side by side when they disagree. */
+export function GroupView({ g, name, compact = false }: { g: DecideGroup; name: (botId: string) => string; compact?: boolean }) {
+  if (g.options.length === 1) return <OptionRow g={g} o={g.options[0]} name={name} compact={compact} />;
+  return (
+    <div aria-label={`${g.name}: bots disagree`}>
+      <div className={cn("flex flex-wrap items-center gap-x-3 gap-y-1 px-[22px] pt-5 max-md:px-4", compact && "px-[18px] pt-4")}>
+        {!compact && <Button variant="link" className="h-auto p-0 text-left text-[14px] font-semibold whitespace-normal text-foreground wrap-anywhere" onClick={() => openCampaign(g.name)}>{g.name}</Button>}
+        <Pill tone="amber">Bots disagree</Pill>
+        <span className="text-[12.5px] text-muted-foreground">Approve one; the other{g.options.length === 2 ? " is" : "s are"} rejected for today.</span>
+      </div>
+      <div className={cn("mx-[22px] mt-3 mb-4 overflow-hidden rounded-lg border bg-muted/20 max-md:mx-4 [&_li]:px-4", compact && "mx-[18px]")}>
+        {g.options.map((o) => <div key={o.kind === "change" ? o.d.decision_id : o.r.request_id} className="border-t first:border-t-0"><OptionRow g={g} o={o} name={name} compact={compact} /></div>)}
+      </div>
+    </div>
+  );
+}
+
 /* ------------------------------------------------------------------ did it work: taken → 3 h → 24 h → 72 h */
 
-const CHECKS = [3, 24, 72];
 
 export function followUps(d: LedgerDecision): { lead: string; rest: string; at: string }[] {
   return d.events.map((e) => ({ ...splitLead(e.text), at: e.at })).filter((e) => e.lead.endsWith("follow-up"));
 }
 
-export function FollowUpRow({ d, now = Date.now() }: { d: LedgerDecision; now?: number }) {
-  const taken = d.taken_at ? Date.parse(d.taken_at) : now;
-  const reads = followUps(d);
-  const latest = reads[reads.length - 1];
-  const steps = [{ label: d.change === "launch" ? "Live" : "Made", done: true },
-    ...CHECKS.map((h) => ({ label: `${h} h`, done: d.checkpoints.includes(h), due: now >= taken + h * 3600e3 }))];
-  const nowAt = steps.findIndex((s) => !s.done);
-  const by = d.taken_by?.startsWith("Meta") ? "seen on Meta" : d.taken_by ? `approved by ${d.taken_by}` : "";
+type StepTone = "done" | "good" | "bad" | "flat" | "now" | "todo";
+const STEP_DOT: Record<StepTone, string> = {
+  done: "border-[var(--success)] bg-[var(--success)]", good: "border-[var(--success)] bg-[var(--success)]",
+  bad: "border-[var(--signal)] bg-[var(--signal)]", flat: "border-muted-foreground/50 bg-muted-foreground/50",
+  now: "border-[var(--brand)] bg-card shadow-[0_0_0_4px_var(--brand-soft)]", todo: "border-border bg-card",
+};
+const STEP_TEXT: Record<StepTone, string> = {
+  done: "text-foreground", good: "font-medium text-[var(--success)]", bad: "font-medium text-[var(--signal)]",
+  flat: "text-foreground", now: "font-medium text-[var(--brand-text)]", todo: "text-muted-foreground",
+};
+/** D-280: what a reading's verdict says at 24 h, and at 72 h when it settles. */
+const AT_24: Record<Verdict, [string, StepTone]> = { working: ["Working", "good"], not_working: ["Not working", "bad"], no_change: ["No clear change", "flat"] };
+const AT_72: Record<Verdict, [string, StepTone]> = { working: ["Kept", "good"], not_working: ["Not working", "bad"], no_change: ["No clear change", "flat"] };
+/** Changes whose orders can be read against the usual; a pause stops the campaign's own orders and a launch has no usual. */
+const JUDGED = new Set(["raise", "cut", "resume"]);
+
+const readingAt = (d: LedgerDecision, h: number) =>
+  [...d.events].reverse().find((e) => e.checkpoint === h || (e.checkpoint == null && splitLead(e.text).lead === `${h} h follow-up`));
+
+export function FollowUpRow({ d }: { d: LedgerDecision }) {
+  const judged = JUDGED.has(d.change);
+  const r24 = readingAt(d, 24), r72 = readingAt(d, 72);
+  const settle = (r: typeof r24, words: Record<Verdict, [string, StepTone]>, pending: string): [string, StepTone] =>
+    !r ? [pending, "todo"] : r.verdict ? words[r.verdict] : [`${pending} read`, "done"];
+  const onMeta = !!d.taken_by?.startsWith("Meta");
+  const steps: [string, StepTone][] = [
+    [onMeta ? (d.change === "launch" ? "Launched" : "Made on Meta") : "Approved", "done"],
+    ["Live on Meta", "done"],
+    r24 ? settle(r24, AT_24, "24 h") : ["Measuring", "now"],
+    settle(r72, AT_72, judged ? "Kept" : "72 h"),
+  ];
+  const latest = [...followUps(d)].pop();
+  const by = onMeta ? "seen on Meta" : d.taken_by ? `approved by ${d.taken_by}` : "";
   return (
     <li className="grid grid-cols-1 items-center gap-x-8 gap-y-3 border-t px-[22px] py-4 first:border-t-0 md:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)] max-md:px-4">
       <div className="min-w-0">
@@ -243,23 +375,67 @@ export function FollowUpRow({ d, now = Date.now() }: { d: LedgerDecision; now?: 
         <div className="mt-0.5 text-[12.5px] text-muted-foreground tabular-nums">{changeTitle(d).replace(`${d.campaign_name} `, "").replace(` ${d.campaign_name}`, "")} · {d.taken_at ? stamp(d.taken_at) : ""}{by ? ` · ${by}` : ""}</div>
       </div>
       <div className="min-w-0">
-        <ol className="m-0 grid list-none grid-cols-4 p-0" aria-label="Follow-up readings">
-          {steps.map((s, i) => (
-            <li key={s.label} className={cn("relative flex flex-col items-center gap-1.5 text-center text-xs text-muted-foreground",
-              s.done && "text-foreground", i === nowAt && "font-medium text-[var(--brand-text)]")}>
-              {i > 0 && <span aria-hidden className={cn("absolute top-[7px] right-1/2 h-0.5 w-full", steps[i].done ? "bg-[var(--success)]" : "bg-border")} />}
-              <span aria-hidden className={cn("relative z-[1] size-4 rounded-full border-2 bg-card", s.done ? "border-[var(--success)] bg-[var(--success)]" : i === nowAt ? "border-[var(--brand)] shadow-[0_0_0_4px_var(--brand-soft)]" : "border-border")} />
-              {s.label}{i === nowAt ? " · next" : ""}
+        <ol className="m-0 grid list-none grid-cols-4 p-0" aria-label="Did it work">
+          {steps.map(([label, tone], i) => (
+            <li key={i} className={cn("relative flex flex-col items-center gap-1.5 text-center text-xs", STEP_TEXT[tone])}>
+              {i > 0 && <span aria-hidden className={cn("absolute top-[7px] right-1/2 h-0.5 w-full", tone === "todo" || tone === "now" ? "bg-border" : "bg-[var(--success)]")} />}
+              <span aria-hidden className={cn("relative z-[1] size-4 rounded-full border-2", STEP_DOT[tone])} />
+              {label}
             </li>
           ))}
         </ol>
         <p className="m-0 mt-2.5 text-[12.5px] text-muted-foreground">
-          {latest ? <><span className="font-medium text-foreground">{latest.lead}:</span> {latest.rest}</> : "First reading 3 hours after the change."}
+          {latest ? <><span className="font-medium text-foreground">{latest.lead}:</span> {latest.rest.replaceAll("**", "")}</>
+            : "Live. The first reading comes 3 hours after the change, once those hours' orders are in."}
+          {!judged && latest && <> No verdict for a {d.change === "launch" ? "launch: it has no usual to compare with" : "pause: its own orders stop"}.</>}
           {d.thread_id && <> <Button variant="link" className="h-auto p-0 text-[12.5px]" onClick={() => openThread(d.thread_id!)}>Follow-up thread</Button></>}
         </p>
       </div>
     </li>
   );
+}
+
+/* ------------------------------------------------------------------ bots: what runs them, where they send, today by hour */
+
+const isNum = (v: string) => v !== "" && [...v].every((c) => c >= "0" && c <= "9");
+
+/** A cron in a few words: "Hourly at :15, 10:00–23:00", "Daily at 09:00"; anything else as the settings page says it. */
+export function cronShort(cron: string, tz: string): string {
+  const [min = "", hour = "", dom = "", mon = "", dow = ""] = cron.trim().split(" ").filter(Boolean);
+  if (isNum(min) && dom === "*" && mon === "*" && dow === "*") {
+    const mm = min.padStart(2, "0");
+    if (hour === "*") return `Hourly at :${mm}`;
+    const [a = "", b = ""] = hour.split("-");
+    if (isNum(a) && isNum(b)) return `Hourly at :${mm}, ${a.padStart(2, "0")}:${mm}–${b.padStart(2, "0")}:${mm}`;
+    if (isNum(hour)) return `Daily at ${hour.padStart(2, "0")}:${mm}`;
+  }
+  return cronText(cron, tz).replace(` (${tz})`, "");
+}
+
+/** What starts a bot, shortest first: its schedules, then alerts, account changes and webhooks. */
+export function scheduleLine(bot: Bot): string {
+  const on = (bot.triggers ?? []).filter((t) => t.enabled);
+  const parts = [
+    ...on.filter((t) => t.kind === "cron").map((t) => cronShort(String(t.config.cron), String(t.config.timezone))),
+    on.some((t) => t.kind === "signal") && "on alerts",
+    on.some((t) => t.kind === "watch") && "on campaign changes",
+    on.some((t) => t.kind === "webhook") && "on webhook",
+  ].filter((x): x is string => !!x);
+  const line = [...new Set(parts)].join(" · ");
+  return line ? line[0].toUpperCase() + line.slice(1) : "Only when run by hand";
+}
+
+/** Who gets its reports by email: the bot's own list and every schedule's. */
+export function recipients(bot: Bot): string[] {
+  const own = bot.notify?.email ?? [];
+  const scheduled = (bot.triggers ?? []).filter((t) => t.enabled).flatMap((t) => (Array.isArray(t.config.email) ? t.config.email as string[] : []));
+  return [...new Set([...own, ...scheduled].map((e) => e.trim().toLowerCase()).filter(Boolean))];
+}
+
+/** Starts a run now, outside the schedule (it does not count toward the daily run limit). */
+export async function runBotNow(botId: string): Promise<string | null> {
+  try { await botsApi.run(botId, "manual"); void useBotsStore.getState().loadInbox(); return null; }
+  catch (e) { return e instanceof Error ? e.message : "Could not start a run"; }
 }
 
 /* ------------------------------------------------------------------ bots: today by hour, and whether the cap bit */

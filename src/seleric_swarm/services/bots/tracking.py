@@ -124,18 +124,25 @@ def matched(entity: str, names: dict[str, str]) -> str | None:
     return near[0] if len(near) == 1 else None
 
 
-def poisson_read(observed: float, expected: float) -> str:
-    """Orders against what the same hours usually bring; a sample this small only supports a coarse read."""
+def poisson_side(observed: float, expected: float) -> tuple[str | None, float]:
+    """("below" | "above" | "in line", chance) for orders against what the same hours usually bring; None when the
+    usual is under one order, too few to judge. A sample this small only supports this coarse read."""
     if expected < 1:
-        return f"too few to judge (usual {expected:.1f} in these hours)"
+        return None, 1.0
     k = int(round(observed))
     cdf = sum(math.exp(-expected) * expected ** i / math.factorial(i) for i in range(k + 1))
     low, high = cdf, 1 - cdf + math.exp(-expected) * expected ** k / math.factorial(k)
-    if low < 0.1:
-        return f"below normal ({k} vs {expected:.1f} usual; chance this low ≤ {low:.0%})"
-    if high < 0.1:
-        return f"above normal ({k} vs {expected:.1f} usual; chance this high ≤ {high:.0%})"
-    return f"in line ({k} vs {expected:.1f} usual)"
+    return ("below", low) if low < 0.1 else ("above", high) if high < 0.1 else ("in line", 1.0)
+
+
+def poisson_read(observed: float, expected: float) -> str:
+    side, chance = poisson_side(observed, expected)
+    k = int(round(observed))
+    if side is None:
+        return f"too few to judge (usual {expected:.1f} in these hours)"
+    if side == "in line":
+        return f"in line ({k} vs {expected:.1f} usual)"
+    return f"{side} normal ({k} vs {expected:.1f} usual; chance this {'low' if side == 'below' else 'high'} ≤ {chance:.0%})"
 
 
 def windows(start: datetime, now: datetime) -> tuple[list[int], list[int], bool]:

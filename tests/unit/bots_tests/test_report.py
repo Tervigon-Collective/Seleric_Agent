@@ -60,7 +60,7 @@ def test_decision_list_is_read_in_code():
     assert [(d["entity"], d["action"], d["current"], d["proposed"]) for d in got] == [
         ("Account", "keep", None, None), ("TH-474-SOFASEATCOVER-26NOV", "watch", 5600.0, None),
         ("DOG HARNESS-CTL-3DEC", "reduce", 5600.0, 3000.0), ("TH-1", "pause", 3000.0, 0.0)]
-    assert got[3]["reason"] == "pause — losing money"
+    assert got[3]["reason"] == "losing money" and got[2]["reason"] == "reduce"  # D-280: the why, else the action
     assert report.decision_list("No list here.") is None
 
 

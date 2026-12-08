@@ -18,7 +18,7 @@ function formatBytes(n: number): string {
 }
 
 /** D-267: the uploaded image or video, so nobody approves an ad they have not seen. */
-function CreativePreview({ botId, file }: { botId: string; file: BotCreative }) {
+export function CreativePreview({ botId, file }: { botId: string; file: BotCreative }) {
   const [url, setUrl] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
   useEffect(() => {

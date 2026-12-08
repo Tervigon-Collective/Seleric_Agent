@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { BotRun, Ledger, LedgerDecision, Proposal } from "../api/bots";
 import type { PlanView } from "../api/monitoring";
 import type { Feed, NotificationItem } from "../api/notifications";
-import { adviceItems, alertCampaign, changesToDecide, openCritical, withdrawnToday } from "../stores/decisions";
+import { adviceItems, alertCampaign, changesToDecide, decideGroups, openCritical, withdrawnToday } from "../stores/decisions";
 import { approvable, splitLead, squash, takenChanges } from "../stores/ledger";
 
 const NOW = Date.parse("2026-12-05T10:00:00Z");
@@ -59,11 +59,26 @@ describe("Decide (D-278): only changes a named person can run on Meta", () => {
 });
 
 describe("Did it work", () => {
-  it("follows taken changes until their 72 h reading, newest first", () => {
-    const t = (id: string, at: string, checkpoints: number[]) => dec(id, { state: "taken", taken_at: at, checkpoints });
-    const l = ledger([t("old", "2026-12-01T09:00:00Z", []), t("done", "2026-12-03T10:00:00Z", [3, 24, 72]),
-      t("a", "2026-12-05T08:00:00Z", []), t("b", "2026-12-04T12:00:00Z", [3, 24])]);
-    expect(takenChanges(l, NOW).map((d) => d.decision_id)).toEqual(["a", "b"]);
+  it("follows real changes from the last 4 days, the newest per campaign; ads switching off/on are not followed", () => {
+    const t = (id: string, at: string, over: Partial<LedgerDecision> = {}) => dec(id, { state: "taken", taken_at: at, ...over });
+    const l = ledger([t("old", "2026-12-01T09:00:00Z"), t("done", "2026-12-03T10:00:00Z", { checkpoints: [3, 24, 72] }),
+      t("a", "2026-12-05T08:00:00Z"), t("b", "2026-12-04T12:00:00Z", { checkpoints: [3, 24] }),
+      t("a_before", "2026-12-04T08:00:00Z", { campaign_key: "id=a" }),
+      t("ads_off", "2026-12-05T09:00:00Z", { change: "pause", events: [{ at: "2026-12-05T09:00:00Z", text: "**Stopped delivering**", delivery: true }] })]);
+    expect(takenChanges(l, NOW).map((d) => d.decision_id)).toEqual(["a", "b", "done"]);
+  });
+
+  it("puts every bot's option for one campaign in one Decide entry, disagreements first", () => {
+    const src = (bot: string) => ({ run_id: `r_${bot}`, bot_id: bot, index: 0, proposal: { entity: "CAT", field: "daily budget", current: 3600, proposed: 2500, condition: "", reason: "r" } });
+    const ce = dec("ce", { campaign_key: "id=9", campaign_name: "CAT", before_value: 3600, after_value: 2500, source: src("bot_ce"), live: { state: "open" } });
+    const other = dec("other", { source: src("bot_ce"), live: { state: "open" } });
+    const filed = { request_id: "lar_m", bot_run_id: null, status: "previewed" as const, summary: "Restore CAT", reason: "SOP 02", change: null,
+      calls: [], target: { campaign_key: "id=9", change: "budget" as const, after: 3000 }, approved_by: null, result: null,
+      created_at: "2026-12-05T09:30:00Z", expires_at: "2026-12-06T00:00:00Z" };
+    const launch = { ...filed, request_id: "lar_new", summary: "Launch Boots", target: null };
+    const g = decideGroups(ledger([other, ce]), { bot_m: [filed, launch] });
+    expect(g.map((x) => [x.key, x.options.length])).toEqual([["id=9", 2], ["id=other", 1], ["filed:lar_new", 1]]);
+    expect(g[0].name).toBe("CAT");
   });
 });
 

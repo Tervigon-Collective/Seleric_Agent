@@ -28,6 +28,8 @@ IST = ZoneInfo("Asia/Kolkata")
 CHECKPOINTS_H = (3, 24, 72)
 STALE_AFTER = timedelta(hours=24)  # a recommendation no brief has repeated for this long is dropped
 SAME_CHANGE = timedelta(minutes=45)  # an approval and the watch seeing its result are one decision
+ORDERS_LAG = timedelta(minutes=90)  # D-280: orders reach the data 40–95 min after their hour; read no sooner
+ORDERS_WAIT = timedelta(hours=3)  # ...and wait this long past its hours for their orders before saying pending
 VERB = {"cut": "Cut", "raise": "Raise", "pause": "Pause", "resume": "Restart", "launch": "Launch"}
 
 
@@ -60,17 +62,18 @@ def title(d: dict[str, Any]) -> str:
     return f"Decision · {what}"
 
 
-def _event(conn: Connection, decision_id: str, line: str, now: datetime, **sets: Any) -> None:
+def _event(conn: Connection, decision_id: str, line: str, now: datetime, extra: dict[str, Any] | None = None,
+           **sets: Any) -> None:
     cols = "".join(f", {k} = :{k}" for k in sets)
     conn.execute(text(f"""UPDATE bots.decisions SET events = events || CAST(:e AS jsonb), updated_at = :now{cols}
                           WHERE decision_id = :d"""),
-                 {"e": json.dumps([{"at": now.isoformat(), "text": line, "posted": False}]), "now": now, "d": decision_id,
-                  **sets})
+                 {"e": json.dumps([{"at": now.isoformat(), "text": line, "posted": False, **(extra or {})}]), "now": now,
+                  "d": decision_id, **sets})
 
 
 def _new(conn: Connection, *, brand_id: int, key: str, name: str, change: str, state: str, now: datetime,
          before: float | None = None, after: float | None = None, taken_by: str | None = None,
-         recommended: list[dict[str, Any]] | None = None, line: str) -> str:
+         recommended: list[dict[str, Any]] | None = None, line: str, extra: dict[str, Any] | None = None) -> str:
     did = f"dec_{uuid.uuid4().hex[:12]}"
     conn.execute(text("""INSERT INTO bots.decisions(decision_id, brand_id, campaign_key, campaign_name, change, state,
                                                     before_value, after_value, recommended_by, taken_by, taken_at, events,
@@ -78,7 +81,7 @@ def _new(conn: Connection, *, brand_id: int, key: str, name: str, change: str, s
                          VALUES (:d, :b, :k, :n, :c, :s, :bv, :av, CAST(:r AS jsonb), :tb, :ta, CAST(:e AS jsonb), :now, :now)"""),
                  {"d": did, "b": brand_id, "k": key, "n": name, "c": change, "s": state, "bv": before, "av": after,
                   "r": json.dumps(recommended or []), "tb": taken_by, "ta": now if state == "taken" else None,
-                  "e": json.dumps([{"at": now.isoformat(), "text": line, "posted": False}]), "now": now})
+                  "e": json.dumps([{"at": now.isoformat(), "text": line, "posted": False, **(extra or {})}]), "now": now})
     return did
 
 
@@ -106,6 +109,8 @@ def recommend(conn: Connection, *, brand_id: int, bot_name: str, run_id: str, re
         row = conn.execute(text("""SELECT decision_id, after_value, recommended_by FROM bots.decisions
                                    WHERE brand_id = :b AND campaign_key = :k AND change = :c AND state = 'recommended'"""),
                            {"b": brand_id, "k": key, "c": change}).mappings().first()
+        if row is None and rejected_today(conn, brand_id, key, change, now):
+            continue
         value = f" {_rs(cur)} → {_rs(new)} a day" if cur is not None and new is not None and change != "pause" else ""
         why = f" Why: {said['reason']}" if said["reason"] else ""
         if row is None:
@@ -126,11 +131,39 @@ def recommend(conn: Connection, *, brand_id: int, bot_name: str, run_id: str, re
     return opened
 
 
+def rejected_today(conn: Connection, brand_id: int, key: str, change: str, now: datetime) -> bool:
+    """A person rejected this kind of change to this campaign today (IST): briefs do not reopen it until tomorrow."""
+    day = now.astimezone(IST).replace(hour=0, minute=0, second=0, microsecond=0)
+    return conn.execute(text("""SELECT 1 FROM bots.decisions WHERE brand_id = :b AND campaign_key = :k AND change = :c
+                                  AND state = 'dropped' AND updated_at >= :day
+                                  AND EXISTS (SELECT 1 FROM jsonb_array_elements(events) e
+                                              WHERE e ? 'rejected_by' AND (e->>'at')::timestamptz >= :day) LIMIT 1"""),
+                        {"b": brand_id, "k": key, "c": change, "day": day}).first() is not None
+
+
+def reject(conn: Connection, decision_id: str, approver: str, now: datetime | None = None) -> dict[str, Any]:
+    """D-278: a named person turns an open recommendation down; it is dropped and stays down for the rest of the day."""
+    now = now or datetime.now(UTC)
+    row = conn.execute(text("SELECT state FROM bots.decisions WHERE decision_id = :d FOR UPDATE"), {"d": decision_id}).first()
+    if row is None:
+        raise LookupError(decision_id)
+    if row[0] != "recommended":
+        return {"decision_id": decision_id, "state": row[0], "already": True}
+    line = f"**Rejected** by {approver} at {_hm(now)} IST. Briefs will not reopen it today."
+    conn.execute(text("""UPDATE bots.decisions SET events = events || CAST(:e AS jsonb), state = 'dropped', updated_at = :now
+                         WHERE decision_id = :d"""),
+                 {"e": json.dumps([{"at": now.isoformat(), "text": line, "posted": False, "rejected_by": approver}]),
+                  "now": now, "d": decision_id})
+    return {"decision_id": decision_id, "state": "dropped"}
+
+
 # ---------------------------------------------------------------- taken (approval, or seen on Meta)
 
 def taken(conn: Connection, *, brand_id: int, key: str, name: str, change: str, by: str, line: str,
-          before: float | None = None, after: float | None = None, now: datetime | None = None) -> str:
-    """Mark the open recommendation for this change as taken, or open a taken decision; one change is recorded once."""
+          before: float | None = None, after: float | None = None, now: datetime | None = None,
+          extra: dict[str, Any] | None = None) -> str:
+    """Mark the open recommendation for this change as taken, or open a taken decision; one change is recorded once.
+    ``extra`` goes on the event that records it (D-280: ``delivery`` marks ads switching off/on, not a decision)."""
     now = now or datetime.now(UTC)
     recent = conn.execute(text("""SELECT decision_id FROM bots.decisions WHERE brand_id = :b AND campaign_key = :k
                                    AND change = :c AND state = 'taken' AND taken_at > :since LIMIT 1"""),
@@ -141,10 +174,10 @@ def taken(conn: Connection, *, brand_id: int, key: str, name: str, change: str, 
                                   AND change = :c AND state = 'recommended'"""),
                          {"b": brand_id, "k": key, "c": change}).scalar()
     if open_:
-        _event(conn, open_, line, now, state="taken", taken_by=by, taken_at=now, after_value=after)
+        _event(conn, open_, line, now, extra, state="taken", taken_by=by, taken_at=now, after_value=after)
         return open_
     return _new(conn, brand_id=brand_id, key=key, name=name, change=change, state="taken", now=now, before=before,
-                after=after, taken_by=by, line=line)
+                after=after, taken_by=by, line=line, extra=extra)
 
 
 def observe(conn: Connection, *, brand_id: int, tool: str, before: dict[str, Any], after: dict[str, Any],
@@ -155,6 +188,7 @@ def observe(conn: Connection, *, brand_id: int, tool: str, before: dict[str, Any
     if tool == live_state.ADS:  # the ads read names ads; the decision names the campaign
         names = (live_state.latest(conn, brand_id).get(live_state.CAMPAIGNS) or {}).get("names") or {}
     found: list[tuple[str, str, float | None, float | None, str]] = []  # key, change, before, after, line
+    delivery = tool == live_state.ADS  # ads switching off/on: shown on the campaign, not followed as a decision
     if tool == live_state.CAMPAIGNS:
         for key in set(before) | set(after):
             b, a = before.get(key), after.get(key)
@@ -178,7 +212,7 @@ def observe(conn: Connection, *, brand_id: int, tool: str, before: dict[str, Any
             found.append((f"id={cid}", "resume", None, None, f"**Delivering again**: an ad was switched on ({seen})."))
     for key, change, old, new, line in found:
         taken(conn, brand_id=brand_id, key=key, name=names.get(key, ""), change=change, by="Meta (Ads Manager or API)",
-              line=line, before=old, after=new, now=now)
+              line=line, before=old, after=new, now=now, extra={"delivery": True} if delivery else None)
     return len(found)
 
 
@@ -209,14 +243,16 @@ def drop_overtaken(conn: Connection, now: datetime | None = None) -> int:
 
 
 def due(conn: Connection, now: datetime | None = None) -> list[dict[str, Any]]:
-    """Taken decisions with a follow-up reading due, oldest first."""
+    """Taken decisions with a follow-up reading due, oldest first. Ads switching off/on are not followed (D-280)."""
     now = now or datetime.now(UTC)
     rows = [dict(r) for r in conn.execute(text("""SELECT * FROM bots.decisions WHERE state = 'taken'
-                                                   AND taken_at > :since ORDER BY taken_at"""),
+                                                   AND taken_at > :since AND NOT events @> '[{"delivery": true}]'
+                                                   ORDER BY taken_at"""),
                                           {"since": now - timedelta(hours=max(CHECKPOINTS_H) + 24)}).mappings()]
     out = []
     for d in rows:
-        hours = next((h for h in CHECKPOINTS_H if h not in d["checkpoints"] and d["taken_at"] + timedelta(hours=h) <= now),
+        hours = next((h for h in CHECKPOINTS_H if h not in d["checkpoints"]
+                      and d["taken_at"] + timedelta(hours=h) + ORDERS_LAG <= now),
                      None)
         if hours is not None:
             out.append({**d, "hours": hours})
@@ -234,9 +270,17 @@ def hour_slots(start: datetime, end: datetime) -> list[tuple[str, int]]:
     return out
 
 
+# D-280: what orders against the usual mean for each change. A raise or restart should bring more; a cut works when
+# orders hold; a pause (the campaign's own orders go to zero) and a launch (no usual) get no verdict.
+VERDICT = {"raise": {"above": "working", "below": "not_working", "in line": "no_change"},
+           "resume": {"above": "working", "below": "not_working", "in line": "no_change"},
+           "cut": {"above": "working", "below": "not_working", "in line": "working"}}
+
+
 def reading(d: dict[str, Any], series: dict[tuple[str, int], dict[str, float]], slots: list[tuple[str, int]],
-            orders_through: tuple[str, int] | None) -> str:
-    """One follow-up line: the hours since the decision against the same hours of the 7 days before it."""
+            orders_through: tuple[str, int] | None) -> tuple[str, str | None, bool]:
+    """One follow-up: (line, verdict, orders complete). The hours since the decision against the same hours of the 7
+    days before it; the verdict (working / not_working / no_change, or None) reads orders only once they are in."""
     def total(shift: int) -> dict[str, float]:
         out = {k: 0.0 for k in ("spend", "clicks", "impressions", "orders", "sales")}
         for day, hour in slots:
@@ -256,16 +300,18 @@ def reading(d: dict[str, Any], series: dict[tuple[str, int], dict[str, float]], 
               + ("" if d["change"] == "launch" else f"; orders {tracking.poisson_read(now['orders'], usual['orders'])}"))]
     if now["impressions"] == 0:
         parts.append("**it delivered nothing in these hours**")
-    return f"**{d['hours']} h follow-up** ({span}): " + "; ".join(parts) + "."
+    side = None if pending else tracking.poisson_side(now["orders"], usual["orders"])[0]
+    verdict = VERDICT.get(d["change"], {}).get(side) if side else None
+    return f"**{d['hours']} h follow-up** ({span}): " + "; ".join(parts) + ".", verdict, not pending
 
 
-async def measure(mcp: Any, d: dict[str, Any], account: str, now: datetime | None = None) -> str:
+async def measure(mcp: Any, d: dict[str, Any], account: str, now: datetime | None = None) -> tuple[str, str | None, bool]:
     """Read Meta (spend, clicks) and Shopify (orders, sales credited to the campaign) and write the follow-up line."""
     now = now or datetime.now(UTC)
     # the h whole hours after the change's own hour, even when this reading runs late
     slots = hour_slots(d["taken_at"], min(now, d["taken_at"] + timedelta(hours=d["hours"] + 1)))
     if not slots:
-        return f"**{d['hours']} h follow-up**: no complete hour since the change yet."
+        return f"**{d['hours']} h follow-up**: no complete hour since the change yet.", None, True
     since = (datetime.fromisoformat(slots[0][0]) - timedelta(days=7)).date().isoformat()
     until = slots[-1][0]
     cid = live_state.campaign_id(d["campaign_key"]) or ""
@@ -297,9 +343,10 @@ async def measure(mcp: Any, d: dict[str, Any], account: str, now: datetime | Non
     return reading(d, series, slots, through)
 
 
-def record_checkpoint(conn: Connection, decision_id: str, hours: int, line: str, now: datetime | None = None) -> None:
+def record_checkpoint(conn: Connection, decision_id: str, hours: int, line: str, now: datetime | None = None,
+                      verdict: str | None = None) -> None:
     now = now or datetime.now(UTC)
-    _event(conn, decision_id, line, now)
+    _event(conn, decision_id, line, now, {"checkpoint": hours, "verdict": verdict})
     conn.execute(text("UPDATE bots.decisions SET checkpoints = checkpoints || CAST(:h AS jsonb) WHERE decision_id = :d"),
                  {"h": json.dumps([hours]), "d": decision_id})
 

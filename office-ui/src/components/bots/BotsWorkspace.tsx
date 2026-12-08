@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { cn } from "cn";
 import { BotsOverview } from "../marketing/BotsOverview";
-import { BotHealth, card, countKinds, HourGrid, KIND as RUN_KIND, KindLegend, kindOf, PageHeader, ranToday, type RunKind } from "../marketing/parts";
-import { AlertIcon, BotIcon, ChevronLeftIcon, MessageIcon, PlayIcon, PlusIcon, SettingsIcon, XIcon } from "../icons";
+import { BotHealth, card, countKinds, HourGrid, KIND as RUN_KIND, KindLegend, kindOf, PageHeader, ranToday, recipients, scheduleLine, type RunKind } from "../marketing/parts";
+import { AlertIcon, ChevronLeftIcon, MessageIcon, PlayIcon, SettingsIcon, XIcon } from "../icons";
 import { askSeleric } from "../ops/investigate";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -11,7 +11,6 @@ import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { Switch } from "@/components/ui/switch";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
-import { useIsMobile } from "@/hooks/use-mobile";
 import { SafeContent } from "../SafeContent";
 import type { AnswerCheck, BotActivity, BotRun, BotTemplate, EdaCheck, Proposal } from "../../api/bots";
 import { approvableFromReport, inboxGroups, POLL_MS, stillOpen, useBotsStore } from "../../stores/bots";
@@ -183,32 +182,8 @@ function Pill({ tone, children }: { tone: string; children: ReactNode }) {
   return <span className={cn("inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-bold whitespace-nowrap", tone)}>{children}</span>;
 }
 
-/** Status dot: red when it needs a person, brand when the run said something, grey otherwise. */
-function Dot({ tone = "brand" }: { tone?: "brand" | "signal" | "muted" }) {
-  return <span aria-hidden className={cn("mt-1.5 block size-2 shrink-0 rounded-full",
-    tone === "signal" ? "bg-[var(--signal)]" : tone === "muted" ? "bg-muted-foreground/50" : "bg-[var(--brand)]")} />;
-}
-
-const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 /** A run in the list: what the bot concluded, then when, why it ran and how many recommendations it made. */
-function RunRow({ run, selected, onOpen, verdict = false, replaced = false }: { run: BotRun; selected: boolean; onOpen: () => void; verdict?: boolean; replaced?: boolean }) {
-  const recs = run.report?.proposals?.length ?? 0;
-  const meta = [stamp(run.created_at), KIND_LABEL[run.trigger_kind] ?? run.trigger_kind, verdict && (replaced ? "Replaced by a later brief" : verdictOf(run).label), recs > 0 && plural(recs, "recommendation")];
-  return (
-    <li>
-      <Button variant="ghost" onClick={onOpen} aria-current={selected || undefined}
-        className={cn("grid h-auto w-full grid-cols-[8px_minmax(0,1fr)] items-start gap-2.5 rounded-lg border border-transparent px-3 py-2.5 text-left font-normal whitespace-normal pointer-coarse:py-3.5",
-          selected && "border-[var(--brand-soft-line)] bg-[var(--brand-soft)] hover:bg-[var(--brand-soft)]")}>
-        <Dot tone={run.outcome === "action_needed" && !run.dismissed_at && !replaced ? "signal" : run.outcome && !replaced ? "brand" : "muted"} />
-        <span className="min-w-0">
-          <span className="line-clamp-2 text-[13.5px] font-semibold">{runLine(run)}</span>
-          <span className="block truncate text-xs text-muted-foreground tabular-nums">{meta.filter(Boolean).join(" · ")}</span>
-        </span>
-      </Button>
-    </li>
-  );
-}
 
 
 
@@ -226,7 +201,7 @@ const defaultTemplate = (templates: BotTemplate[]) =>
   templates.find((t) => t.template === "marketing") ?? templates[0];
 
 /** Prefills from the chosen template; Create sends name, goal and role in one shot. */
-function NewBotDialog({ open, onOpenChange, templates }: {
+export function NewBotDialog({ open, onOpenChange, templates }: {
   open: boolean; onOpenChange: (open: boolean) => void; templates: BotTemplate[];
 }) {
   const create = useBotsStore((s) => s.create);
@@ -299,83 +274,76 @@ function NewBotDialog({ open, onOpenChange, templates }: {
   );
 }
 
-/** The bot picker and the open bot's controls. Each bot shows how many of its briefs wait on Today. */
-function BotBar({ onSwitch, onSettings }: { onSwitch: (id: string) => void; onSettings: () => void }) {
-  const bots = useBotsStore((s) => s.bots);
-  const selectedId = useBotsStore((s) => s.selectedId);
-  const inbox = useBotsStore((s) => s.inbox);
+/** The open bot's controls: on or paused, settings, and a run now (outside the schedule and its daily limit). */
+function BotActions({ onSettings }: { onSettings: () => void }) {
   const bot = useBotsStore((s) => s.bot);
   const save = useBotsStore((s) => s.save);
-  const templates = useBotsStore((s) => s.templates);
   const runNow = useBotsStore((s) => s.runNow);
   const busy = useBotsStore((s) => s.busy);
-  const [creating, setCreating] = useState(false);
   const running = useBotRuns().some(live);
-  const needs = (botId: string) => inboxGroups(inbox.filter((r) => r.bot_id === botId)).decide.length;
+  if (!bot) return null;
   return (
-    <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3">
-      <nav aria-label="Bot list" className="flex flex-wrap items-center gap-1.5">
-        {bots.map((b) => {
-          const n = needs(b.bot_id);
-          return (
-            <Button key={b.bot_id} variant="outline" size="sm" aria-current={selectedId === b.bot_id ? "page" : undefined}
-              className={cn("gap-1.5 font-normal pointer-coarse:h-11", selectedId === b.bot_id && "border-foreground bg-accent font-medium")}
-              onClick={() => onSwitch(b.bot_id)}>
-              <BotIcon aria-hidden className="size-3.5 text-muted-foreground" />{b.name}
-              {!b.enabled && <span className="text-xs text-muted-foreground">Paused</span>}
-              {n > 0 && <span className="tabular-nums text-xs text-[var(--danger)]" aria-label={`${n} waiting on Today`}>{n}</span>}
-            </Button>
-          );
-        })}
-        {templates.length > 0 && <Button variant="ghost" size="sm" className="text-muted-foreground pointer-coarse:h-11" disabled={busy} onClick={() => setCreating(true)}><PlusIcon />New bot</Button>}
-        {!bots.length && <span className="text-sm text-muted-foreground">No bots yet.</span>}
-      </nav>
-      {bot && (
-        <div className="flex flex-wrap items-center gap-2">
-          <label className="flex items-center gap-1.5 text-sm text-muted-foreground pointer-coarse:min-h-11">
-            <Switch checked={bot.enabled} onCheckedChange={(v) => void save({ enabled: v })} aria-label="Bot on" />{bot.enabled ? "On" : "Paused"}
-          </label>
-          <Button variant="outline" className="pointer-coarse:h-11" disabled={busy || !bot.enabled || running} onClick={() => void runNow()} aria-busy={running || undefined}>
-            <PlayIcon />{running ? "Running…" : "Run now"}
-          </Button>
-          <Button variant="outline" className="pointer-coarse:h-11" aria-label="Bot settings" onClick={onSettings}><SettingsIcon />Settings</Button>
-        </div>
-      )}
-      {templates.length > 0 && <NewBotDialog open={creating} onOpenChange={setCreating} templates={templates} />}
-    </div>
+    <>
+      <label className="flex items-center gap-1.5 text-sm text-muted-foreground pointer-coarse:min-h-11">
+        <Switch checked={bot.enabled} onCheckedChange={(v) => void save({ enabled: v })} aria-label="Bot on" />{bot.enabled ? "On" : "Paused"}
+      </label>
+      <Button variant="outline" className="pointer-coarse:h-11" aria-label="Bot settings" onClick={onSettings}><SettingsIcon />Settings</Button>
+      <Button className="pointer-coarse:h-11" disabled={busy || !bot.enabled || running} onClick={() => void runNow()} aria-busy={running || undefined}>
+        <PlayIcon />{running ? "Running…" : "Run now"}
+      </Button>
+    </>
   );
 }
 
-/** Every run of the open bot, newest first. Skipped runs (nothing to say) are counted, not listed. */
-function RunsList({ current, onOpen, className }: { current: string | null; onOpen: (runId: string) => void; className?: string }) {
+type RunFilter = RunKind | "all";
+
+/** The open bot's runs, newest first, one row each; flagged ones first by default. */
+function RunsTable({ onOpen }: { onOpen: (runId: string) => void }) {
   const inbox = useBotRuns();
   const days = useBotsStore((s) => s.inboxDays);
   const loadInbox = useBotsStore((s) => s.loadInbox);
-  const [only, setOnly] = useState<RunKind | "all">("all");
   const g = useMemo(() => inboxGroups(inbox), [inbox]);
   const counts = useMemo(() => countKinds(inbox), [inbox]);
-  const runs = only === "all" ? g.shown : inbox.filter((r) => kindOf(r) === only);
-  const chips = (["all", "flag", "calm", "unv", "fail", "skip"] as const).filter((k) => k === "all" || counts[k] > 0);
+  const [only, setOnly] = useState<RunFilter | null>(null);
+  const filter: RunFilter = only ?? (counts.flag > 0 ? "flag" : "all");
+  const runs = filter === "all" ? inbox : inbox.filter((r) => kindOf(r) === filter);
+  const chips = (["flag", "calm", "unv", "fail", "skip", "all"] as const).filter((k) => k === "all" || k === "flag" || counts[k] > 0);
   return (
-    <section aria-label="Bot runs" className={className}>
-      <h2 className="m-0 mb-1.5 px-3 text-xs font-semibold text-muted-foreground">Runs {days === 1 ? "today" : `in the last ${days} days`} <span className="tabular-nums">{g.shown.length}</span></h2>
-      {chips.length > 2 && (
-        <div role="group" aria-label="Show runs" className="mb-2 flex flex-wrap gap-1 px-2">
-          {chips.map((k) => (
-            <Button key={k} size="sm" variant="ghost" aria-pressed={only === k} onClick={() => setOnly(k)}
-              className={cn("h-7 rounded-full px-2.5 text-xs font-normal text-muted-foreground", only === k && "bg-accent font-medium text-foreground")}>
-              {k === "all" ? "All" : RUN_KIND[k].label} <span className="tabular-nums">{k === "all" ? g.shown.length : counts[k]}</span>
-            </Button>
-          ))}
-        </div>
-      )}
-      <ul className="m-0 flex list-none flex-col gap-0.5 p-0">
-        {runs.map((r) => <RunRow key={r.run_id} run={r} verdict replaced={g.older.includes(r)} selected={r.run_id === current} onOpen={() => onOpen(r.run_id)} />)}
-      </ul>
-      {!inbox.length && <p className="m-0 px-3 py-2 text-sm text-muted-foreground">No runs {days === 1 ? "today" : `in the last ${days} days`} yet.</p>}
-      <div className="mt-2 flex flex-wrap">
-        {days === 1 && <Button variant="ghost" size="sm" className="text-muted-foreground pointer-coarse:h-11" onClick={() => void loadInbox(7)}>Show the last 7 days</Button>}
+    <section aria-label="Bot runs">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+        <h2 className="m-0 text-[15px] font-semibold">Runs {days === 1 ? "today" : `in the last ${days} days`}</h2>
+        {days === 1 && <Button variant="ghost" size="sm" className="text-muted-foreground" onClick={() => void loadInbox(7)}>Show the last 7 days</Button>}
       </div>
+      <div role="group" aria-label="Show runs" className="mb-3 inline-flex flex-wrap rounded-lg bg-muted p-1">
+        {chips.map((k) => (
+          <Button key={k} size="sm" variant="ghost" aria-pressed={filter === k} onClick={() => setOnly(k)}
+            className={cn("h-8 rounded-md px-3 font-normal text-muted-foreground hover:bg-transparent", filter === k && "bg-card font-medium text-foreground shadow-sm hover:bg-card")}>
+            {k === "all" ? "All" : RUN_KIND[k].label} <span className="tabular-nums text-muted-foreground">{k === "all" ? inbox.length : counts[k]}</span>
+          </Button>
+        ))}
+      </div>
+      {runs.length === 0 ? <p className={cn(card, "m-0 px-[22px] py-5 text-[13.5px] text-muted-foreground")}>No runs here yet.</p> : (
+        <ul className={cn(card, "m-0 list-none overflow-hidden p-0")}>
+          {runs.map((r) => {
+            const k = kindOf(r);
+            const replaced = g.older.includes(r);
+            return (
+              <li key={r.run_id} className="border-t first:border-t-0">
+                <Button variant="ghost" onClick={() => onOpen(r.run_id)} disabled={k === "skip"}
+                  className="grid h-auto w-full grid-cols-[52px_130px_110px_minmax(0,1fr)] items-start gap-3 rounded-none px-[22px] py-3 text-left font-normal whitespace-normal disabled:opacity-100 max-md:grid-cols-[48px_minmax(0,1fr)] max-md:px-4">
+                  <span className="text-[13px] text-muted-foreground tabular-nums">{stamp(r.created_at)}</span>
+                  <span className="flex items-center gap-2 text-[13px] max-md:hidden"><i aria-hidden className={cn("size-2 rounded-[2px]", RUN_KIND[k].fill)} />{RUN_KIND[k].label}</span>
+                  <span className="text-[12.5px] text-muted-foreground max-md:hidden">{KIND_LABEL[r.trigger_kind] ?? r.trigger_kind}</span>
+                  <span className="min-w-0 text-[13.5px]">
+                    {k === "skip" ? <span className="text-muted-foreground">Skipped: the daily run limit was reached.</span> : runLine(r)}
+                    {(replaced || r.dismissed_at) && <span className="ml-2 text-xs text-muted-foreground">{replaced ? "Replaced by a later brief" : "Dismissed"}</span>}
+                  </span>
+                </Button>
+              </li>
+            );
+          })}
+        </ul>
+      )}
     </section>
   );
 }
@@ -626,7 +594,6 @@ export function BotsPanel() {
   const error = useBotsStore((s) => s.error);
   const selectedId = useBotsStore((s) => s.selectedId);
   const select = useBotsStore((s) => s.select);
-  const narrow = useIsMobile(768);
   const [sel, setSel] = useState<string | null>(urlRun);
   const [settings, setSettings] = useState<SectionKey | null>(urlSettings);
 
@@ -640,53 +607,55 @@ export function BotsPanel() {
   }, [loadList, loadInbox, refresh]);
 
   const mine = useBotRuns();
-  const shown = useMemo(() => inboxGroups(mine).shown, [mine]);
   // Older links name a proposal as run_id:n; the run is what opens.
   const selRun = sel?.split(":")[0];
-  // Phones open the list first; wider screens show the newest run straight away.
-  const item = mine.find((r) => r.run_id === selRun) ?? (narrow ? undefined : shown[0] ?? mine[0]);
+  const item = mine.find((r) => r.run_id === selRun);
 
   // A link to another bot's run (?run=) opens that bot.
   const linked = selRun ? inbox.find((r) => r.run_id === selRun)?.bot_id : undefined;
   useEffect(() => { if (linked && linked !== useBotsStore.getState().selectedId) void select(linked); }, [linked, select]);
-  const switchBot = (id: string) => { setSel(null); writeUrlRun(null, false); void select(id); };
+  const openBot = (id: string) => { setSel(null); writeUrlRun(null, false); void select(id); };
 
-  const open = (runId: string) => { setSel(runId); writeUrlRun(runId, narrow); };
+  const open = (runId: string) => { setSel(runId); writeUrlRun(runId, true); };
   const back = () => { if (history.state?.bots === "run") history.back(); else { setSel(null); writeUrlRun(null, false); } };
   const openSettings = (s: SectionKey) => { writeUrl("settings", s, settings === null); setSettings(s); };
   const closeSettings = () => { if (history.state?.bots === "settings") history.back(); else { writeUrl("settings", null, false); setSettings(null); } };
+  const toOverview = () => { setSel(null); writeUrlRun(null, false); void select(null); };
 
-  const detailOnly = narrow && !!item;
-  if (!selectedId && !selRun) return <BotsOverview onOpen={switchBot} />;
+  if (!selectedId && !selRun) {
+    return <BotsOverview onOpen={openBot} onSettings={(id) => { void select(id); openSettings("goal"); }} />;
+  }
+  const listed = useBotsStore.getState().bots.find((b) => b.bot_id === selectedId);
+  const full = bot && { ...bot, next_run_at: bot.next_run_at ?? listed?.next_run_at ?? null };
+  const today = ranToday(mine);
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-3">
+    <div className="flex min-h-0 flex-1 flex-col gap-4">
       {error && <p role="alert" className="m-0 shrink-0 rounded-md bg-[var(--danger-soft)] px-4 py-2 text-sm text-destructive">{error}</p>}
       {bot && settings ? <BotSettingsPage bot={bot} section={settings} onSection={openSettings} onBack={closeSettings}
-        onDeleted={() => { writeUrl("settings", null, false); setSettings(null); }} /> : <>
-        <div className={cn("shrink-0", detailOnly && "hidden")}>
-          <PageHeader title={bot?.name ?? "Bot"} crumb={{ label: "All bots", onClick: () => { setSel(null); writeUrlRun(null, false); void select(null); } }} />
-          {bot && (
-            <div className={cn(card, "mb-4 p-5")}>
-              <BotHealth bot={{ ...bot, next_run_at: bot.next_run_at ?? useBotsStore.getState().bots.find((b) => b.bot_id === bot.bot_id)?.next_run_at ?? null }} runs={ranToday(mine)} className="mb-4" />
-              <HourGrid runs={ranToday(mine)} tall />
-              <KindLegend runs={ranToday(mine)} />
-            </div>
-          )}
-          <BotBar onSwitch={switchBot} onSettings={() => openSettings("goal")} />
-        </div>
+        onDeleted={() => { writeUrl("settings", null, false); setSettings(null); }} /> : (
         <BotProposalsProvider botId={selectedId}>
-          {/* Fill the viewport under the Monitoring chrome — no 40rem cap (that left a blank band under the panes). */}
-          <div className="grid min-h-0 min-w-0 flex-1 items-stretch gap-4 md:h-[calc(100dvh-7rem)] md:grid-cols-[minmax(280px,0.34fr)_minmax(0,1fr)]">
-            <RunsList current={item?.run_id ?? null} onOpen={open} className={cn("min-h-0 min-w-0 overflow-x-hidden md:-mx-2 md:overflow-y-auto md:overscroll-contain", detailOnly && "hidden")} />
-            <section aria-label="Run" className={cn("@container/detail min-h-0 min-w-0 overflow-x-hidden rounded-lg border bg-card md:overflow-y-auto md:overscroll-contain", narrow && !item && "hidden")}>
+          {item ? <>
+            <PageHeader title={runLine(item)} crumb={{ label: bot?.name ?? "Bot", onClick: back }}
+              sub={`${stamp(item.created_at)} · ${KIND_LABEL[item.trigger_kind] ?? item.trigger_kind}`} />
+            <section aria-label="Run" className={cn(card, "@container/detail min-w-0 overflow-hidden")}>
               {selectedId && <PendingChanges botId={selectedId} />}
-              {item
-                ? <RunDetail key={item.run_id} run={item} onAsk={() => void askSeleric(`${item.bot_name ?? "Bot"} · ${runLine(item)}`, askPrompt(item))} onBack={narrow ? back : undefined} />
-                : <p className="m-0 p-8 text-sm text-muted-foreground">{selectedId ? "No runs to show yet. Press Run now, or the bot reports on its next trigger." : "Create a bot with New bot. You set its goal first."}</p>}
+              <RunDetail key={item.run_id} run={item} onAsk={() => void askSeleric(`${item.bot_name ?? "Bot"} · ${runLine(item)}`, askPrompt(item))} />
             </section>
-          </div>
+          </> : <>
+            <PageHeader title={bot?.name ?? listed?.name ?? "Bot"} crumb={{ label: "Bots", onClick: toOverview }}
+              sub={full ? [scheduleLine(full), recipients(full).length ? `email to ${recipients(full).length}` : "in the app"].join(" · ") : undefined}
+              actions={<BotActions onSettings={() => openSettings("goal")} />} />
+            {full && <BotHealth bot={full} runs={today} />}
+            <div className={cn(card, "px-[22px] pt-4 pb-4 max-md:px-4")}>
+              <div className="mb-2 flex justify-between text-[12.5px] text-muted-foreground"><span>Today by hour</span><span className="tabular-nums">{today.length} runs</span></div>
+              <HourGrid runs={today} tall />
+              <KindLegend runs={today} />
+            </div>
+            {selectedId && <div className={cn(card, "overflow-hidden empty:hidden")}><PendingChanges botId={selectedId} /></div>}
+            <RunsTable onOpen={open} />
+          </>}
         </BotProposalsProvider>
-      </>}
+      )}
     </div>
   );
 }

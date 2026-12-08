@@ -9,7 +9,7 @@ import { cn } from "cn";
 import { useConversationStore } from "../stores/conversation";
 import { useMonitoringStore } from "../stores/monitoring";
 import { useBotsStore } from "../stores/bots";
-import { useChanges } from "../stores/decisions";
+import { useDecideCount } from "../stores/decisions";
 import { useLedgerStore } from "../stores/ledger";
 import { useNotificationsStore } from "../stores/notifications";
 import { useShellStore, type Workspace } from "../stores/shell";
@@ -116,7 +116,7 @@ export function AppFrame({ workspace, sidebarLabel, toggleLabel, sidebarBody, he
   useEffect(() => useNotificationsStore.getState().startPolling(), []);
   useEffect(() => { if (!useBotsStore.getState().inbox.length) void useBotsStore.getState().loadInbox(); }, []);
   useEffect(() => { if (!useLedgerStore.getState().ledger) void useLedgerStore.getState().load(); }, []);
-  const waiting = useChanges().length;
+  const waiting = useDecideCount();
   const opsPage = useShellStore((s) => s.opsPage);
   const onOps = (page: "dashboard" | "campaigns" | "bots") => workspace === "ops" && (
     page === "campaigns" ? opsPage === "campaigns" || opsPage === "notifications"
@@ -167,6 +167,7 @@ export function AppFrame({ workspace, sidebarLabel, toggleLabel, sidebarBody, he
               badge={waiting > 0 ? railBadge(waiting) : undefined} />
             <NavItem icon={<CampaignsIcon />} label="Campaigns" current={onOps("campaigns")} onClick={go(() => openOps("campaigns"))} />
             <NavItem icon={<BotIcon />} label="Bots" current={onOps("bots")} onClick={go(() => openOps("bots"))} />
+            <div aria-hidden className={cn("mx-2.5 my-2 border-t", RAIL_HIDE)} />
             <NavItem icon={<OfficeIcon />} label="Office" current={workspace === "office"} onClick={go(() => setWorkspace("office"))} />
           </nav>
           <div className={cn("mt-2 flex min-h-0 flex-1 flex-col", RAIL_HIDE)}>{sidebarBody}</div>

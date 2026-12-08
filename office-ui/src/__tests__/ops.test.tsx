@@ -7,7 +7,9 @@ import { MonitoringConfig } from "../components/ops/MonitoringConfig";
 import { OpsDashboard } from "../components/ops/OpsDashboard";
 import { formatMove, formatValue, thresholdUnit } from "../components/ops/format";
 import { draftFromConfig, isDirty, toBody, useMonitoringStore } from "../stores/monitoring";
-import { botsApi, type BotRun, type Ledger, type LedgerDecision } from "../api/bots";
+import { botsApi, type AdChangeRequest, type Bot, type BotRun, type Ledger, type LedgerDecision } from "../api/bots";
+import { launchMessage } from "../components/marketing/Launch";
+import { cronShort } from "../components/marketing/parts";
 import { useApproverStore } from "../hooks/useBotProposals";
 import { useLedgerStore } from "../stores/ledger";
 import { useBotsStore } from "../stores/bots";
@@ -119,7 +121,6 @@ describe("screens", () => {
     useMonitoringStore.setState({ state: stateWith(domain()) });
     act(() => root.render(<OpsDashboard />));
     expect(container.querySelector('[data-slot="ops-state"]')?.textContent).toContain("1 metric needs attention");
-    expect(container.querySelector('[data-slot="ops-headline"]')?.textContent).toContain("Orders");
     expect(container.querySelector('[aria-label="Diagnosis"]')?.textContent).toContain("40 against 100 expected, in Commerce.");
   });
 
@@ -159,7 +160,7 @@ describe("screens", () => {
     await act(async () => root.render(<OpsDashboard />));
     const onTrack = container.querySelector('[aria-label="On track"]')!;
     expect(onTrack.textContent).toContain("Cut PAWTECH.");
-    expect(onTrack.textContent).toContain("Campaign Execution bot");
+    expect(onTrack.textContent).toContain("Campaign Execution");
     const decide = container.querySelector('[aria-label="Decide"]')!;
     expect(decide.querySelector("h2")?.textContent).toBe("2Decide1");
     expect(decide.textContent).toContain("PAWTECH");
@@ -172,7 +173,8 @@ describe("screens", () => {
     useMonitoringStore.setState({ state: stateWith(domain()) });
     useShellStore.setState({ workspace: "ops", opsPage: "dashboard" });
     useApproverStore.setState({ approver: "" });
-    useLedgerStore.setState({ ledger: ledgerWith([change("d1", "run_1", "bot_1", "AAA"), change("d2", "run_2", "bot_2", "BBB", { before_value: 9000, after_value: 6000 })]) });
+    useLedgerStore.setState({ ledger: ledgerWith([change("d1", "run_1", "bot_1", "AAA"), change("d2", "run_2", "bot_2", "BBB", { before_value: 9000, after_value: 6000 })]),
+      access: { bot_1: { approvers: ["a@x.com"], enabled: true }, bot_2: { approvers: ["a@x.com"], enabled: true } } });
     vi.spyOn(botsApi, "proposals").mockResolvedValue({ proposals: [], approvers: ["a@x.com"], enabled: true });
     vi.spyOn(botsApi, "inbox").mockResolvedValue({ runs: [] });
     const reload = vi.spyOn(botsApi, "decisions").mockResolvedValue(ledgerWith([]));
@@ -206,10 +208,61 @@ describe("screens", () => {
     expect(did.textContent).toContain("CRABDASH");
     expect(did.textContent).toContain("seen on Meta");
     expect(did.textContent).toContain("3 h follow-up: (11:00 – 12:59 IST): spend ₹188 (usual ₹257).");
-    expect(did.textContent).toContain("24 h · next");
+    expect(did.querySelector('[aria-label="Did it work"] ol')?.textContent).toBe("Made on MetaLive on MetaMeasuringKept");
     await act(async () => btnIn(did, "Follow-up thread").click());
     expect(select).toHaveBeenCalledWith("thread_d1");
     expect(useShellStore.getState().workspace).toBe("conversation");
+  });
+
+  it("Did it work gives the orders verdict at 24 h and settles it at 72 h; a pause gets readings but no verdict", async () => {
+    useMonitoringStore.setState({ state: stateWith(domain()) });
+    useShellStore.setState({ workspace: "ops", opsPage: "dashboard" });
+    const t = (id: string, name: string, over: Partial<LedgerDecision>) => change(id, "r", "bot_1", name, {
+      state: "taken", source: null, live: null, taken_by: "asha@x.com", taken_at: new Date(Date.now() - 80 * 3600e3).toISOString(), ...over });
+    useLedgerStore.setState({ ledger: ledgerWith([
+      t("w", "RAISED", { change: "raise", checkpoints: [3, 24], events: [{ at: "2026-12-08T04:00:00Z", text: "**24 h follow-up** (x): 9 orders.", checkpoint: 24, verdict: "not_working" }] }),
+      t("k", "CUTDONE", { checkpoints: [3, 24, 72], events: [{ at: "2026-12-08T04:00:00Z", text: "**24 h follow-up**: x.", checkpoint: 24, verdict: "working" },
+        { at: "2026-12-08T05:00:00Z", text: "**72 h follow-up**: y.", checkpoint: 72, verdict: "working" }] }),
+      t("p", "PAUSED", { change: "pause", checkpoints: [3], events: [{ at: "2026-12-08T04:00:00Z", text: "**3 h follow-up**: spend ₹0.", checkpoint: 3, verdict: null }] }),
+    ]) });
+    await act(async () => root.render(<OpsDashboard />));
+    const steps = (name: string) => [...container.querySelectorAll('[aria-label="Did it work"] li')]
+      .find((li) => li.querySelector("button")?.textContent === name)!.querySelector("ol")!.textContent;
+    expect(steps("RAISED")).toBe("ApprovedLive on MetaNot workingKept");
+    expect(steps("CUTDONE")).toBe("ApprovedLive on MetaWorkingKept");
+    expect(steps("PAUSED")).toBe("ApprovedLive on MetaMeasuring72 h");
+    expect(container.querySelector('[aria-label="Did it work"]')!.textContent).toContain("No verdict for a pause");
+  });
+
+  it("when bots disagree on a campaign, Decide shows both and approving one rejects the other", async () => {
+    useMonitoringStore.setState({ state: stateWith(domain()) });
+    useShellStore.setState({ workspace: "ops", opsPage: "dashboard" });
+    useApproverStore.setState({ approver: "a@x.com" });
+    const filed: AdChangeRequest = {
+      request_id: "lar_m", bot_run_id: null, status: "previewed", summary: "Restore CAT daily budget", reason: "SOP 02.", change: "daily_budget: ₹3,600.00 → ₹3,000.00",
+      calls: [{ tool: "meta_campaigns_update_budget", arguments: { campaign_id: "9", daily_budget: 300000 } }], target: { campaign_key: "id=9", change: "budget", after: 3000 },
+      approved_by: null, result: null, created_at: new Date().toISOString(), expires_at: new Date(Date.now() + 3600e3).toISOString(),
+    };
+    useLedgerStore.setState({ ledger: { ...ledgerWith([change("ce", "run_c", "bot_ce", "CAT", { campaign_key: "id=9", before_value: 3600, after_value: 2500 })]),
+      campaigns: [{ key: "id=9", name: "CAT", brand_id: 20, daily_budget: 3600, status: "ACTIVE", checked_at: null }] },
+      filed: { bot_m: [filed] }, access: { bot_ce: { approvers: ["a@x.com"], enabled: true }, bot_m: { approvers: ["a@x.com"], enabled: true } } });
+    vi.spyOn(botsApi, "proposals").mockResolvedValue({ proposals: [], approvers: ["a@x.com"], enabled: true });
+    vi.spyOn(botsApi, "decisions").mockResolvedValue(ledgerWith([]));
+    vi.spyOn(botsApi, "inbox").mockResolvedValue({ runs: [] });
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    const decide = vi.spyOn(botsApi, "decideProposal").mockResolvedValue({ status: "executed" });
+    const reject = vi.spyOn(botsApi, "rejectDecision").mockResolvedValue({} as never);
+    await act(async () => root.render(<OpsDashboard />));
+    const decideEl = container.querySelector('[aria-label="Decide"]')!;
+    expect(decideEl.querySelector("h2")?.textContent).toBe("2Decide1"); // one campaign
+    const both = decideEl.querySelector('[aria-label="CAT: bots disagree"]')!;
+    expect(both.textContent).toContain("Bots disagree");
+    expect(both.textContent).toContain("₹3,000"); // the filed option as a budget meter, not call text
+    expect(both.textContent).not.toContain("daily_budget:");
+    await act(async () => [...both.querySelectorAll("button")].find((b) => b.getAttribute("aria-label") === "Approve: Restore CAT daily budget")!.click());
+    await act(async () => { for (let i = 0; i < 5; i++) await Promise.resolve(); });
+    expect(decide).toHaveBeenCalledWith("bot_m", "lar_m", true, "a@x.com");
+    expect(reject).toHaveBeenCalledWith("ce", "a@x.com");
   });
 
   it("a campaign opens with its waiting change, open alerts and this week's changes", async () => {
@@ -217,15 +270,136 @@ describe("screens", () => {
     useShellStore.setState({ workspace: "ops", opsPage: "campaigns" });
     vi.spyOn(botsApi, "proposals").mockResolvedValue({ proposals: [], approvers: ["a@x.com"], enabled: true });
     useLedgerStore.setState({ ledger: { ...ledgerWith([change("d1", "run_1", "bot_1", "PAWTECH"),
-      change("t0", "run_0", "bot_1", "PAWTECH", { state: "taken", change: "resume", source: null, taken_at: "2026-12-07T05:00:00Z", taken_by: "Meta (Ads Manager or API)" })]),
+      change("t0", "run_0", "bot_1", "PAWTECH", { state: "taken", change: "resume", source: null, taken_at: "2026-12-07T05:00:00Z", taken_by: "Meta (Ads Manager or API)",
+        events: [{ at: "2026-12-07T05:00:00Z", text: "**Restarted** on Meta by the 10:30 IST check.", posted: true }] })]),
       campaigns: [{ key: "id=1", name: "PAWTECH", brand_id: 20, daily_budget: 4000, status: "ACTIVE", checked_at: "2026-12-08T07:50:00Z" }] } });
     await act(async () => root.render(<OpsDashboard />));
     expect(container.querySelector("h1")?.textContent).toBe("PAWTECH");
-    expect(container.textContent).toContain("₹4,000 a day");
+    expect(container.textContent).toContain("daily budget ₹4,000");
     expect(container.querySelector('[aria-label="Waiting for approval"]')?.textContent).toContain("₹3,600");
     expect(container.querySelector('[aria-label="Open alerts"]')?.textContent).toContain("No open alert");
-    expect(container.querySelector('[aria-label="History"]')?.textContent).toContain("Restart");
+    expect(container.querySelector('[aria-label="History"]')?.textContent).toContain("Restarted");
     history.replaceState({}, "", "/");
+  });
+
+  it("Reject holds a bot's change off for the day; a change filed from chat waits in Decide too", async () => {
+    useMonitoringStore.setState({ state: stateWith(domain()) });
+    useShellStore.setState({ workspace: "ops", opsPage: "dashboard" });
+    useApproverStore.setState({ approver: "a@x.com" });
+    const filed: AdChangeRequest = {
+      request_id: "lar_1", bot_run_id: null, status: "previewed", summary: "Launch TrailEdge Boots", reason: "Planned from the SOP.",
+      change: null, calls: [{ tool: "meta_campaigns_create", arguments: {} }], approved_by: null, result: null,
+      created_at: new Date().toISOString(), expires_at: new Date(Date.now() + 3600e3).toISOString(),
+    };
+    useLedgerStore.setState({ ledger: ledgerWith([change("d1", "run_1", "bot_1", "PAWTECH")]), filed: { bot_1: [filed] } });
+    vi.spyOn(botsApi, "proposals").mockResolvedValue({ proposals: [filed], approvers: ["a@x.com"], enabled: true });
+    vi.spyOn(botsApi, "decisions").mockResolvedValue(ledgerWith([]));
+    vi.spyOn(botsApi, "inbox").mockResolvedValue({ runs: [] });
+    const reject = vi.spyOn(botsApi, "rejectDecision").mockResolvedValue({} as never);
+    const settle = () => act(async () => { for (let i = 0; i < 5; i++) await Promise.resolve(); });
+    await act(async () => root.render(<OpsDashboard />));
+    await settle();
+    const decide = container.querySelector('[aria-label="Decide"]')!;
+    expect(decide.querySelector("h2")?.textContent).toContain("2");
+    expect(decide.textContent).toContain("Launch TrailEdge Boots");
+    expect(useShellStore.getState().opsPage).toBe("dashboard");
+    const row = [...decide.querySelectorAll("li")].find((li) => li.textContent?.includes("PAWTECH"))!;
+    await act(async () => btnIn(row, "Reject").click());
+    await settle();
+    expect(reject).toHaveBeenCalledWith("d1", "a@x.com");
+    expect(decide.textContent).toContain("Briefs will not reopen it today.");
+  });
+
+  it("Campaigns shows what needs attention first and finds a campaign by name", async () => {
+    history.replaceState({}, "", "/?ops=campaigns");
+    useShellStore.setState({ workspace: "ops", opsPage: "campaigns" });
+    useLedgerStore.setState({ ledger: { ...ledgerWith([change("d1", "run_1", "bot_1", "PAWTECH")]),
+      campaigns: ["PAWTECH", "CRABDASH", "TRAVELPOD"].map((name, i) => ({ key: `id=${i}`, name, brand_id: 20, daily_budget: 3000, status: "ACTIVE", checked_at: null })) } });
+    await act(async () => root.render(<OpsDashboard />));
+    const rows = () => [...container.querySelectorAll("ul li")].map((li) => li.textContent ?? "");
+    expect(container.querySelector('[aria-label="Show campaigns"]')?.textContent).toBe("Needs attention 1Has alerts 0All 3");
+    expect(rows()).toHaveLength(1);
+    expect(rows()[0]).toContain("₹4,000 → ₹3,600");
+    await act(async () => btnIn(container, "All 3").click());
+    const find = container.querySelector<HTMLInputElement>('input[aria-label="Find a campaign"]')!;
+    const setInput = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    await act(async () => { setInput.call(find, "crab"); find.dispatchEvent(new Event("input", { bubbles: true })); });
+    expect(rows()).toEqual([expect.stringContaining("CRABDASH")]);
+    history.replaceState({}, "", "/");
+  });
+
+  it("Launch hands the brief to the bot that can file changes, and says so when it could not be sent", async () => {
+    history.replaceState({}, "", "/?ops=campaigns&launch=1");
+    useShellStore.setState({ workspace: "ops", opsPage: "campaigns" });
+    useLedgerStore.setState({ ledger: ledgerWith([]) });
+    useBotsStore.setState({ bots: [
+      { bot_id: "bot_w", name: "Watcher", enabled: true, run_tools: ["meta_insights_live"] },
+      { bot_id: "bot_m", name: "Marketing", enabled: true, run_tools: ["propose_ad_change"] },
+    ] as Bot[] });
+    vi.spyOn(botsApi, "uploadCreative").mockResolvedValue({ key: "k1", filename: "boots.jpg", content_type: "image/jpeg", size_bytes: 10 });
+    const run = vi.spyOn(botsApi, "run").mockRejectedValue(new Error("403 Forbidden"));
+    await act(async () => root.render(<OpsDashboard />));
+    expect(container.querySelector("h1")?.textContent).toBe("Launch a campaign");
+    const file = container.querySelector<HTMLInputElement>('input[type="file"]')!;
+    Object.defineProperty(file, "files", { value: [new File(["x"], "boots.jpg", { type: "image/jpeg" })] });
+    await act(async () => { file.dispatchEvent(new Event("change", { bubbles: true })); });
+    await act(async () => btnIn(container, "Next").click());
+    const setInput = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    const type = async (placeholder: string, v: string) => {
+      const el = container.querySelector<HTMLInputElement>(`input[placeholder="${placeholder}"]`)!;
+      await act(async () => { setInput.call(el, v); el.dispatchEvent(new Event("input", { bubbles: true })); });
+    };
+    await type("e.g. Aeropod luxury pet carrier bag", "TrailEdge Boots");
+    await act(async () => btnIn(container, "Next").click());
+    await type("3000", "2500");
+    await act(async () => btnIn(container, "Next").click());
+    await act(async () => btnIn(container, "Send for approval").click());
+    expect(run).toHaveBeenCalledWith("bot_m", "chat", expect.stringContaining("Product: TrailEdge Boots"));
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain("Not sent: 403 Forbidden");
+    expect(location.search).toContain("launch=1"); // still on the form, nothing claimed
+    run.mockResolvedValue({ run_id: "run_l", status: "queued" });
+    await act(async () => btnIn(container, "Send for approval").click());
+    expect(location.search).not.toContain("launch");
+    expect(useShellStore.getState().opsPage).toBe("bots"); // AppFrame writes ops= from this
+    expect(location.search).toContain("bot=bot_m");
+    expect(location.search).toContain("settings=chat");
+    history.replaceState({}, "", "/");
+  });
+
+  it("a change filed from chat waits on its campaign, matched by the Meta campaign id", async () => {
+    history.replaceState({}, "", "/?ops=campaigns&campaign=DOG%20JACKET");
+    useShellStore.setState({ workspace: "ops", opsPage: "campaigns" });
+    const filed: AdChangeRequest = {
+      request_id: "lar_2", bot_run_id: null, status: "previewed", summary: "Pause DOG JACKET", reason: "No orders.", change: null,
+      calls: [{ tool: "meta_campaigns_set_status", arguments: { status: "PAUSED", campaign_id: "77" } }], approved_by: null, result: null,
+      target: { campaign_key: "id=77", change: "pause", after: null },
+      created_at: new Date().toISOString(), expires_at: new Date(Date.now() + 3600e3).toISOString(),
+    };
+    vi.spyOn(botsApi, "proposals").mockResolvedValue({ proposals: [filed], approvers: ["a@x.com"], enabled: true });
+    useLedgerStore.setState({ ledger: { ...ledgerWith([]),
+      campaigns: [{ key: "id=77", name: "DOG JACKET", brand_id: 20, daily_budget: 2500, status: "ACTIVE", checked_at: null }] }, filed: { bot_1: [filed] } });
+    await act(async () => root.render(<OpsDashboard />));
+    expect(container.querySelector('[aria-label="Waiting for approval"]')?.textContent).toContain("Pause DOG JACKET");
+    history.replaceState({}, "", "/?ops=campaigns");
+    await act(async () => window.dispatchEvent(new PopStateEvent("popstate")));
+    expect(container.querySelector('[aria-label="Show campaigns"]')?.textContent).toContain("Needs attention 1");
+    history.replaceState({}, "", "/");
+  });
+
+  it("says a bot's schedule in a few words", () => {
+    expect(cronShort("15 * * * *", "Asia/Kolkata")).toBe("Hourly at :15");
+    expect(cronShort("15 10-23 * * *", "Asia/Kolkata")).toBe("Hourly at :15, 10:15–23:15");
+    expect(cronShort("0 9 * * *", "Asia/Kolkata")).toBe("Daily at 09:00");
+    expect(cronShort("0 9 * * 1", "Asia/Kolkata")).toBe("Every Monday at 09:00");
+  });
+
+  it("the launch brief leaves blanks to the SOP and asks for what it must not guess", () => {
+    const text = launchMessage({ key: "k", filename: "a.mp4", content_type: "video/mp4", size_bytes: 1 },
+      { product: "Boots", link: "", audience: "", budget: "2500", text: "", name: "" });
+    expect(text).toContain("Daily budget: ₹2,500");
+    expect(text).toContain("Landing page: ask me");
+    expect(text).toContain("Audience: the SOP default");
+    expect(text).toContain("Nothing goes live until a named person approves it.");
   });
 
   it("monitoring page shows the selection per domain and enables Save only after an edit", () => {

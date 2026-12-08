@@ -2,6 +2,10 @@ import { createContext, createElement, useCallback, useContext, useEffect, useMe
 import { create } from "zustand";
 import { botsApi, type AdChangeRequest, type Proposal } from "../api/bots";
 import { POLL_MS } from "../stores/bots";
+import { useLedgerStore } from "../stores/ledger";
+
+const NONE: AdChangeRequest[] = [];
+const NONE_S: string[] = [];
 
 /** Same normalisation Decision history uses for campaign names. */
 const squash = (s: string) => s.trim().toLowerCase().replace(/[^a-z0-9]/g, "");
@@ -27,8 +31,9 @@ export type BotProposalsApi = {
   message: string | null;
   setMessage: (v: string | null) => void;
   load: () => Promise<void>;
-  decide: (r: AdChangeRequest, approve: boolean) => Promise<void>;
-  approveDecision: (runId: string, index: number, proposal: Proposal | undefined, label: string) => Promise<void>;
+  /** True when Meta took the change (or it was rejected); false when cancelled or it failed. */
+  decide: (r: AdChangeRequest, approve: boolean) => Promise<boolean>;
+  approveDecision: (runId: string, index: number, proposal: Proposal | undefined, label: string) => Promise<boolean>;
   rejectDecision: (runId: string, proposal: Proposal | undefined) => Promise<void>;
   matchFor: (runId: string, proposal?: Proposal) => AdChangeRequest | null;
 };
@@ -45,16 +50,23 @@ export const useApproverStore = create<{ approver: string; setApprover: (v: stri
   },
 }));
 
-function useBotProposalsState(botId: string | null | undefined): BotProposalsApi {
-  const [rows, setRows] = useState<AdChangeRequest[]>([]);
-  const [approvers, setApprovers] = useState<string[]>([]);
-  const [enabled, setEnabled] = useState(false);
+function useBotProposalsState(botId: string | null | undefined, shared: boolean): BotProposalsApi {
+  const [own, setRows] = useState<AdChangeRequest[]>([]);
+  const [ownApprovers, setApprovers] = useState<string[]>([]);
+  const [ownEnabled, setEnabled] = useState(false);
+  // D-280: Decide and the campaign page show many bots' rows at once; they read the ledger store's poll, not one each.
+  const sharedRows = useLedgerStore((s) => (botId ? s.filed[botId] : undefined));
+  const access = useLedgerStore((s) => (botId ? s.access[botId] : undefined));
+  const rows = shared ? sharedRows ?? NONE : own;
+  const approvers = shared ? access?.approvers ?? NONE_S : ownApprovers;
+  const enabled = shared ? access?.enabled ?? false : ownEnabled;
   const approver = useApproverStore((s) => s.approver);
   const setApprover = useApproverStore((s) => s.setApprover);
   const [busy, setBusy] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
 
   const load = useCallback(async () => {
+    if (shared) return useLedgerStore.getState().load();
     if (!botId) { setRows([]); return; }
     try {
       const r = await botsApi.proposals(botId);
@@ -62,18 +74,19 @@ function useBotProposalsState(botId: string | null | undefined): BotProposalsApi
       setApprovers(r.approvers);
       setEnabled(r.enabled);
     } catch { /* the panel stays as it was; the page shows API errors elsewhere */ }
-  }, [botId]);
+  }, [botId, shared]);
 
   useEffect(() => {
+    if (shared) return;
     void load();
     if (!botId) return;
     const id = window.setInterval(() => { if (!document.hidden) void load(); }, POLL_MS);
     return () => window.clearInterval(id);
-  }, [load, botId]);
+  }, [load, botId, shared]);
 
   const decide = useCallback(async (r: AdChangeRequest, approve: boolean) => {
-    if (!botId) return;
-    if (approve && !window.confirm(`Run this change on Meta now?\n\n${r.summary}${r.change ? `\n${r.change}` : ""}`)) return;
+    if (!botId) return false;
+    if (approve && !window.confirm(`Run this change on Meta now?\n\n${r.summary}${r.change ? `\n${r.change}` : ""}`)) return false;
     setBusy(r.request_id);
     setMessage(null);
     try {
@@ -81,8 +94,10 @@ function useBotProposalsState(botId: string | null | undefined): BotProposalsApi
       setMessage(out.status === "failed" ? `Failed: ${out.error ?? "the MCP refused it"}`
         : out.status === "unconfirmed" ? `Sent to Meta but not confirmed: ${out.error ?? "check Ads Manager"}`
         : approve ? (out.already ? "Already on Meta." : "Done on Meta.") : "Rejected.");
+      return out.status !== "failed" && out.status !== "unconfirmed";
     } catch (e) {
       setMessage(e instanceof Error ? e.message : "Could not reach Seleric");
+      return false;
     } finally {
       setBusy(null);
       void load();
@@ -90,8 +105,8 @@ function useBotProposalsState(botId: string | null | undefined): BotProposalsApi
   }, [botId, approver, load]);
 
   const approveDecision = useCallback(async (runId: string, index: number, proposal: Proposal | undefined, label: string) => {
-    if (!botId) return;
-    if (!window.confirm(`Run this change on Meta now?\n\n${label}`)) return;
+    if (!botId) return false;
+    if (!window.confirm(`Run this change on Meta now?\n\n${label}`)) return false;
     setBusy(`decision:${runId}:${index}`);
     setMessage(null);
     try {
@@ -102,8 +117,10 @@ function useBotProposalsState(botId: string | null | undefined): BotProposalsApi
       setMessage(out.status === "failed" ? `Failed: ${out.error ?? "the MCP refused it"}`
         : out.status === "unconfirmed" ? `Sent to Meta but not confirmed: ${out.error ?? "check Ads Manager"}`
         : out.already ? (out.message || "Already on Meta.") : "Done on Meta.");
+      return out.status !== "failed" && out.status !== "unconfirmed";
     } catch (e) {
       setMessage(e instanceof Error ? e.message : "Could not reach Seleric");
+      return false;
     } finally {
       setBusy(null);
       void load();
@@ -127,8 +144,8 @@ function useBotProposalsState(botId: string | null | undefined): BotProposalsApi
 }
 
 /** One proposals session per open bot so Waiting for approval and the decision card share state. */
-export function BotProposalsProvider({ botId, children }: { botId: string | null | undefined; children: ReactNode }) {
-  const api = useBotProposalsState(botId);
+export function BotProposalsProvider({ botId, shared = false, children }: { botId: string | null | undefined; shared?: boolean; children: ReactNode }) {
+  const api = useBotProposalsState(botId, shared);
   return createElement(ProposalsCtx.Provider, { value: api }, children);
 }
 

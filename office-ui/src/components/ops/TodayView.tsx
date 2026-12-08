@@ -1,16 +1,17 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { cn } from "cn";
 import type { DomainView, MetricStatus, PlanBody, PlanView } from "../../api/monitoring";
-import { BotProposalsProvider } from "../../hooks/useBotProposals";
-import { type Advice, alertCampaign, useAdvice, useChanges, useOpenCritical, withdrawnToday } from "../../stores/decisions";
+
+import { useBotsStore } from "../../stores/bots";
+import { type Advice, alertCampaign, useAdvice, useDecideGroups, useOpenCritical, withdrawnToday } from "../../stores/decisions";
 import { takenChanges, useLedgerStore } from "../../stores/ledger";
 import { useMonitoringStore } from "../../stores/monitoring";
 import { useShellStore } from "../../stores/shell";
 import { KIND_LABEL, runLine, stamp } from "../bots/BotsWorkspace";
-import { AlertIcon, MessageIcon } from "../icons";
-import { ApprovalMessage, ApproverPicker, card, ChangeRow, FollowUpRow, openInBots, SectionHead } from "../marketing/parts";
-import { collectAnomalies, headlineMetrics, type Anomaly } from "./anomalies";
+import { InfoIcon, MessageIcon } from "../icons";
+import { ApproverPicker, card, FollowUpRow, GroupView, openCampaign, openInBots, Pill, SectionHead } from "../marketing/parts";
+import { collectAnomalies, type Anomaly } from "./anomalies";
 import { formatValue } from "./format";
 import { askSeleric, investigate } from "./investigate";
 import { Answers, PlanInputs } from "./PlanPanel";
@@ -53,13 +54,6 @@ function countOf(domains: DomainView[], status: MetricStatus): number {
   return listed(domains).filter((row) => row.domain.enabled && row.domain.snapshot && row.metric.status === status).length;
 }
 
-const TILES: ((text: string) => boolean)[] = [
-  (text) => text.includes("net sales") && !text.includes("profit"),
-  (text) => text.includes("net profit") && !text.includes("margin"),
-  (text) => text.includes("ad spend"),
-  (text) => /\broas\b/.test(text),
-  (text) => text.includes("conversion"),
-];
 
 /** The sentence under "Where you stand". Only claims a figure the monitor actually returned. */
 export function standLine(domains: DomainView[]): string {
@@ -88,11 +82,6 @@ export function standLine(domains: DomainView[]): string {
   return bits.join(" ");
 }
 
-function tilesFor(domains: DomainView[]) {
-  const preferred = TILES.map((pred) => findOne(domains, pred)).filter((row): row is NonNullable<typeof row> => !!row);
-  if (preferred.length > 0) return preferred.map((row) => ({ id: `${row.domain.id}-${row.metric.metric_id}`, ...row }));
-  return headlineMetrics(domains).map((row) => ({ id: row.id, domain: row.domain, metric: row.metric }));
-}
 
 function goalCopy(body: PlanBody): { title: string; text: string } {
   const left = body.any.goal.remaining;
@@ -113,58 +102,6 @@ function Kicker({ children }: { children: ReactNode }) {
 function Dot({ tone }: { tone: "alert" | "watch" | "good" | "muted" }) {
   const color = tone === "alert" ? "bg-destructive" : tone === "watch" ? "bg-[var(--warning)]" : tone === "good" ? "bg-[var(--success)]" : "bg-muted-foreground/50";
   return <span aria-hidden="true" className={cn("mt-[7px] size-2 shrink-0 rounded-full", color)} />;
-}
-
-/* ------------------------------------------------------------------ 1 · where you stand */
-
-function Stand({ domains, body }: { domains: DomainView[]; body: PlanBody | null }) {
-  const live = domains.filter((d) => d.enabled && d.snapshot);
-  const metrics = live.flatMap((d) => d.snapshot?.metrics ?? []);
-  const counts = {
-    alert: countOf(domains, "alert"), watch: countOf(domains, "watch"), good: countOf(domains, "good"),
-    ok: countOf(domains, "ok"), no_data: countOf(domains, "no_data"),
-  };
-  const tiles = tilesFor(domains);
-  const goalPct = body && body.goal.net_sales > 0 ? Math.round((body.no_change.sales_per_day.central / body.goal.net_sales) * 100) : null;
-  return (
-    <section data-slot="ops-state" aria-label="Where you stand">
-      <Kicker>Where you stand</Kicker>
-      <p className="m-0 mt-1.5 text-[24px] leading-[1.25] font-medium tracking-[-0.02em] md:text-[26px]">{standLine(domains)}</p>
-      {tiles.length > 0 && (
-        <div data-slot="ops-headline" aria-label="Headline metrics" className="mt-4 flex flex-wrap">
-          {tiles.map(({ id, metric }) => {
-            const negative = metric.display === "currency" && metric.value != null && metric.value < 0;
-            return (
-              <div key={id} className="min-w-[88px] flex-1 border-t border-border py-2.5">
-                <div className="text-[12px] text-muted-foreground">{metric.label || metric.name || metric.metric_id}</div>
-                <div className={cn("text-[20px] font-medium tabular-nums md:text-[22px]", (metric.status === "alert" || negative) && "text-destructive")}>
-                  {formatValue(metric.value, metric.unit, metric.display)}
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      )}
-      {body && goalPct != null && (
-        <div className="mt-2">
-          <div className="flex justify-between gap-4 text-[13px]">
-            <span className="text-foreground">Goal {inr(body.goal.net_sales)} a day</span>
-            <span className="text-muted-foreground">28-day average {inr(body.no_change.sales_per_day.central)} · {goalPct}%</span>
-          </div>
-          <div className="mt-1.5 h-1.5 rounded-sm bg-muted">
-            <div className="h-1.5 rounded-sm bg-foreground" style={{ width: `${Math.min(100, Math.max(0, goalPct))}%` }} />
-          </div>
-        </div>
-      )}
-      <ul className="m-0 mt-3 flex list-none flex-wrap gap-x-5 gap-y-1.5 p-0 text-[13px] text-muted-foreground">
-        {counts.alert > 0 && <li className="flex items-center gap-1.5"><span aria-hidden className="size-2 rounded-full bg-destructive" />{counts.alert} {counts.alert === 1 ? "needs" : "need"} attention</li>}
-        {counts.watch > 0 && <li className="flex items-center gap-1.5"><span aria-hidden className="size-2 rounded-full bg-[var(--warning)]" />{counts.watch} watching</li>}
-        {counts.good > 0 && <li className="flex items-center gap-1.5"><span aria-hidden className="size-2 rounded-full bg-[var(--success)]" />{counts.good} better</li>}
-        {metrics.length > 0 && <li>{counts.ok} of {metrics.length} normal</li>}
-        {counts.no_data > 0 && <li>{counts.no_data} without a verdict</li>}
-      </ul>
-    </section>
-  );
 }
 
 /* ------------------------------------------------------------------ 1 · on track: advice and alerts, not decisions */
@@ -224,17 +161,15 @@ function AdviceRow({ a }: { a: Advice }) {
   const body = a.kind === "plan" ? a.plan.plan?.body : null;
   const onClick = a.kind === "brief" ? () => openInBots(a.run.run_id, a.run.bot_id) : () => setOpen((o) => !o);
   return (
-    <li className="border-t first:border-t-0">
+    <li className="border-t">
       <Button variant="ghost" onClick={onClick} aria-expanded={a.kind === "plan" ? open : undefined}
-        className="flex h-auto w-full items-start justify-between gap-4 rounded-none px-[22px] py-3.5 text-left font-normal whitespace-normal max-md:px-4">
-        <span className="min-w-0">
-          <span className="block text-[13.5px] font-medium">{t.title}</span>
-          <span className="block text-xs text-muted-foreground tabular-nums">{[t.source, ...t.meta].filter(Boolean).join(" · ")}</span>
-        </span>
-        <span className="shrink-0 text-xs text-muted-foreground">{a.kind === "brief" ? "Open the brief" : open ? "Hide" : "Show"}</span>
+        className="grid h-auto w-full grid-cols-[16px_minmax(0,1fr)_auto] items-start gap-3 rounded-none bg-muted/30 px-[22px] py-3 text-left font-normal whitespace-normal hover:bg-muted/60 max-md:grid-cols-[16px_minmax(0,1fr)] max-md:px-4">
+        <InfoIcon className="mt-0.5 size-4 text-muted-foreground" />
+        <span className="min-w-0 text-[13.5px]">{t.title}{a.kind === "plan" && <span className="text-muted-foreground"> · {t.meta.filter(Boolean).join(" · ")}</span>}</span>
+        <span className="shrink-0 text-xs text-muted-foreground tabular-nums max-md:col-start-2">{a.kind === "brief" ? `${a.run.bot_name ?? "Bot"} · ${stamp(a.run.created_at)}` : open ? "Hide" : "Plan · show"}</span>
       </Button>
-      {open && a.kind === "plan" && (a.key === "plan:cuts" && body ? <PlanCuts view={a.plan} body={body} /> : (
-        <div className="px-[22px] pb-5 max-md:px-4">
+      {open && a.kind === "plan" && (a.key === "plan:cuts" && body ? <div className="pt-4"><PlanCuts view={a.plan} body={body} /></div> : (
+        <div className="px-[22px] pt-3 pb-5 max-md:px-4">
           <p className="m-0 mb-3 text-[13px] text-muted-foreground">The plan cannot weigh every option without them: {a.plan.inputs.filter((i) => !i.current).map((i) => i.label).join(", ")}.</p>
           <PlanInputs bare inputs={a.plan.inputs} onSaved={setPlan} />
         </div>
@@ -243,58 +178,122 @@ function AdviceRow({ a }: { a: Advice }) {
   );
 }
 
-/** Critical ad alerts, said once and counted by campaign; each opens on its campaign. */
-function AlertLine() {
-  const critical = useOpenCritical();
-  const campaigns = [...new Set(critical.map(alertCampaign).filter((c): c is string => !!c))];
-  if (critical.length === 0) return null;
+/** The last 28 days of a monitored figure, today's bar hatched because the day is not over. */
+function DailyBars({ series, goal, label }: { series: { ts: string; value: number }[]; goal: number | null; label: string }) {
+  const days = series.slice(-28);
+  const top = Math.max(goal ?? 0, ...days.map((d) => d.value), 1);
+  const avg = days.length > 1 ? days.slice(0, -1).reduce((a, d) => a + d.value, 0) / (days.length - 1) : null;
   return (
-    <p role="status" className="m-0 mt-4 flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg bg-[var(--signal-soft)] px-3.5 py-2.5 text-[13px] text-[var(--danger)]">
-      <AlertIcon className="size-4 shrink-0" />
-      <b className="font-semibold">{plural(critical.length, "critical ad alert")}</b>
-      {campaigns.length > 0 && <span>on {campaigns.slice(0, 3).join(", ")}{campaigns.length > 3 ? ` and ${campaigns.length - 3} more` : ""}.</span>}
-      <Button variant="link" className="h-auto p-0 text-[13px] text-[var(--danger)] underline" onClick={() => useShellStore.getState().openOps("campaigns")}>See them on Campaigns</Button>
-    </p>
+    <figure className="m-0 flex min-w-0 flex-col" aria-label={`${label}, last ${days.length} days`}>
+      <div className="relative flex h-[150px] items-end gap-[3px]">
+        {goal != null && <span className="absolute inset-x-0 border-t border-dashed border-[var(--brand)]" style={{ bottom: `${(goal / top) * 100}%` }}>
+          <span className="absolute right-0 -top-5 text-[11.5px] text-[var(--brand-text)] tabular-nums">Goal · {inr(goal)}</span></span>}
+        {avg != null && <span title={`${days.length - 1}-day average · ${inr(avg)}`} className="absolute inset-x-0 z-[1] border-t border-muted-foreground/60" style={{ bottom: `${(avg / top) * 100}%` }} />}
+        {days.map((d, i) => {
+          const today = i === days.length - 1;
+          return <i key={d.ts} title={`${shortDay(d.ts)} · ${inr(d.value)}${today ? " so far" : ""}`} style={{ height: `${Math.max(1, (d.value / top) * 100)}%` }}
+            className={cn("block min-w-0 flex-1 rounded-t-[2px]", today ? "bg-[repeating-linear-gradient(135deg,var(--brand)_0_3px,var(--brand-soft)_3px_6px)]" : "bg-foreground/80")} />;
+        })}
+      </div>
+      <figcaption className="mt-1.5 flex justify-between text-[11.5px] text-muted-foreground tabular-nums">
+        <span>{shortDay(days[0]?.ts)}</span><span>Today so far</span>
+      </figcaption>
+    </figure>
   );
 }
 
-function AdviceList() {
+function OnTrack({ domains, body }: { domains: DomainView[]; body: PlanBody | null }) {
+  const critical = useOpenCritical();
   const advice = useAdvice();
-  if (advice.length === 0) return null;
+  const sales = findOne(domains, (text) => text.includes("net sales") && !text.includes("profit"));
+  const profit = findOne(domains, (text) => text.includes("net profit") && !text.includes("margin"));
+  const spend = findOne(domains, (text) => text.includes("ad spend"));
+  const roas = findOne(domains, (text) => text.includes("net roas"));
+  const goal = body && body.goal.net_sales > 0 ? body.goal.net_sales : null;
+  const value = sales?.metric.value ?? null;
+  const pct = goal && value != null ? Math.round((value / goal) * 100) : null;
+  const share = value && spend?.metric.value != null ? spend.metric.value / value : null;
+  const campaigns = [...new Set(critical.map(alertCampaign).filter((c): c is string => !!c))];
+  const since = critical.map((i) => i.opened_at).sort()[0];
+  const tiles = [
+    profit && { label: profit.metric.label || profit.metric.name || "Net profit", value: formatValue(profit.metric.value, profit.metric.unit, profit.metric.display),
+      tone: profit.metric.value == null ? "" : profit.metric.value < 0 ? "text-destructive" : "text-[var(--success)]" },
+    spend && { label: spend.metric.label || spend.metric.name || "Ad spend", value: formatValue(spend.metric.value, spend.metric.unit, spend.metric.display), tone: "" },
+    roas && { label: roas.metric.label || roas.metric.name || "Net ROAS", value: formatValue(roas.metric.value, roas.metric.unit, "multiple"), tone: "" },
+    share != null && { label: "Ads share of sales", value: `${Math.round(share * 100)}%`, tone: "", note: "ad spend ÷ net sales" },
+  ].filter((t): t is { label: string; value: string; tone: string; note?: string } => !!t);
   return (
-    <div className="mt-5">
-      <h3 className="m-0 mb-2 text-[13px] font-medium text-muted-foreground">What the bots and the plan advise</h3>
-      <ul className={cn(card, "m-0 list-none overflow-hidden p-0")}>{advice.map((a) => <AdviceRow key={a.key} a={a} />)}</ul>
-    </div>
+    <section aria-label="On track">
+      <SectionHead step={1} title="On track?" right={pct != null && <Pill tone={pct >= 100 ? "green" : "muted"}>{pct}% of today's goal so far</Pill>} />
+      <div data-slot="ops-state" className={cn(card, "overflow-hidden")}>
+        {sales && (
+          <div className="grid gap-x-10 gap-y-6 px-[22px] pt-6 pb-5 md:grid-cols-[minmax(240px,300px)_minmax(0,1fr)] max-md:px-4">
+            <div className="flex flex-col justify-end">
+              <div className="text-[13px] text-muted-foreground">{sales.metric.label || sales.metric.name || "Net sales"} so far</div>
+              <div className="mt-1 text-[34px] leading-none font-semibold tracking-[-0.03em] tabular-nums">{formatValue(value, sales.metric.unit, sales.metric.display)}</div>
+              {goal != null && <>
+                <div className="mt-2 text-[13px] text-muted-foreground">of {inr(goal)} daily goal</div>
+                <div className="mt-3 h-1.5 rounded-full bg-muted"><div className="h-1.5 rounded-full bg-foreground" style={{ width: `${Math.min(100, pct ?? 0)}%` }} /></div>
+              </>}
+              {body && <div className="mt-2 text-[12px] text-muted-foreground">28-day average {inr(body.no_change.sales_per_day.central)} a day</div>}
+            </div>
+            {sales.metric.series.length > 1 && <DailyBars series={sales.metric.series} goal={goal} label={sales.metric.label || "Net sales"} />}
+          </div>
+        )}
+        {tiles.length > 0 && (
+          <div data-slot="ops-headline" className="grid border-t sm:grid-cols-2 lg:grid-cols-4">
+            {tiles.map((t, i) => (
+              <div key={t.label} className={cn("px-[22px] py-4 max-md:px-4", i > 0 && "border-t sm:border-t-0 sm:border-l", i === 2 && "sm:border-l-0 lg:border-l sm:border-t lg:border-t-0", i === 3 && "sm:border-t lg:border-t-0")}>
+                <div className="text-[13px] text-muted-foreground">{t.label}</div>
+                <div className={cn("mt-1 text-[22px] font-semibold tracking-[-0.02em] tabular-nums", t.tone)}>{t.value}</div>
+                {t.note && <div className="text-[12px] text-muted-foreground">{t.note}</div>}
+              </div>
+            ))}
+          </div>
+        )}
+        {critical.length > 0 && (
+          <div role="status" className="flex flex-wrap items-center gap-x-2 gap-y-1 border-t px-[22px] py-3 text-[13.5px] max-md:px-4">
+            <span aria-hidden className="size-2 rounded-full bg-[var(--signal)]" />
+            <b className="font-semibold">{plural(critical.length, "critical alert")}</b>
+            {campaigns.length > 0 && <span>on {plural(campaigns.length, "campaign")}{since ? `, open since ${stamp(since)}` : ""}</span>}
+            <Button variant="link" className="ml-auto h-auto p-0 text-[13px]" onClick={() => useShellStore.getState().openOps("campaigns")}>View campaigns →</Button>
+          </div>
+        )}
+        {advice.length > 0 && <ul aria-label="What the bots and the plan advise" className="m-0 list-none p-0">{advice.map((a) => <AdviceRow key={a.key} a={a} />)}</ul>}
+        {!sales && tiles.length === 0 && <p className="m-0 px-[22px] py-5 text-[13.5px] text-muted-foreground">{standLine(domains)}</p>}
+      </div>
+    </section>
   );
 }
 
 /* ------------------------------------------------------------------ 2 · decide: changes a named person can run */
 
 function Decide() {
-  const changes = useChanges();
+  const groups = useDecideGroups();
+  const allBots = useBotsStore((s) => s.bots);
+  // Bot names for filed requests; the list is otherwise loaded by Campaigns and Bots.
+  useEffect(() => { if (!useBotsStore.getState().bots.length) void useBotsStore.getState().loadList(false); }, []);
   const withdrawn = withdrawnToday(useLedgerStore((s) => s.ledger));
   const error = useLedgerStore((s) => s.error);
-  const bots = [...new Set(changes.map((d) => d.source!.bot_id))];
+  const name = (id: string) => allBots.find((b) => b.bot_id === id)?.name ?? "Bot";
+  const firstBot = groups[0]?.options[0]?.botId ?? null;
   return (
     <section aria-label="Decide">
-      <SectionHead step={2} title="Decide" count={changes.length} right={changes.length > 0 && <ApproverPicker botId={bots[0] ?? null} />} />
+      <SectionHead step={2} title="Decide" count={groups.length} right={groups.length > 0 && <ApproverPicker botId={firstBot} />} />
       {error && <p role="alert" className="m-0 mb-3 text-[13px] text-destructive">{error}</p>}
-      {changes.length === 0 ? (
+      {groups.length === 0 ? (
         <p className={cn(card, "m-0 px-[22px] py-5 text-[13.5px] text-muted-foreground")}>Nothing to approve. Bots put a change here when it can be run on Meta from Seleric; their other advice is under On track.</p>
-      ) : bots.map((botId) => (
-        <BotProposalsProvider key={botId} botId={botId}>
-          <div className={cn(card, "mb-3 overflow-hidden")}>
-            <ul className="m-0 list-none p-0">{changes.filter((d) => d.source!.bot_id === botId).map((d) => <ChangeRow key={d.decision_id} d={d} />)}</ul>
-            <ApprovalMessage />
-          </div>
-        </BotProposalsProvider>
-      ))}
-      {withdrawn.length > 0 && (
-        <p className="m-0 mt-2 text-xs text-muted-foreground">
-          {plural(withdrawn.length, "earlier proposal")} dropped today because the account moved on or no brief repeated {withdrawn.length === 1 ? "it" : "them"}: {withdrawn.slice(0, 3).map((d) => d.campaign_name).join(", ")}{withdrawn.length > 3 ? "…" : ""}.
-        </p>
+      ) : (
+        <div className={cn(card, "overflow-hidden")}>
+          {groups.map((g) => <div key={g.key} className="border-t first:border-t-0"><GroupView g={g} name={name} /></div>)}
+        </div>
       )}
+      <p className="m-0 mt-3 flex max-w-[78ch] gap-2 text-[12.5px] text-muted-foreground">
+        <InfoIcon className="mt-0.5 size-4 shrink-0" />
+        <span>Only changes that run on Meta when approved, one per campaign. A newer brief replaces an older proposal; Reject holds a change off until tomorrow.
+          {withdrawn.length > 0 && <> Dropped today: {withdrawn.slice(0, 3).map((d, i) => <span key={d.decision_id}>{i > 0 && ", "}<Button variant="link" className="h-auto p-0 text-[12.5px] text-muted-foreground underline" onClick={() => openCampaign(d.campaign_name)}>{d.campaign_name}</Button></span>)}{withdrawn.length > 3 ? ` and ${withdrawn.length - 3} more` : ""}.</>}
+        </span>
+      </p>
     </section>
   );
 }
@@ -309,8 +308,8 @@ function DidItWork() {
   const [all, setAll] = useState(false);
   return (
     <section aria-label="Did it work">
-      <SectionHead step={3} title="Did it work" count={taken.length}
-        right={<span className="text-xs text-muted-foreground">Changes being read at 3, 24 and 72 hours. Finished ones stay on their campaign.</span>} />
+      <SectionHead step={3} title="Did it work?" count={taken.length}
+        right={<span className="text-xs text-muted-foreground">Budget changes, launches and pauses from the last 4 days, the newest per campaign, judged on orders at 24 and 72 hours.</span>} />
       {taken.length === 0 ? (
         <p className={cn(card, "m-0 px-[22px] py-5 text-[13.5px] text-muted-foreground")}>No change is being followed up right now.</p>
       ) : (
@@ -403,13 +402,8 @@ export function TodayView({ domains }: { domains: DomainView[] }) {
   const view = useMonitoringStore((s) => s.plan);
   const planError = useMonitoringStore((s) => s.planError);
   return (
-    <div className="flex flex-col gap-10">
-      <section aria-label="On track">
-        <SectionHead step={1} title="On track" />
-        <Stand domains={domains} body={view?.plan?.body ?? null} />
-        <AlertLine />
-        <AdviceList />
-      </section>
+    <div className="flex flex-col gap-12">
+      <OnTrack domains={domains} body={view?.plan?.body ?? null} />
       <Decide />
       <DidItWork />
       <Why domains={domains} view={view} planError={planError} />

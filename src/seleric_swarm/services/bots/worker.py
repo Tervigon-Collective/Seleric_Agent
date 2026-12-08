@@ -573,15 +573,18 @@ async def upkeep_decisions(runtime: Any, now: datetime | None = None) -> dict[st
         counts = {"decisions_dropped": ledger.drop_overtaken(conn, now)}
         due = ledger.due(conn, now)[:MAX_FOLLOW_UPS]
     for d in due:
+        verdict = None
         try:
-            line = await ledger.measure(runtime.mcp, d, default_meta_account_id(d["brand_id"]) or "", now)
+            line, verdict, complete = await ledger.measure(runtime.mcp, d, default_meta_account_id(d["brand_id"]) or "", now)
+            if not complete and now < d["taken_at"] + timedelta(hours=d["hours"]) + ledger.ORDERS_WAIT:
+                continue  # D-280: orders for these hours land late; read again on a later tick
         except Exception as exc:
             _log.warning("decision_follow_up_failed decision=%s", d["decision_id"], exc_info=True)
             if now < d["taken_at"] + timedelta(hours=d["hours"] + 2):
                 continue  # try again on a later tick
             line = f"**{d['hours']} h follow-up**: could not be measured ({type(exc).__name__})."
         with engine.begin() as conn:
-            ledger.record_checkpoint(conn, d["decision_id"], d["hours"], line, now)
+            ledger.record_checkpoint(conn, d["decision_id"], d["hours"], line, now, verdict)
         counts["decision_follow_ups"] = counts.get("decision_follow_ups", 0) + 1
     repos = getattr(runtime, "conversations", None)
     if repos is None:

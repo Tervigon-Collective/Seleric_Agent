@@ -13,6 +13,7 @@
 ``POST   /v1/bots/{id}/runs``                     run now (manual) or ask it something (chat)
 ``GET    /v1/bots/{id}/runs``                     recent runs (``?kind=chat`` for the conversation)
 ``GET    /v1/bots/inbox?days=1``                  every bot's non-chat runs since local midnight (D-253 inbox)
+``POST   /v1/bots/decisions/{id}/reject``         ``{"approver": ...}`` drops an open recommendation for the rest of the day
 ``GET    /v1/bots/decisions?days=3``              the decision ledger: open recommendations (with the run that can approve them),
                                                  taken and dropped changes with their follow-ups, and live campaign budgets
 ``POST   /v1/bots/runs/{run_id}/dismiss``         a person dismisses a run from "Needs you" (``{"undo": true}`` brings it back)
@@ -172,6 +173,21 @@ def get_decisions(days: int = 3, _: Principal = Depends(request_principal)) -> d
     """D-278 Marketing pages: Decide, Did it work and each campaign's history read one record per change."""
     with store.engine().begin() as conn:
         return decisions.ledger(conn, days=min(max(days, 1), 14))
+
+
+@router.post("/decisions/{decision_id}/reject")
+def reject_decision(decision_id: str, body: Decision, _: Principal = Depends(request_principal)) -> dict[str, Any]:
+    """D-278: turn an open recommendation down by name; briefs do not reopen it for the rest of the IST day."""
+    from seleric_swarm.services.bots import proposals
+
+    try:
+        who = proposals.check_approver(body.approver)
+        with store.engine().begin() as conn:
+            return decisions.reject(conn, decision_id, who)
+    except proposals.ProposalError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail="no such decision") from exc
 
 
 class Dismiss(BaseModel):

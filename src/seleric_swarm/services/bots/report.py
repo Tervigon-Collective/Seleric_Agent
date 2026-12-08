@@ -141,7 +141,7 @@ def decision_list(answer: str) -> list[dict[str, Any]] | None:
         out.append({"entity": parts[0], "action": word if word in ACTIONS else "other",
                     "field": "daily budget" if "budget" in value else "", "current": _rupees(left),
                     "proposed": _rupees(right) if right else None, "condition": "",
-                    "reason": " — ".join(parts[1:2] + parts[3:])})
+                    "reason": " — ".join(parts[3:]) or parts[1]})  # D-280: the why after the budget, else the action
     return out if inside else None
 
 

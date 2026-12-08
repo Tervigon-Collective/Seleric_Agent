@@ -121,13 +121,27 @@ export interface AdChangeRequest {
   calls: { tool: string; arguments: Record<string, unknown> }[];
   /** D-267: uploaded files this change puts on Meta, shown before anyone approves. */
   creatives?: BotCreative[];
+  /** D-280: the one campaign it changes, in the ledger's terms, so Decide can show it beside the bots' advice. */
+  target?: { campaign_key: string; change: "budget" | "pause" | "resume" | null; after: number | null } | null;
   approved_by: string | null;
   result: { error?: string | null } | null;
   created_at: string;
   expires_at: string;
 }
 /** D-278: one record per change to a Meta campaign (bots.decisions), as the Marketing pages read it. */
-export interface LedgerEvent { at: string; text: string }
+/** D-280 Did it work: a follow-up reading's verdict from orders against the usual (null: too few, or a pause/launch). */
+export type Verdict = "working" | "not_working" | "no_change";
+export interface LedgerEvent {
+  at: string;
+  text: string;
+  /** D-278: a named person turned the change down. */
+  rejected_by?: string;
+  /** D-280: ads switching off/on, seen by the ads watch: on the campaign's timeline, not followed up. */
+  delivery?: boolean;
+  /** D-280: the follow-up reading this event is (3, 24 or 72 h) and its verdict. */
+  checkpoint?: number;
+  verdict?: Verdict | null;
+}
 export interface LedgerDecision {
   decision_id: string;
   brand_id: number;
@@ -257,6 +271,12 @@ export class BotsApi {
   }
   inbox(days = 1): Promise<{ runs: BotRun[] }> { return this.http.request(`/v1/bots/inbox?days=${days}`); }
   decisions(days = 7): Promise<Ledger> { return this.http.request(`/v1/bots/decisions?days=${days}`); }
+  /** D-278: turn an open recommendation down by name; briefs do not reopen it for the rest of the day. */
+  rejectDecision(decisionId: string, approver: string): Promise<{ decision_id: string; state: string; already?: boolean }> {
+    return this.http.request(`/v1/bots/decisions/${encodeURIComponent(decisionId)}/reject`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ approver }),
+    });
+  }
   dismiss(runId: string, undo = false): Promise<{ run_id: string; dismissed_at: string | null }> {
     return this.http.request(`/v1/bots/runs/${enc(runId)}/dismiss`, json("POST", { undo }));
   }

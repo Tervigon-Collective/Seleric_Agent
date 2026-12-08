@@ -277,6 +277,22 @@ async def propose(client: Any, bot: dict[str, Any], run_id: str | None, account_
                        "→ Waiting for approval) before it runs."}
 
 
+def target(calls: Any) -> dict[str, Any] | None:
+    """D-280: the one campaign a filed change touches, in the decision ledger's terms ({campaign_key, change, after}),
+    so Decide can show it beside the bots' advice for that campaign. None for launches and multi-campaign changes."""
+    keys = {f"id={c['arguments']['campaign_id']}" for c in calls or [] if (c.get("arguments") or {}).get("campaign_id")}
+    if len(keys) != 1 or any(not (c.get("arguments") or {}).get("campaign_id") for c in calls):
+        return None
+    out: dict[str, Any] = {"campaign_key": keys.pop(), "change": None, "after": None}
+    for c in calls:
+        args = c["arguments"]
+        if c["tool"] == "meta_campaigns_set_status" and args.get("status") in ("PAUSED", "ACTIVE"):
+            out["change"] = "pause" if args["status"] == "PAUSED" else "resume"
+        elif c["tool"] == "meta_campaigns_update_budget" and args.get("daily_budget") is not None:
+            out["change"], out["after"] = "budget", int(args["daily_budget"]) / 100  # Meta takes paise
+    return out
+
+
 def list_requests(conn: Any, bot_id: str, limit: int = 50) -> list[dict[str, Any]]:
     _expire_old(conn, bot_id)
     rows = conn.execute(text("""SELECT request_id, bot_run_id, plan, status, requested_by, approved_by, result, created_at,
@@ -284,7 +300,8 @@ def list_requests(conn: Any, bot_id: str, limit: int = 50) -> list[dict[str, Any
                                 FROM monitor.live_action_requests WHERE bot_id = :b ORDER BY created_at DESC LIMIT :n"""),
                         {"b": bot_id, "n": limit}).mappings().all()
     return [{**dict(r), "summary": r["plan"].get("summary"), "reason": r["plan"].get("reason"), "change": r["plan"].get("change"),
-             "calls": r["plan"].get("calls"), "creatives": r["plan"].get("creatives") or []} for r in rows]
+             "calls": r["plan"].get("calls"), "creatives": r["plan"].get("creatives") or [],
+             "target": target(r["plan"].get("calls"))} for r in rows]
 
 
 def check_approver(name: str) -> str:

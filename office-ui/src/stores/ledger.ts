@@ -1,9 +1,14 @@
 import { create } from "zustand";
-import { botsApi, type Ledger, type LedgerDecision, type LiveCampaign } from "../api/bots";
+import { botsApi, type AdChangeRequest, type Ledger, type LedgerDecision, type LiveCampaign } from "../api/bots";
+import { useBotsStore } from "./bots";
 
 /** D-278: the decision ledger behind Decide, Did it work and every campaign's history. Polled with Monitoring. */
 interface LedgerStore {
   ledger: Ledger | null;
+  /** Changes filed for approval per bot (chat, uploads, the launch form): they wait on Decide beside the ledger's. */
+  filed: Record<string, AdChangeRequest[]>;
+  /** Who may approve each bot's changes, and whether ad actions are on (same reply as filed). */
+  access: Record<string, { approvers: string[]; enabled: boolean }>;
   error: string | null;
   load: () => Promise<void>;
 }
@@ -12,10 +17,19 @@ export const LEDGER_DAYS = 7;
 
 export const useLedgerStore = create<LedgerStore>((set) => ({
   ledger: null,
+  filed: {},
+  access: {},
   error: null,
   load: async () => {
-    try { set({ ledger: await botsApi.decisions(LEDGER_DAYS), error: null }); }
-    catch (e) { set({ error: e instanceof Error ? e.message : String(e) }); }
+    try {
+      const known = useBotsStore.getState().bots;
+      const [ledger, ids] = await Promise.all([botsApi.decisions(LEDGER_DAYS),
+        known.length ? known.map((b) => b.bot_id) : botsApi.list().then((r) => r.bots.map((b) => b.bot_id))]);
+      const replies = await Promise.all(ids.map(async (id) => [id, await botsApi.proposals(id).catch(() => null)] as const));
+      const filed = Object.fromEntries(replies.map(([id, r]) => [id, r?.proposals ?? ([] as AdChangeRequest[])]));
+      const access = Object.fromEntries(replies.filter(([, r]) => r).map(([id, r]) => [id, { approvers: r!.approvers, enabled: r!.enabled }]));
+      set({ ledger, filed, access, error: null });
+    } catch (e) { set({ error: e instanceof Error ? e.message : String(e) }); }
   },
 }));
 
@@ -30,11 +44,17 @@ export function approvable(d: LedgerDecision): boolean {
   return (field.includes("budget") && d.source.proposal.proposed != null) || field === "status";
 }
 
-/** Taken changes still being read (no 72 h reading yet, made in the last 4 days), newest first: what Did it work follows.
- * Finished ones stay on their campaign's page. */
-export const takenChanges = (l: Ledger | null, now = Date.now()) =>
-  (l?.decisions ?? []).filter((d) => d.state === "taken" && d.taken_at && !d.checkpoints.includes(72) && now - Date.parse(d.taken_at) < 96 * 3600e3)
-    .sort((a, b) => b.taken_at!.localeCompare(a.taken_at!));
+/** D-280 Did it work: real changes made in the last 4 days (budget moves, launches, campaign pauses), the newest per
+ * campaign, newest first. Ads switching off/on stay on the campaign's timeline only; older changes too. */
+export function takenChanges(l: Ledger | null, now = Date.now()): LedgerDecision[] {
+  const newest = new Map<string, LedgerDecision>();
+  for (const d of l?.decisions ?? []) {
+    if (d.state !== "taken" || !d.taken_at || now - Date.parse(d.taken_at) >= 96 * 3600e3 || d.events.some((e) => e.delivery)) continue;
+    const had = newest.get(d.campaign_key);
+    if (!had || had.taken_at! < d.taken_at) newest.set(d.campaign_key, d);
+  }
+  return [...newest.values()].sort((a, b) => b.taken_at!.localeCompare(a.taken_at!));
+}
 
 export function campaignByName(l: Ledger | null): Map<string, LiveCampaign> {
   return new Map((l?.campaigns ?? []).map((c) => [squash(c.name), c]));

@@ -71,7 +71,9 @@ export function ThreadSidebar() {
   );
 
   // Evaluation runs never mix into the date-grouped user history.
-  const userThreads = useMemo(() => filtered.filter((thread) => !isEvalThread(thread.title)), [filtered]);
+  // D-278: a change's follow-up thread opens from its campaign and from Today › Did it work; the list shows it only when searched for.
+  const userThreads = useMemo(() => filtered.filter((thread) => !isEvalThread(thread.title)
+    && (search.trim() !== "" || thread.metadata?.kind !== "decision")), [filtered, search]);
   const evalThreads = useMemo(() => filtered.filter((thread) => isEvalThread(thread.title)), [filtered]);
 
   const groups = useMemo(() => {
