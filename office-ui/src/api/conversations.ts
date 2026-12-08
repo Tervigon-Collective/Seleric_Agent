@@ -49,10 +49,10 @@ export async function sha256(file: Blob): Promise<string> {
   return [...new Uint8Array(digest)].map((value) => value.toString(16).padStart(2, "0")).join("");
 }
 
-/** The date axis a chat's figures are counted on (Core `date_axis`); event date is the only one the UI offers. */
+/** The date axis a chat's figures are counted on (Core `date_axis`); order date is the default (D-282). */
 export type DateAxis = "order_date" | "event_date";
 
-export function conversationScope(now = new Date(), dateAxis: DateAxis = "event_date"): { timezone: string; as_of: string; date_axis: DateAxis } {
+export function conversationScope(now = new Date(), dateAxis: DateAxis = "order_date"): { timezone: string; as_of: string; date_axis: DateAxis } {
   const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || "Asia/Kolkata";
   const parts = new Intl.DateTimeFormat("en-US", {
     timeZone: timezone,
