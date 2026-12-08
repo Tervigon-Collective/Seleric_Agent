@@ -317,25 +317,20 @@ async def execute(runtime: Any, run: dict[str, Any]) -> None:
     format_text, format_row = await _format_doc(mem, bot, trig)
     specs = ((trig or {}).get("config") or {}).get("snapshot") or []  # D-268: track the last brief's decisions live
     live = await tracking.snapshot(runtime.mcp, specs) if specs else {}
-    track, impact_data = "", {}
+    track, impact_data, dec_text = "", {}, ""
     if specs:
         with engine.begin() as conn:
             prev_brief = tracking.previous(conn, bot["bot_id"], run["run_id"])
         track = "\n\n" + tracking.block(prev_brief, live)
+        # D-279: tracking is no longer a PDF page; code appends this block to the email (report.with_tracking)
         if dec_text := tracking.decisions(prev_brief, live):  # status + summary line decided in code, not by the model
-            report_tools.PDF_INSERTS.set({**report_tools.PDF_INSERTS.get(), "[[DECISIONS]]": dec_text})
-            track += ("\n\nDECISIONS (computed in code; the system inserts this exact block, statuses and summary line "
-                      "included, at a line containing only [[DECISIONS]]; read it, never retype or recount it):\n" + dec_text)
+            track += ("\n\nDECISIONS (context only, computed in code; the system adds this block to the email itself: "
+                      "never copy it, and never put decision tracking in the PDF):\n" + dec_text)
         account = next((s["args"].get("account_id") for s in specs if s["args"].get("account_id")), "")
-        try:  # measured in code; a failure leaves the tracking without impact, never an invented one
-            impact_text, impact_data = await tracking.impact(runtime.mcp, prev_brief, live, account)
-            if impact_text:  # the PDF tool puts this exact block where the model writes [[IMPACT]]
-                report_tools.PDF_INSERTS.set({**report_tools.PDF_INSERTS.get(), "[[IMPACT]]": impact_text})
-                track += ("\n\nIMPACT (computed in code; the system inserts this exact block into the PDF at a line "
-                          "containing only [[IMPACT]]; read it, never retype it):\n" + impact_text)
-        except Exception as exc:
+        try:  # measured in code and kept on the run report for the UI; not in the PDF
+            _, impact_data = await tracking.impact(runtime.mcp, prev_brief, live, account)
+        except Exception:
             _log.warning("bot_impact_failed run=%s", run["run_id"], exc_info=True)
-            track += f"\n\nIMPACT: could not be computed ({type(exc).__name__}); write 'Impact not measured' on the page."
     plan_cfg = ((trig or {}).get("config") or {}).get("plan")  # D-276: the day plan's figures, computed in code
     plan_camps: list[dict[str, Any]] = []
     if plan_cfg:
@@ -347,7 +342,9 @@ async def execute(runtime: Any, run: dict[str, Any]) -> None:
             track += (f"\n\nPLAN DAY (use it in the title as is): {plan.title_date(plan_figs['day'], cut)}"
                       "\n\nPLAN FIGURES (computed in code from the data layer; the system inserts each block into the PDF "
                       "at a line containing only its marker; read them, never retype or recompute them):\n\n"
-                      + "\n\n".join(f"{k}\n{v}" for k, v in plan_blocks.items()))
+                      + "\n\n".join(f"{k}\n{v}" for k, v in plan_blocks.items())
+                      + "\n\nALL CAMPAIGNS (for your decision list; the PDF table shows only the biggest; never put this "
+                      "list in the PDF):\n" + plan.campaign_list(plan_figs))
         except Exception as exc:  # no invented figures: the brief says what is missing instead
             _log.warning("bot_plan_failed run=%s", run["run_id"], exc_info=True)
             track += (f"\n\nPLAN FIGURES: could not be computed ({type(exc).__name__}: {str(exc)[:200]}). Do not compute "
@@ -432,6 +429,8 @@ async def execute(runtime: Any, run: dict[str, Any]) -> None:
     if plan_camps and answer:  # every Reduce campaign listed; seen changes are not decisions (2026-12-08)
         answer, signal_notes = report.enforce_signals(answer, plan_camps)
     run_report = await report.build(runtime, run, answer, steps)
+    if specs and dec_text and answer:  # after build: the decision parser reads the model's own list only
+        answer = report.with_tracking(answer, dec_text)
     if specs:  # the next brief diffs against this
         run_report = {**(run_report or {}), "live_state": live, "impact": json.loads(json.dumps(impact_data, default=str))}
     if run_report and decisions:

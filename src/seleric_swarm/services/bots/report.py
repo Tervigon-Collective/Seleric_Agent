@@ -158,6 +158,18 @@ async def build(runtime: Any, run: dict[str, Any], answer: str, steps: list[dict
     return out
 
 
+def with_tracking(answer: str, block: str) -> str:
+    """The email answer with the code's decision-tracking block added before its closing OUTCOME line (D-279: the
+    tracking left the PDF; the reader still sees what was done with the last brief's decisions)."""
+    if not block:
+        return answer
+    lines = answer.rstrip().splitlines()
+    at = len(lines)
+    if lines and lines[-1].strip().strip("*").strip().upper().startswith("OUTCOME:"):
+        at -= 1
+    return "\n".join([*lines[:at], "", "**Last brief's decisions: what was done**", "", block, "", *lines[at:]]).strip()
+
+
 def _bullet_name(line: str) -> str:
     return line.strip().replace("**", "")[2:].replace(" – ", " — ").split(" — ")[0].strip()
 

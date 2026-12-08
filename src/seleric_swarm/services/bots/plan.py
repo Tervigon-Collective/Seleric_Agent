@@ -15,6 +15,7 @@ Weights, cap, cushion and windows come from the trigger's ``plan`` config, not f
 from __future__ import annotations
 
 import asyncio
+from collections import Counter
 from datetime import date, datetime, timedelta
 from typing import Any
 
@@ -22,9 +23,19 @@ from seleric_swarm.services.bots.tracking import IST, _rs, _squash
 
 WINDOWS = ((0, 11), (11, 14), (14, 17), (17, 20), (20, 24))
 DEFAULTS: dict[str, Any] = {
-    "cap_pct": 0.40, "opening_share": 0.80, "cushion": 5000, "bulk_multiple": 3.0, "campaign_days": 10, "sku_count": 6,
+    "cap_pct": 0.40, "opening_share": 0.80, "cushion": 5000, "bulk_multiple": 3.0, "campaign_days": 10, "sku_count": 3,
     "settled_days": [31, 60], "weights": {"same_weekday_4": 0.5, "same_weekday_8": 0.25, "last_7": 0.25},
     "checkpoints": [11, 14, 17, 20], "release_hour": 17,
+    # D-279: the action each campaign row gets, by its signal (the reference brief's wording); a trigger may override
+    "actions": {
+        "first": "First priority. {orders}.",
+        "fund": "Maintain. {orders}.",
+        "watch": "New: small test. {orders}.",
+        "control_slip": "Control budget. Recheck at {recheck}.",
+        "control_recover": "Hold steady pending repeat profitable orders.",
+        "reduce": "Reduce first; keep outside the priority budget.",
+        "pause": "Pause: budget set but no active ad.",
+    },
 }
 SCOPE = "shopify"  # sales platform the plan covers; Amazon is out of scope (owner 2026-12-07)
 MARKERS = ("[[PLAN_EXECUTION]]", "[[PLAN_DEMAND]]", "[[PLAN_CAMPAIGNS]]", "[[PLAN_FORECAST]]")
@@ -46,6 +57,10 @@ def check_config(cfg: Any) -> dict[str, Any]:
                 out[k] = float(out[k]) if k in ("cap_pct", "opening_share", "cushion", "bulk_multiple") else int(out[k])
         if "weights" in out:
             out["weights"] = {str(k): float(v) for k, v in dict(out["weights"]).items()}
+        if "actions" in out:
+            out["actions"] = {**DEFAULTS["actions"], **{str(k): str(v) for k, v in dict(out["actions"]).items()}}
+            if set(out["actions"]) - set(DEFAULTS["actions"]):
+                raise ValueError(f"actions are {sorted(DEFAULTS['actions'])}")
         for k in ("checkpoints", "settled_days"):
             if k in out:
                 out[k] = [int(x) for x in out[k]]
@@ -387,8 +402,8 @@ def live_budgets(camps: list[dict[str, Any]], live: dict[str, Any] | None) -> No
             a["budget"] = "not active"
             continue
         b, lb = _f(r.get("daily_budget")), _f(r.get("lifetime_budget"))
-        a["budget"] = (f"{_rs(b)}/day" if b else f"{_rs(lb)} lifetime" if lb else "—") + (
-            " (no active ad)" if r.get("delivering") is False else "")
+        a["budget"] = _rs(b) if b else f"{_rs(lb)} lifetime" if lb else "—"
+        a["no_ad"] = r.get("delivering") is False  # listed under the table, so each row stays one line (D-279)
 
 
 def release_allowance(cap: float, spent: float, closing_profit: float, cushion: float) -> float:
@@ -468,23 +483,13 @@ def compute(data: dict[str, Any], day: date, cfg: dict[str, Any], cut_hour: int 
 # ---------- markdown blocks ----------
 
 def _execution(p: dict[str, Any], day: date) -> str:
-    tiles = _table(["Net-sales forecast", "Opening spend ceiling", "Spend cap (reserve)", "Expected returns"],
-                   [[_rs(p["forecast"]), _rs(p["opening"]), f"{_rs(p['cap'])} ({_rs(p['reserve'])})",
-                     f"{_pct(p['return_rate'])} = {_rs(p['sales_forecast'] - p['forecast'])}"]])
-    rows = []
-    for i, c in enumerate(p["checkpoints"]):
-        sess = (f"; sessions about {p['sessions_plan'] * c['session_share']:,.0f}"
-                if i == 0 and p["sessions_plan"] and c["session_share"] else "")
-        rows.append([_ampm(c["hour"]), f"{_rs(c['target']) if c['target'] else '—'} placement sales "
-                                       f"({_pct(c['share'], 0)} of the day){sess}"])
-    lines = [tiles, "",
-             f"Basis: net-sales forecast = sales before returns {_rs(p['sales_forecast'])} x (1 − {_pct(p['return_rate'])} "
-             f"return rate of settled orders). Shopify only. Spend = Meta + Google. Cap = {p['cap_pct']:.0%} x net-sales forecast; "
-             f"opening ceiling = {_pct(_div(p['opening'], p['cap']), 0)} of the cap; the reserve is the rest.", "",
-             _table(["Checkpoint", "Cumulative pace reference"], rows)]
+    """Page 1, as the reference brief: three tiles; hourly runs add today so far. Pace references and the rules behind
+    the tiles are on page 4 (the model reads every block and quotes them in its table)."""
+    lines = [_table(["Central net-sales forecast", "Opening spend ceiling", "Conditional maximum"],
+                    [[_rs(p["forecast"]), _rs(p["opening"]), _rs(p["cap"])]])]
     if p.get("no_cut"):
         lines += ["", "Today so far: no complete hour of today's orders, spend and sessions has arrived yet (the data "
-                      "lags the clock by about two hours); the plan above stands until it does."]
+                      "lags the clock by about two hours); the plan stands until it does."]
     if "today" in p:
         t = p["today"]
         gap = (lambda a, b: _rs(a - b) if b else "—")  # noqa: E731
@@ -495,22 +500,14 @@ def _execution(p: dict[str, Any], day: date) -> str:
              ["Orders placed", f"{t['orders']:.0f}", "—", "—"],
              ["Sessions", f"{t['sessions']:,.0f}", f"{t['session_target']:,.0f}" if t["session_target"] else "—",
               f"{t['sessions'] - t['session_target']:+,.0f}" if t["session_target"] else "—"],
-             ["Ad spend (Meta + Google)", _rs(t["spend"]), f"ceiling {_rs(p['opening'])} / cap {_rs(p['cap'])}",
-              f"{_rs(p['opening'] - t['spend'])} / {_rs(p['cap'] - t['spend'])} left"],
+             ["Ad spend (Meta + Google)", _rs(t["spend"]),  # after release the cap is the limit, not the ceiling
+              f"cap {_rs(p['cap'])}" if t["released"] else f"ceiling {_rs(p['opening'])}",
+              f"{_rs((p['cap'] if t['released'] else p['opening']) - t['spend'])} left"],
              ["Reforecast net sales", _rs(t["reforecast"]) if t["reforecast"] is not None else "—", _rs(p["forecast"]),
               gap(t["reforecast"], p["forecast"]) if t["reforecast"] is not None else "—"]]),
             "",
-            f"Reforecast = placement so far ÷ {_pct(t['share'], 0)} (usual share by {_hhmm(t['cut'])}, 4 {_wd(day)}s) "
-            f"x {_k(p['k'])} (sales before returns per rupee of placement) x (1 − {_pct(p['return_rate'])}).",
-            f"Reserve at {_ampm(p['release_hour'])}: release only if the reforecast reaches {_rs(p['forecast'])} and "
-            f"margin {_pct(p['margin'])} x reforecast − cap ≥ {_rs(p['cushion'])}. Now: "
-            f"{'conditions met' if t['release_ok'] else 'conditions not met'}. Further spend allowed now: "
-            f"{_rs(t['allowed_now'])} ("
-            + ("reserve released: max(0, min(cap − spend, margin x reforecast − spend − cushion))" if t["released"] else
-               f"opening ceiling − spend; the reserve opens only from {_ampm(p['release_hour'])} with the conditions met")
-            + f"). If released at {_ampm(p['release_hour'])} on today's figures: {_rs(t['allowance'])}.",
-            f"Dashboard today so far (posts 40–95 min late, returns on booking date): net sales {_rs(t['net_posted'] or 0)}, "
-            f"profit {_rs(t['profit_posted'] or 0)}, closed returns {_rs(t['returns_posted'] or 0)}."]
+            f"Reserve ({_rs(p['reserve'])}): {'released' if t['released'] else 'conditions met, opens at ' + _ampm(p['release_hour']) if t['release_ok'] else 'conditions not met'}; "
+            f"further spend allowed now: {_rs(t['allowed_now'])}."]
     return "\n".join(lines)
 
 
@@ -533,15 +530,16 @@ def _demand(p: dict[str, Any], data: dict[str, Any], day: date) -> str:
             ["Placement basket, incl. GST"] + [_rs(v) if (v := ratio_sum(daily, d, "placement", "placement_orders")) else "—"
                                                 for _, d in cols],
             ["Sales before returns"] + [num("sales_br", d, True) for _, d in cols],
-            ["Closed returns posted"] + [num("returns_closed", d, True) for _, d in cols],
             ["Dashboard net sales"] + [num("net_sales", d, True) for _, d in cols]]
     s, r = p["sessions_plan"], p["rates"]
-    lines = [_table(["Daily average"] + [c for c, _ in cols], rows), ""]
+    lines = [f"Benchmarks use completed days through yesterday. Rates are weighted by sessions; sales before returns = "
+             f"dashboard net sales + closed returns posted that day.", "",
+             _table(["Daily average"] + [c for c, _ in cols], rows), ""]
     if s and all(r.values()):
-        lines.append(f"Planning case (4 {_wd(day)}s): {s:,.0f} sessions x {_pct(r['add_to_cart_rate'], 2)} cart / "
-                     f"{_pct(r['checkout_rate'], 2)} checkout / {_pct(r['conversion_rate'], 2)} purchase = about "
-                     f"{s * r['add_to_cart_rate']:,.0f} cart sessions, {s * r['checkout_rate']:,.0f} checkout sessions and "
-                     f"{s * r['conversion_rate']:,.0f} purchasing sessions.")
+        lines.append(f"{_wd(day)} planning case (4 {_wd(day)}s): {s:,.0f} sessions, a {_pct(r['add_to_cart_rate'], 2)} "
+                     f"cart-session rate, {_pct(r['checkout_rate'], 2)} checkout and {_pct(r['conversion_rate'], 2)} "
+                     f"purchase conversion = about {s * r['add_to_cart_rate']:,.0f} cart sessions, "
+                     f"{s * r['checkout_rate']:,.0f} checkout sessions and {s * r['conversion_rate']:,.0f} purchasing sessions.")
     yd = daily.get((day - timedelta(days=1)).isoformat(), {})
     if yd:
         lines += ["", f"Yesterday ({(day - timedelta(days=1)).strftime('%A %d %b')}, full day): sales before returns "
@@ -549,32 +547,87 @@ def _demand(p: dict[str, Any], data: dict[str, Any], day: date) -> str:
                       f"sales {_rs(yd.get('net_sales', 0))}, ad spend {_rs(yd.get('ad_spend', 0))}, dashboard profit "
                       f"{_rs(yd.get('net_profit', 0))}; placement sales incl. GST {_rs(yd.get('placement', 0))} from "
                       f"{yd.get('placement_orders', 0):.0f} orders."]
-    lines += ["", "Rates are weighted by sessions. Sales before returns = dashboard net sales + closed returns posted that "
-                  "day. Dashboard orders and purchasing web sessions use different definitions."]
+    if "today" in p:
+        t = p["today"]
+        lines += ["", f"### {_wd(day)} update to {_hhmm(t['cut'])} IST",
+                  f"Dashboard net sales {_rs(t['net_posted'] or 0)}, profit {_rs(t['profit_posted'] or 0)}, closed returns "
+                  f"{_rs(t['returns_posted'] or 0)} (dashboard posts 40–95 min late; returns on booking date). This partial "
+                  f"day is excluded from the averages above."]
     return "\n".join(lines)
 
 
+CAMPAIGN_ROWS = 9  # D-279: campaigns in the table (paired rows keep it to one page with SKU timing)
+
+
+def _action(a: dict[str, Any], first: bool, recheck: str, words: dict[str, str]) -> str:
+    """The row's action in the reference brief's words, picked by the profit signal (wording in plan.actions)."""
+    n = round(a["y_orders"])
+    sig = a["signal"]
+    key = ("first" if first else "fund") if sig == "Fund first" else "watch" if sig == "Watch (new)" else \
+          ("control_slip" if a["y_profit"] < 0 else "control_recover") if sig == "Control" else \
+          ("pause" if a.get("no_ad") else "reduce")
+    text = words[key].format(orders=f"{n} order{'' if n == 1 else 's'} yesterday", recheck=recheck)
+    text = text[:-1] if text.endswith("..") else text  # "Recheck at 2 p.m.." when a time ends the sentence
+    return text + (" No active ad." if a.get("no_ad") and key != "pause" else "")
+
+
+def _best_window(counts: list[float]) -> int:
+    return max(range(len(WINDOWS)), key=lambda i: counts[i] / (WINDOWS[i][1] - WINDOWS[i][0]))  # orders per hour
+
+
+def _sku_action(s: dict[str, Any], weekday: str) -> str:
+    """Which window to push a product's ads in: the busiest per hour over 10 days, checked against the same weekdays."""
+    if sum(s["recent"]) < 10:
+        return "Too few orders to time"
+    name = lambda i: f"{WINDOWS[i][0]:02d}–{WINDOWS[i][1]:02d}"  # noqa: E731
+    r, w = _best_window(s["recent"]), _best_window(s["weekdays"])
+    if r == w or sum(s["weekdays"]) < 10:  # a weekday sample under 10 orders cannot overrule the 10 days
+        return f"Push {name(r)}"
+    return f"Push {name(r)}; {weekday}s lean {name(w)}"
+
+
 def _campaigns(p: dict[str, Any], day: date, days: int) -> str:
-    rows = [[a["name"], a["channel"], a.get("budget", "—"), _rs(a["y_spend"]), f"{a['y_orders']:.0f}", _rs(a["y_profit"]), _rs(a["p_profit"]),
-             f"{a['per_rupee']:+.2f}" if a["per_rupee"] is not None else "—", _rs(a["p_dash"]), a["signal"]]
-            for a in p["campaigns"]]
+    every = [a for a in p["campaigns"] if a["name"] != "Unattributed"]
+    # all Fund-first rows, then the most spend yesterday; table keeps the signal order, the rest go in one line
+    pick = sorted(every, key=lambda a: (a["signal"] != "Fund first", -a["y_spend"]))[:CAMPAIGN_ROWS]
+    camps = [a for a in every if a in pick]
+    rest = [a for a in every if a not in pick]
+    cut = (p.get("today") or {}).get("cut")
+    ahead = [c["hour"] for c in p["checkpoints"] if cut is None or c["hour"] > cut]
+    recheck = _ampm(ahead[0]) if ahead else "the 10 p.m. close"
+    words = p["actions"]
+    acts = [_action(a, i == 0, recheck, words) for i, a in enumerate(camps)]
+    rows: list[list[str]] = []
+    i = 0
+    while i < len(camps):  # two campaigns with the same action share a row, as in the reference
+        pair = camps[i:i + 2] if i + 1 < len(camps) and acts[i] == acts[i + 1] else camps[i:i + 1]
+        rows.append([" / ".join(a["name"] for a in pair), " / ".join(_rs(a["y_profit"]) for a in pair), " / ".join(_rs(a["p_profit"]) for a in pair), acts[i]])
+        i += len(pair)
+    un = next((a for a in p["campaigns"] if a["name"] == "Unattributed"), None)
     sku_rows = []
     for s in p["sku"]:
-        sku_rows.append([s["product"], "Last 10 days"] + [f"{n:.0f}" for n in s["recent"]])
-        sku_rows.append(["", f"8 {_wd(day)}s"] + [f"{n:.0f}" for n in s["weekdays"]])
+        sku_rows.append([s["product"], "Last 10 days"] + [f"{n:.0f}" for n in s["recent"]] + [_sku_action(s, _wd(day))])
+        sku_rows.append([s["product"], f"8 {_wd(day)}s"] + [f"{n:.0f}" for n in s["weekdays"]] + [""])
+    prior_end = (day - timedelta(days=2)).strftime("%d %b")
+    counts = ", ".join(f"{n} {sig}" for sig, n in Counter(a["signal"] for a in rest).items())
     return "\n".join([
-        _table(["Campaign", "Channel", "Live budget", "Yesterday spend", "Yesterday orders", "Yesterday profit", f"Prior {days}d profit",
-                "Profit per ₹ (prior)", f"Prior {days}d dashboard profit", "Profit signal"], rows), "",
-        f"Campaigns that spent yesterday. Profit = margin {_pct(p['margin'])} x the campaign's sales before returns x (1 − "
-        f"{_pct(p['return_rate'])} return rate) − its ad spend, the same model as the plan. Dashboard profit books returns "
-        f"on their posting date (bulk postings land on the campaigns that sold those orders weeks earlier). Prior = {days} "
-        f"completed days ending the day before yesterday. Signal (first match): Watch (new) = "
-        f"under 3 days of spend; Fund first = prior profit > 0 and yesterday ≥ 0; Reduce = both negative; Control = the two "
-        f"disagree. Within the cap, budget goes to Fund-first campaigns in order of profit per ₹. Live budget = the Meta "
-        f"daily budget read just before this run (not active = not in the account's active campaigns).", "",
+        _table(["Campaign", "Yesterday profit", f"Prior {days}d profit", f"{_wd(day)} action"], rows), "",
+        f"Profit = margin {_pct(p['margin'])} x sales before returns x (1 − {_pct(p['return_rate'])}) − ad spend; prior = "
+        f"{days} days to {prior_end}. These campaigns spent yesterday; today's delivery depends on settings and budget at "
+        "opening (live budgets: the email's decision list)."
+        + (f" Also spent yesterday: {len(rest)} smaller campaigns ({counts}; {_rs(sum(a['y_spend'] for a in rest))} spend, "
+           f"{_rs(sum(a['y_profit'] for a in rest))} modelled profit); each is in the email's decision list." if rest else "")
+        + (f" Unattributed orders yesterday: {un['y_orders']:.0f} ({_rs(un['y_profit'])} modelled profit)." if un else ""), "",
         "### Orders containing each product by hour (IST)",
-        _table(["Product", "Sample"] + [f"{lo:02d}–{hi:02d}" for lo, hi in WINDOWS], sku_rows), "",
-        "Top products by orders over the last 10 days. A multi-item order counts under each of its products."])
+        _table(["Product", "Sample"] + [f"{lo:02d}–{hi:02d}" for lo, hi in WINDOWS] + ["Timing"], sku_rows)])
+
+
+def campaign_list(p: dict[str, Any]) -> str:
+    """Every campaign row for the model's decision list (prompt only): the PDF table shows the top CAMPAIGN_ROWS, and
+    the 09:00 run has no earlier brief to read the other budgets from."""
+    return "\n".join(f"- {a['name']} — {a['channel']} — live daily budget {a.get('budget', '—')}"
+                     f"{' (no active ad)' if a.get('no_ad') else ''} — {a['signal']}"
+                     for a in p["campaigns"] if a["name"] != "Unattributed")
 
 
 def _forecast(p: dict[str, Any], data: dict[str, Any], day: date) -> str:
@@ -582,53 +635,56 @@ def _forecast(p: dict[str, Any], data: dict[str, Any], day: date) -> str:
     calc = " + ".join(f"{float(p['weights_cfg'][k]):.0%} x {_rs(v)} ({wl.get(k, k)})" for k, v in p["parts"].items() if v is not None)
     m, cap, opening, keep = p["margin"], p["cap"], p["opening"], 1.0 - p["return_rate"]
     scen = [["Downside", p["downside"], opening], ["Central / reserve held", p["forecast"], opening],
-            ["Central / reserve used", p["forecast"], cap], ["Strong", p["strong"], cap]]
+            ["Central / reserve used", p["forecast"], cap], [f"Strong {_wd(day)}", p["strong"], cap]]
     st = p["settled"]
-    shop = st.get("shopify") or {}
-    base = shop.get("gross_sales", 0.0) - shop.get("discounts", 0.0) - shop.get("cancels", 0.0)
     daily, w = data["daily"], windows(day)
-    pace = ", ".join(f"{_ampm(c['hour'])} {_pct(c['share'], 0)}" for c in p["checkpoints"])
+    pace = ", ".join(f"{_ampm(c['hour'])} {_pct(c['share'], 0)} ({_rs(c['target']) if c['target'] else '—'})"
+                     for c in p["checkpoints"])
+    first = p["checkpoints"][0] if p["checkpoints"] else None
+    sess = (f" Sessions by {_ampm(first['hour'])}: about {p['sessions_plan'] * first['session_share']:,.0f}."
+            if first and p["sessions_plan"] and first["session_share"] else "")
     bulk = "; ".join(f"{d} {_rs(v)}" for d, v in sorted(p["bulk"].items())) or "none"
+    actuals = ", ".join(_rs(b["actual"]) for b in p["backtest"])
     return "\n".join([
+        "The forecast is sales before returns (Shopify only); returns are taken off at the settled return rate. "
+        "Spend = Meta + Google. Hour shares use placement sales incl. GST.", "",
         f"### How the {_rs(p['forecast'])} estimate was calculated",
-        f"Sales before returns: {calc} = {_rs(p['sales_forecast'])}."
-        + (f" Across 12 {_wd(day)}s it averaged {_rs(p['avg12'])}." if p["avg12"] else ""),
-        f"Expected returns on these orders: {_pct(p['return_rate'])} x {_rs(p['sales_forecast'])} = "
-        f"{_rs(p['sales_forecast'] - p['forecast'])}, so net sales {_rs(p['forecast'])}.",
+        f"{calc} = {_rs(p['sales_forecast'])} sales before returns, less {_pct(p['return_rate'])} expected returns "
+        f"({_rs(p['sales_forecast'] - p['forecast'])}) = {_rs(p['forecast'])} net sales."
+        + (f" Across 12 {_wd(day)}s sales before returns averaged {_rs(p['avg12'])}." if p["avg12"] else ""),
         "",
-        _table(["Back-test day", "Forecast then", "Actual (before returns)", "Error"],
-               [[b["day"], _rs(b["forecast"]), _rs(b["actual"]), _rs(b["error"])] for b in p["backtest"]]),
-        "",
-        f"Average absolute error {_rs(p['mae'])} on sales before returns. Downside / strong = (forecast ∓ error) x "
-        f"(1 − return rate) = {_rs(p['downside'])} / {_rs(p['strong'])} net sales.",
+        (f"Last {len(p['backtest'])} {_wd(day)} actuals (before returns) were {actuals}. Replaying the same rule with only "
+         f"the data available before each {_wd(day)} gave an average absolute error of {_rs(p['mae'])}."
+         if p["backtest"] else "No back-test: too little history."),
         "",
         _table(["Closing scenario", "Net sales", "Total spend", "Modelled profit"], [[n, _rs(s), _rs(sp), _rs(m * s - sp)] for n, s, sp in scen]),
         "",
-        f"Modelled profit = margin {_pct(m)} x net sales − spend (contribution before ads ÷ net sales of settled orders, "
-        f"{st['from']} to {st['to']}); excludes fixed overhead and tax. At {_rs(cap)} spend, break-even is "
-        f"{_rs(cap / m)} net sales; at the downside {_rs(p['downside'])} that spend gives {_rs(m * p['downside'] - cap)}.",
+        f"Contribution before ads: {_pct(m)} of net sales (settled orders {st['from']} to {st['to']}). Modelled profit "
+        f"excludes fixed overhead and tax. Downside / strong = forecast ∓ the back-test error. At {_rs(cap)} spend, "
+        f"break-even is {_rs(cap / m)} net sales; at the downside {_rs(p['downside'])} that spend gives {_rs(m * p['downside'] - cap)}.",
         "",
-        "### Returns, analysed separately",
+        "### Returns and the reserve-release rule",
         f"Return rate {_pct(p['return_rate'])} = Shopify returns {_rs(st.get('return_revenue', 0))} + RTO "
-        f"{_rs(st.get('rto_revenue', 0))} on orders placed {st['from']} to {st['to']} (order date) ÷ their sales before "
-        f"returns {_rs(base)} (gross − discounts − cancels).",
-        f"Dashboard postings by booking date: closed returns averaged {_rs(avg(daily, w['same_weekday_4'], 'returns_closed') or 0)} "
-        f"on the last 4 {_wd(day)}s, {_rs(avg(daily, w['last_7'], 'returns_closed') or 0)} over 7 days and "
-        f"{_rs(avg(daily, w['last_28'], 'returns_closed') or 0)} over 28 days. Bulk postings in the last 28 days (over "
-        f"{p['bulk_multiple']:g}x the 28-day mean): {bulk}. A bulk posting can turn the dashboard day negative without any "
-        f"change in demand; it is kept out of the forecast and the reserve rule.",
+        f"{_rs(st.get('rto_revenue', 0))} on orders placed {st['from']} to {st['to']}, by order date. Closed returns posted "
+        f"averaged {_rs(avg(daily, w['same_weekday_4'], 'returns_closed') or 0)} on the last 4 {_wd(day)}s, "
+        f"{_rs(avg(daily, w['last_7'], 'returns_closed') or 0)} over 7 days and "
+        f"{_rs(avg(daily, w['last_28'], 'returns_closed') or 0)} over 28 days. Bulk postings (over "
+        f"{p['bulk_multiple']:g}x the 28-day mean): {bulk}; they can turn the dashboard day negative without any change "
+        f"in demand and are kept out of the forecast and the reserve rule.",
         "",
-        f"Reserve rule: at {_ampm(p['release_hour'])}, release the {_rs(p['reserve'])} reserve only if the reforecast reaches "
-        f"{_rs(p['forecast'])} and margin x reforecast − cap ≥ {_rs(p['cushion'])}. Then limit further spend to the smaller "
-        f"of {_rs(cap)} less spend to date and margin x reforecast − spend to date − {_rs(p['cushion'])}, floored at zero.",
+        f"Cap = {p['cap_pct']:.0%} x net-sales forecast ({_rs(cap)}); opening ceiling = "
+        f"{_pct(_div(opening, cap), 0)} of it ({_rs(opening)}); the {_rs(p['reserve'])} reserve is the rest. At "
+        f"{_ampm(p['release_hour'])}, release it only if the reforecast reaches {_rs(p['forecast'])} and margin x "
+        f"reforecast − cap ≥ {_rs(p['cushion'])}. Then limit further spend to the smaller of {_rs(cap)} less spend to "
+        f"date and margin x reforecast − spend to date − {_rs(p['cushion'])}, floored at zero.",
         "",
-        f"Pacing: 4 {_wd(day)}s gave {_k(p['k'])} sales before returns per rupee of placement sales (incl. GST), so "
-        f"{_rs(p['sales_forecast'])} implies about {_rs(p['implied_placement'] or 0)} placement sales. By {pace} the day had "
-        f"typically booked that share. Reforecast = observed placement ÷ elapsed share x {_k(p['k'])} x {keep:.3f}."])
+        f"Pacing: 4 {_wd(day)}s gave {_k(p['k'])} sales before returns per rupee of placement sales, so "
+        f"{_rs(p['sales_forecast'])} implies about {_rs(p['implied_placement'] or 0)} placement sales. Cumulative share and "
+        f"pace reference by {pace}.{sess} Reforecast = observed placement ÷ elapsed share x {_k(p['k'])} x {keep:.3f}."])
 
 
 def blocks(plan: dict[str, Any], data: dict[str, Any], day: date, cfg: dict[str, Any]) -> dict[str, str]:
-    plan = {**plan, "weights_cfg": cfg["weights"], "release_hour": int(cfg["release_hour"]),
+    plan = {**plan, "weights_cfg": cfg["weights"], "release_hour": int(cfg["release_hour"]), "actions": cfg["actions"],
             "bulk_multiple": float(cfg["bulk_multiple"])}
     return {"[[PLAN_EXECUTION]]": _execution(plan, day), "[[PLAN_DEMAND]]": _demand(plan, data, day),
             "[[PLAN_CAMPAIGNS]]": _campaigns(plan, day, int(cfg["campaign_days"])),
@@ -640,6 +696,7 @@ async def build(mcp: Any, brand: str, cfg_in: dict[str, Any] | None, now: dateti
     """PDF blocks keyed by marker, plus the plan figures for the model. ``mode: track`` adds today so far; ``live`` is
     the run's Meta snapshot (live budgets)."""
     cfg = {**DEFAULTS, **(cfg_in or {})}
+    cfg["actions"] = {**DEFAULTS["actions"], **(cfg.get("actions") or {})}  # a trigger may override some wording only
     now = (now or datetime.now(IST)).astimezone(IST)
     day = now.date()
     data = await fetch(mcp, brand, day, cfg)

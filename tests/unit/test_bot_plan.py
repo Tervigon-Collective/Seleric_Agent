@@ -77,6 +77,8 @@ def test_hour_share_reforecast_and_release():
     hourly[(DAY.isoformat(), 9)] = (150_000.0, 9.0)  # a strong day: reforecast 1,50,000 net at an 18:00 cut
     late = plan.compute(data, DAY, CFG, cut_hour=17)
     assert late["today"]["released"] is True and late["today"]["allowed_now"] == late["today"]["allowance"]
+    ex = plan.blocks(late, data, DAY, CFG)["[[PLAN_EXECUTION]]"]
+    assert "| cap ₹36,000 |" in ex and "ceiling ₹28,800" not in ex  # released: spend is judged against the cap
 
 
 def test_campaign_signals_rank_by_profit_per_rupee():
@@ -152,6 +154,48 @@ def test_live_budgets_by_exact_name_only():
              {"name": "TH-487-COMFY", "channel": "meta"}, {"name": "PMax", "channel": "google"},
              {"name": "Unattributed", "channel": "—"}]
     plan.live_budgets(camps, live)
-    assert [c["budget"] for c in camps] == ["₹3,000/day", "₹2,500/day (no active ad)", "not active", "—", "—"]
+    assert [c["budget"] for c in camps] == ["₹3,000", "₹2,500", "not active", "—", "—"]
+    assert [c.get("no_ad") for c in camps[:2]] == [False, True]
     plan.live_budgets(camps, {"meta_campaigns_list": {"rows": None}})
     assert camps[0]["budget"] == "not read"
+
+
+def test_blocks_follow_the_reference_layout():
+    """D-279: page 1 = three tiles; campaigns = 5 columns without Unattributed; back-test as a sentence; pace on page 4."""
+    p = plan.compute(_data(_daily()), DAY, CFG)
+    b = plan.blocks(p, _data(_daily()), DAY, CFG)
+    assert b["[[PLAN_EXECUTION]]"].splitlines()[0] == "| Central net-sales forecast | Opening spend ceiling | Conditional maximum |"
+    assert "Checkpoint" not in b["[[PLAN_EXECUTION]]"]
+    assert "Back-test day" not in b["[[PLAN_FORECAST]]"] and "average absolute error" in b["[[PLAN_FORECAST]]"]
+    assert "Pacing:" in b["[[PLAN_FORECAST]]"]
+    head = next(line for line in b["[[PLAN_CAMPAIGNS]]"].splitlines() if line.startswith("| Campaign"))
+    assert head.count("|") == 5 and "| Unattributed |" not in b["[[PLAN_CAMPAIGNS]]"]
+    many = [{"name": f"C{i}", "channel": "meta", "signal": "Fund first" if i == 0 else "Reduce", "y_spend": float(i),
+             "y_profit": -1.0, "p_profit": -1.0, "y_orders": 3.0, "budget": "₹1", "no_ad": i == 14} for i in range(15)]
+    text = plan._campaigns({**p, "campaigns": many, "actions": plan.DEFAULTS["actions"]}, DAY, 10)
+    rows = [line for line in text.splitlines() if line.startswith("| C") and not line.startswith("| Campaign")]
+    # C0 is Fund first (kept though it spent least) and first priority; the 8 biggest Reduce rows (C7-C14) pair up;
+    # C14 (no active ad) is the pause row
+    assert rows[0] == "| C0 | −₹1 | −₹1 | First priority. 3 orders yesterday. |"
+    assert rows[1].startswith("| C7 / C8 | −₹1 / −₹1 |") and rows[1].endswith("| Reduce first; keep outside the priority budget. |")
+    assert "| C14 | −₹1 |" in text and "Pause: budget set but no active ad." in text
+    assert "6 smaller campaigns (6 Reduce;" in text and "each is in the email's decision list" in text
+
+
+def test_sku_timing_and_control_recheck():
+    assert plan._sku_action({"recent": [1, 1, 1, 1, 1], "weekdays": [0] * 5}, "Sunday") == "Too few orders to time"
+    assert plan._sku_action({"recent": [10, 9, 3, 3, 4], "weekdays": [2, 6, 1, 1, 0]}, "Sunday") == "Push 11–14"
+    assert plan._sku_action({"recent": [5, 3, 3, 9, 4], "weekdays": [2, 9, 1, 1, 0]}, "Sunday") == "Push 17–20; Sundays lean 11–14"
+    a = {"signal": "Control", "y_profit": -5.0, "y_orders": 1.0}
+    assert plan._action(a, False, "2 p.m.", plan.DEFAULTS["actions"]) == "Control budget. Recheck at 2 p.m."
+    assert plan._action({**a, "no_ad": True}, False, "2 p.m.", plan.DEFAULTS["actions"]).endswith("2 p.m. No active ad.")
+    with __import__("pytest").raises(ValueError, match="actions"):
+        plan.check_config({"actions": {"scale": "x"}})
+
+
+def test_tracking_goes_before_the_outcome_line():
+    from seleric_swarm.services.bots import report
+
+    out = report.with_tracking("Head\n\nOUTCOME: action_needed — x", "| a | b |")
+    assert out.splitlines()[-1] == "OUTCOME: action_needed — x" and "| a | b |" in out
+    assert report.with_tracking("Head", "") == "Head"
