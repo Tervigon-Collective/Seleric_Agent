@@ -1,4 +1,5 @@
 import { createContext, createElement, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { create } from "zustand";
 import { botsApi, type AdChangeRequest, type Proposal } from "../api/bots";
 import { POLL_MS } from "../stores/bots";
 
@@ -34,11 +35,22 @@ export type BotProposalsApi = {
 
 const ProposalsCtx = createContext<BotProposalsApi | null>(null);
 
+const APPROVER_KEY = "seleric.approver";
+/** D-278: the approver is picked once per browser session and shared by every bot's changes on the page. */
+export const useApproverStore = create<{ approver: string; setApprover: (v: string) => void }>((set) => ({
+  approver: (() => { try { return sessionStorage.getItem(APPROVER_KEY) ?? ""; } catch { return ""; } })(),
+  setApprover: (approver) => {
+    set({ approver });
+    try { sessionStorage.setItem(APPROVER_KEY, approver); } catch { /* best effort */ }
+  },
+}));
+
 function useBotProposalsState(botId: string | null | undefined): BotProposalsApi {
   const [rows, setRows] = useState<AdChangeRequest[]>([]);
   const [approvers, setApprovers] = useState<string[]>([]);
   const [enabled, setEnabled] = useState(false);
-  const [approver, setApprover] = useState("");
+  const approver = useApproverStore((s) => s.approver);
+  const setApprover = useApproverStore((s) => s.setApprover);
   const [busy, setBusy] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
 

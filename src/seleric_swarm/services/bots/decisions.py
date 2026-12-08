@@ -331,3 +331,62 @@ def for_runs(conn: Connection, runs: list[dict[str, Any]]) -> dict[str, str]:
                                   WHERE d.thread_id IS NOT NULL AND x->>'run_id' = ANY(:ids)"""), {"ids": ids}).mappings():
         out[f"{r['run_id']}:{r['campaign_key']}:{r['change']}"] = r["thread_id"]
     return out
+
+
+# ---------------------------------------------------------------- read side (Marketing pages, D-278)
+
+def _resolve(conn: Connection, d: dict[str, Any], names: dict[str, str]) -> dict[str, Any] | None:
+    """The run and proposal index behind an open recommendation, so Approve can run it from the newest brief."""
+    for said in reversed(d["recommended_by"] or []):
+        run = conn.execute(text("SELECT bot_id, report FROM bots.runs WHERE run_id = :r"),
+                           {"r": said.get("run_id")}).mappings().first()
+        if not run:
+            continue
+        rep = run["report"] or {}
+        known = {**names, **((rep.get("live_state") or {}).get(live_state.CAMPAIGNS) or {}).get("names", {})}
+        for i, p in enumerate(rep.get("proposals") or []):
+            if kind_of(p) == d["change"] and matched(str(p.get("entity") or ""), known) == d["campaign_key"]:
+                return {"run_id": said["run_id"], "bot_id": run["bot_id"], "index": i, "proposal": p}
+    return None
+
+
+def ledger(conn: Connection, days: int = 3, now: datetime | None = None) -> dict[str, Any]:
+    """Every open recommendation, and what was taken or dropped in the last ``days``, with live campaign budgets."""
+    now = now or datetime.now(UTC)
+    since = now - timedelta(days=days)
+    rows = [dict(r) for r in conn.execute(text("""SELECT * FROM bots.decisions
+                                                   WHERE state = 'recommended' OR updated_at > :since
+                                                   ORDER BY updated_at DESC"""), {"since": since}).mappings()]
+    lives: dict[int, dict[str, Any]] = {}
+    campaigns: dict[str, dict[str, Any]] = {}
+    out = []
+    for d in rows:
+        live = lives.get(d["brand_id"])
+        if live is None:
+            live = lives[d["brand_id"]] = live_state.latest(conn, d["brand_id"])
+            read = live.get(live_state.CAMPAIGNS) or {}
+            for key, row in (read.get("rows") or {}).items():
+                campaigns[key] = {"key": key, "name": (read.get("names") or {}).get(key, ""), "brand_id": d["brand_id"],
+                                  "daily_budget": _num(row.get("daily_budget")), "status": row.get("effective_status"),
+                                  "checked_at": read.get("checked_at")}
+        names = (live.get(live_state.CAMPAIGNS) or {}).get("names") or {}
+        item = {k: d[k] for k in ("decision_id", "brand_id", "campaign_key", "campaign_name", "change", "state",
+                                  "taken_by", "thread_id", "events", "recommended_by")}
+        item.update(before_value=_num(d["before_value"]), after_value=_num(d["after_value"]),
+                    checkpoints=sorted(d["checkpoints"] or []), taken_at=d["taken_at"].isoformat() if d["taken_at"] else None,
+                    created_at=d["created_at"].isoformat(), updated_at=d["updated_at"].isoformat())
+        if not item["campaign_name"]:
+            item["campaign_name"] = names.get(d["campaign_key"], "")
+        if d["state"] == "recommended":
+            src = _resolve(conn, d, names)
+            item["source"] = src
+            item["live"] = live_state.verdict(src["proposal"], live, {d["campaign_key"]: item["campaign_name"]}) if src else None
+        out.append(item)
+    if not lives:  # no decisions in the window: still show the budgets of every brand a bot watches
+        for (bid,) in conn.execute(text("SELECT DISTINCT brand_id FROM bots.bots")):
+            read = live_state.latest(conn, bid).get(live_state.CAMPAIGNS) or {}
+            for key, row in (read.get("rows") or {}).items():
+                campaigns[key] = {"key": key, "name": (read.get("names") or {}).get(key, ""), "brand_id": bid,
+                                  "daily_budget": _num(row.get("daily_budget")), "status": row.get("effective_status"),
+                                  "checked_at": read.get("checked_at")}
+    return {"decisions": out, "campaigns": list(campaigns.values()), "server_time": now.isoformat()}

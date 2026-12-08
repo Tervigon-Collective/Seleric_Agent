@@ -41,3 +41,38 @@ def test_a_decision_title_says_the_change_in_words():
     d = {"change": "cut", "campaign_name": "TH-336-PAWTECH-2DEC-UGC", "campaign_key": "id=1", "before_value": 4000,
          "after_value": 3600}
     assert decisions.title(d) == "Decision · Cut TH-336-PAWTECH-2DEC-UGC · ₹4,000 → ₹3,600 a day"
+
+
+class _Rows:
+    def __init__(self, row):
+        self.row = row
+
+    def mappings(self):
+        return self
+
+    def first(self):
+        return self.row
+
+
+class _Conn:
+    """Answers the one run lookup _resolve makes."""
+
+    def __init__(self, runs):
+        self.runs = runs
+
+    def execute(self, _sql, params):
+        return _Rows(self.runs.get(params["r"]))
+
+
+def test_an_open_recommendation_resolves_to_the_newest_run_that_names_it():
+    names = {"id=1": "DOG HARNESS-CS-3DEC", "id=2": "TH-284-CRABDASH TOY-1DEC"}
+    old = {"bot_id": "b", "report": {"proposals": [{"entity": "TH-284-CRABDASH TOY-1DEC", "field": "daily budget",
+                                                     "current": 3000, "proposed": 2400}]}}
+    new = {"bot_id": "b", "report": {"proposals": [
+        {"entity": "DOG HARNESS-CS-3DEC", "field": "daily budget", "current": 3000, "proposed": 2700},
+        {"entity": "TH-284-CRABDASH TOY-1DEC", "field": "daily budget", "current": 4800, "proposed": 3840}]}}
+    d = {"change": "cut", "campaign_key": "id=2", "recommended_by": [{"run_id": "r_old"}, {"run_id": "r_new"}]}
+    got = decisions._resolve(_Conn({"r_old": old, "r_new": new}), d, names)
+    assert (got["run_id"], got["index"], got["proposal"]["proposed"]) == ("r_new", 1, 3840)
+    # A raise for the same campaign is a different decision: nothing in these runs approves it.
+    assert decisions._resolve(_Conn({"r_old": old, "r_new": new}), {**d, "change": "raise"}, names) is None

@@ -13,6 +13,8 @@
 ``POST   /v1/bots/{id}/runs``                     run now (manual) or ask it something (chat)
 ``GET    /v1/bots/{id}/runs``                     recent runs (``?kind=chat`` for the conversation)
 ``GET    /v1/bots/inbox?days=1``                  every bot's non-chat runs since local midnight (D-253 inbox)
+``GET    /v1/bots/decisions?days=3``              the decision ledger: open recommendations (with the run that can approve them),
+                                                 taken and dropped changes with their follow-ups, and live campaign budgets
 ``POST   /v1/bots/runs/{run_id}/dismiss``         a person dismisses a run from "Needs you" (``{"undo": true}`` brings it back)
 ``GET    /v1/bots/{id}/activity``                 the right-sidebar timeline
 ``GET    /v1/bots/{id}/proposals``                the bot's proposed ad changes (D-262) + who may approve
@@ -163,6 +165,13 @@ def _judged(conn: Any, runs: list[dict[str, Any]]) -> list[dict[str, Any]]:
 def get_inbox(days: int = 1, _: Principal = Depends(request_principal)) -> dict[str, Any]:
     with store.engine().begin() as conn:
         return {"runs": _judged(conn, store.inbox(conn, days=min(max(days, 1), 14)))}
+
+
+@router.get("/decisions")
+def get_decisions(days: int = 3, _: Principal = Depends(request_principal)) -> dict[str, Any]:
+    """D-278 Marketing pages: Decide, Did it work and each campaign's history read one record per change."""
+    with store.engine().begin() as conn:
+        return decisions.ledger(conn, days=min(max(days, 1), 14))
 
 
 class Dismiss(BaseModel):

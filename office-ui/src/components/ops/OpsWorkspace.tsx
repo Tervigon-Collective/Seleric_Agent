@@ -11,6 +11,7 @@ import { useConversationStore } from "../../stores/conversation";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { HistoryIcon } from "lucide-react";
 import { useBotsStore } from "../../stores/bots";
+import { useLedgerStore } from "../../stores/ledger";
 import { useMonitoringStore } from "../../stores/monitoring";
 import { useShellStore } from "../../stores/shell";
 import { MonitoringConfig } from "./MonitoringConfig";
@@ -51,7 +52,7 @@ export function OpsWorkspace(_props: { dark?: boolean } = {}) {
 
   useEffect(() => {
     // Today's decisions read the numbers, the plan and every bot's runs; the alerts poll on their own (AppFrame).
-    const all = () => { void load(); void useBotsStore.getState().loadInbox(); };
+    const all = () => { void load(); void useBotsStore.getState().loadInbox(); void useLedgerStore.getState().load(); };
     all();
     // Re-read while the tab is visible; the server only recomputes on its own schedule, so this is cheap.
     const id = window.setInterval(() => { if (!document.hidden) all(); }, POLL_MS);
@@ -81,7 +82,7 @@ export function OpsWorkspace(_props: { dark?: boolean } = {}) {
             <div className="mx-auto min-h-full max-w-[1264px] px-6 pt-8 pb-20 md:px-12">
               <header className="mb-6 flex flex-wrap items-center justify-between gap-4">
                 <h1 className="m-0 text-[22px] font-semibold tracking-[-0.02em]">Choose what to monitor</h1>
-                <Button variant="outline" onClick={() => openOps("dashboard")}>Back to Monitoring</Button>
+                <Button variant="outline" onClick={() => openOps("dashboard")}>Back to Today</Button>
               </header>
               <MonitoringConfig />
             </div>

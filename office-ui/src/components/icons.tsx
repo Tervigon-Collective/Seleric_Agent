@@ -1,5 +1,5 @@
 /** The app's icon names, backed by lucide (shadcn's icon library). Same names and props as before. */
-import {
+import { ChartColumnIcon as ChartColumn,
   ActivityIcon as Activity, BotIcon as Bot, ArchiveIcon as Archive, ArrowDownIcon as ArrowDown, ArrowRightIcon as ArrowRight,
   BookTextIcon as BookText, CheckIcon as Check, ChevronDownIcon as ChevronDown, CopyIcon as Copy, DownloadIcon as Download,
   EllipsisIcon as Ellipsis, ImageIcon as Image, LinkIcon as Link, Maximize2Icon as Maximize, MenuIcon as Menu,
@@ -62,3 +62,4 @@ export const FileTextIcon = wrap(FileText);
 export const MessageIcon = wrap(MessageCircle);
 export const AlertIcon = wrap(TriangleAlert);
 export const ChevronLeftIcon = wrap(ChevronLeft);
+export const CampaignsIcon = wrap(ChartColumn);

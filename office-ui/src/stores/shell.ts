@@ -2,8 +2,9 @@ import { create } from "zustand";
 
 export type DetailTab = "Causal" | "Debug" | "Memory";
 export type Workspace = "conversation" | "office" | "ops";
-/** Monitoring's pages: Today (dashboard), Bots, Alerts (notifications), and Choose metrics (monitoring). */
-export type OpsPage = "dashboard" | "monitoring" | "notifications" | "bots";
+/** D-278 Marketing pages: Today (dashboard), Campaigns (?campaign= opens one), Bots, the Alert log (notifications),
+ * and Choose metrics (monitoring). */
+export type OpsPage = "dashboard" | "campaigns" | "monitoring" | "notifications" | "bots";
 
 const DETAIL_TABS: readonly DetailTab[] = ["Debug", "Causal", "Memory"];
 const DETAILS_OPEN_KEY = "seleric.detailsOpen";
@@ -69,7 +70,7 @@ function initialOpsPage(): OpsPage {
   const params = new URLSearchParams(location.search);
   if (params.get("notifications") === "1") return "notifications";
   const ops = params.get("ops");
-  if (ops === "monitoring" || ops === "notifications" || ops === "bots") return ops;
+  if (ops === "monitoring" || ops === "notifications" || ops === "bots" || ops === "campaigns") return ops;
   if (params.has("bots")) return "bots"; // Bots used to be its own workspace
   if (ops === "live") return "notifications"; // the Live ads tab is gone; old links land on Activity
   return "dashboard";

@@ -22,7 +22,8 @@ interface BotsStore {
   busy: boolean;
   /** A webhook's secret from the reply that created it; shown once, cleared when another bot opens. */
   newSecret: { triggerId: string; secret: string } | null;
-  loadList: () => Promise<void>;
+  /** pickFirst=false (the Bots overview) opens a bot only when the URL names one. */
+  loadList: (pickFirst?: boolean) => Promise<void>;
   loadInbox: (days?: number) => Promise<void>;
   dismiss: (runId: string, undo?: boolean) => Promise<void>;
   select: (id: string | null) => Promise<void>;
@@ -72,14 +73,14 @@ export const useBotsStore = create<BotsStore>((set, get) => {
     bots: [], templates: [], readTools: [], selectedId: null, bot: null, runs: [], chat: [], activity: [], inbox: [], inboxDays: 1,
     error: null, busy: false, newSecret: null,
 
-    loadList: async () => {
+    loadList: async (pickFirst = true) => {
       try {
         const [{ bots }, t] = await Promise.all([botsApi.list(), get().templates.length ? null : botsApi.templates()]);
         set({ bots, ...(t ? { templates: t.templates, readTools: t.read_tools } : {}) });
         const current = get().selectedId;
         // First open, or the open bot was deleted (here or elsewhere): open the one in the URL, else the first.
-        if (current ? !bots.some((b) => b.bot_id === current) : bots.length) {
-          const want = urlBot();
+        const want = urlBot();
+        if (current ? !bots.some((b) => b.bot_id === current) : bots.length && (pickFirst || want)) {
           await get().select((bots.find((b) => b.bot_id === (current ?? want)) ?? bots[0])?.bot_id ?? null);
         }
       } catch (e) { set({ error: message(e) }); }

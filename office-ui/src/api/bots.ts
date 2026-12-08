@@ -126,6 +126,32 @@ export interface AdChangeRequest {
   created_at: string;
   expires_at: string;
 }
+/** D-278: one record per change to a Meta campaign (bots.decisions), as the Marketing pages read it. */
+export interface LedgerEvent { at: string; text: string }
+export interface LedgerDecision {
+  decision_id: string;
+  brand_id: number;
+  campaign_key: string;
+  campaign_name: string;
+  change: "cut" | "raise" | "pause" | "resume" | "launch";
+  state: "recommended" | "taken" | "dropped";
+  before_value: number | null;
+  after_value: number | null;
+  taken_by: string | null;
+  taken_at: string | null;
+  thread_id: string | null;
+  events: LedgerEvent[];
+  checkpoints: number[];
+  recommended_by: { run_id: string; bot: string; at: string; current: number | null; proposed: number | null; reason: string; condition?: string }[];
+  created_at: string;
+  updated_at: string;
+  /** Open recommendations only: the newest run that proposed it, so Approve runs that run's proposal. */
+  source?: { run_id: string; bot_id: string; index: number; proposal: Proposal } | null;
+  live?: LiveVerdict | null;
+}
+/** The newest watch read of a campaign on Meta. */
+export interface LiveCampaign { key: string; name: string; brand_id: number; daily_budget: number | null; status: string | null; checked_at: string | null }
+export interface Ledger { decisions: LedgerDecision[]; campaigns: LiveCampaign[]; server_time: string }
 export interface Mover { entity: string; figure: string; note: string }
 export interface AnswerCheck { label: string; now: string; normal: string; read: string }
 /** A06's account meters, as the planner and the API read them. ``null`` band = no target or too little data, never "healthy". */
@@ -230,6 +256,7 @@ export class BotsApi {
     return this.http.request(`/v1/bots/${enc(id)}/runs${kind ? `?kind=${kind}` : ""}`);
   }
   inbox(days = 1): Promise<{ runs: BotRun[] }> { return this.http.request(`/v1/bots/inbox?days=${days}`); }
+  decisions(days = 7): Promise<Ledger> { return this.http.request(`/v1/bots/decisions?days=${days}`); }
   dismiss(runId: string, undo = false): Promise<{ run_id: string; dismissed_at: string | null }> {
     return this.http.request(`/v1/bots/runs/${enc(runId)}/dismiss`, json("POST", { undo }));
   }

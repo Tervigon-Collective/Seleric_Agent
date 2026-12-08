@@ -50,6 +50,21 @@ describe("bots routing", () => {
   });
 });
 
+describe("marketing routing (D-278)", () => {
+  it("opens Campaigns with its campaign, drops the campaign on leaving, and still opens old Monitoring links", () => {
+    history.replaceState({}, "", "/?ops=campaigns&campaign=PAWTECH");
+    expect(readRoute()).toMatchObject({ workspace: "ops", opsPage: "campaigns" });
+    writeRoute({ workspace: "ops", opsPage: "campaigns" });
+    expect(location.search).toContain("campaign=PAWTECH");
+    writeRoute({ workspace: "ops", opsPage: "dashboard" });
+    expect(location.search).not.toContain("campaign=");
+    history.replaceState({}, "", "/?notifications=1");
+    expect(readRoute()).toMatchObject({ workspace: "ops", opsPage: "notifications" });
+    history.replaceState({}, "", "/?ops=dashboard");
+    expect(readRoute()).toMatchObject({ workspace: "ops", opsPage: "dashboard" });
+  });
+});
+
 describe("activity timeline", () => {
   it("groups by run, newest run first, steps oldest first", () => {
     const groups = groupByRun([act_(5, "run_b"), act_(2, "run_a", { kind: "trigger" }), act_(3, "run_a"), act_(4, "run_b", { kind: "trigger" })]);
@@ -178,7 +193,31 @@ describe("bots inbox logic", () => {
   });
 });
 
+describe("bots overview (D-278)", () => {
+  it("lists every bot with today's runs by hour and says when the daily limit skipped runs", async () => {
+    const today = new Date().toISOString();
+    const skipped: BotRun = { ...calm, run_id: "run_s", status: "skipped", outcome: "skipped", created_at: today };
+    const other: Bot = { ...bot, bot_id: "bot_2", name: "Campaign Execution", limits: { ...bot.limits, max_scheduled_runs_per_day: 350 } };
+    mockBots([bot, other], [{ ...action, created_at: today }, { ...calm, created_at: today }, skipped,
+      { ...calm, run_id: "run_o", bot_id: "bot_2", created_at: today }]);
+    await act(async () => root.render(<BotsPanel />));
+    await settle();
+    const text = container.textContent ?? "";
+    expect(text).toContain("Campaign Execution");
+    expect(text).toContain("Hit its limit of 24 scheduled runs");
+    expect(text).toContain("1 later run was skipped");
+    expect(text).toContain("Running normally. 1 of 350 scheduled runs today");
+    expect(useBotsStore.getState().selectedId).toBeNull(); // the overview opens no bot by itself
+    await act(async () => button("Open Campaign Execution").click());
+    await settle();
+    expect(useBotsStore.getState().selectedId).toBe("bot_2");
+    expect(location.search).toContain("bot=bot_2");
+  });
+});
+
 describe("bots page", () => {
+  beforeEach(() => { history.replaceState({}, "", "/?ops=bots&bot=bot_1"); });
+
   it("opens the first decision with its proposal, checks and movers, and runs on demand", async () => {
     mockBots();
     const start = vi.spyOn(botsApi, "run").mockResolvedValue({ run_id: "run_new", status: "queued" });

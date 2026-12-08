@@ -1,64 +1,72 @@
 import { useMemo } from "react";
-import type { BotRun } from "../api/bots";
+import type { BotRun, Ledger, LedgerDecision } from "../api/bots";
 import type { PlanView } from "../api/monitoring";
 import type { Feed, NotificationItem } from "../api/notifications";
-import { approvableFromReport, inboxGroups, stillOpen, useBotsStore } from "./bots";
+import { inboxGroups, useBotsStore } from "./bots";
+import { approvable, useLedgerStore } from "./ledger";
 import { useMonitoringStore } from "./monitoring";
 import { useNotificationsStore } from "./notifications";
 
 /**
- * Monitoring's one queue of things that need a person: bot briefs that ask for a decision, critical ad alerts raised
- * recently, and the plan's campaign changes and missing figures. One list, so the Today tab and the nav badge agree.
+ * D-278 Today. Decide holds only changes a named person can run on Meta from here: one per campaign and kind of
+ * change, from the newest brief (the decision ledger keeps one open record and replaces it as briefs repeat).
+ * Everything else a bot or the plan says is advice, shown under On track; alerts live on their campaigns.
  */
-export type Decision =
-  | { kind: "bot"; key: string; run: BotRun; approvable: number; impact: number | null; at: string }
-  | { kind: "alert"; key: string; item: NotificationItem; approvable: number; impact: number | null; at: string }
-  | { kind: "plan"; key: "plan:cuts" | "plan:figures"; plan: PlanView; approvable: 0; impact: number | null; at: string };
 
-/** A critical alert older than this is a standing condition: it stays on the Alerts tab, not in the decisions. */
-export const RECENT_ALERT_H = 48;
+/** What is at stake, for ordering: ₹ a day the change moves. */
+const moved = (d: LedgerDecision) =>
+  d.before_value != null && d.after_value != null ? Math.abs(d.after_value - d.before_value) : 0;
 
-/** ₹ a day the run's budget proposals would move: how much is at stake, for ordering only. */
-function budgetMoved(run: BotRun): number | null {
-  const moves = (run.report?.proposals ?? []).filter((p) => stillOpen(p) && p.current != null && p.proposed != null).map((p) => Math.abs(p.proposed! - p.current!));
-  return moves.length ? moves.reduce((a, b) => a + b, 0) : null;
+export function changesToDecide(ledger: Ledger | null): LedgerDecision[] {
+  return (ledger?.decisions ?? []).filter(approvable)
+    .sort((a, b) => moved(b) - moved(a) || b.updated_at.localeCompare(a.updated_at));
 }
 
-export function decisionQueue({ inbox, feed, plan, now = Date.now() }: {
-  inbox: BotRun[]; feed: Feed | null; plan: PlanView | null; now?: number;
-}): Decision[] {
-  // A brief whose campaign changes Meta has all since done, overtaken or made pointless asks nothing more of anyone.
-  const overtaken = (run: BotRun) => {
-    const judged = (run.report?.proposals ?? []).filter((p) => p.live);
-    return judged.length > 0 && judged.every((p) => !stillOpen(p));
-  };
-  const out: Decision[] = inboxGroups(inbox).decide.filter((run) => !overtaken(run)).map((run) => ({
-    kind: "bot", key: `bot:${run.run_id}`, run, at: run.created_at, impact: budgetMoved(run),
-    approvable: (run.report?.proposals ?? []).filter(approvableFromReport).length,
-  }));
-  for (const item of feed?.items ?? []) {
-    if (item.state === "resolved" || item.severity !== "critical") continue;
-    if (now - Date.parse(item.opened_at) > RECENT_ALERT_H * 3600e3) continue;
-    const oneClick = !!feed?.actions_enabled && item.actions.some((a) => a.risk !== "link");
-    out.push({ kind: "alert", key: `alert:${item.finding_id}`, item, at: item.opened_at, impact: item.impact_inr, approvable: oneClick ? 1 : 0 });
+/** Recommendations the live account overtook, or no brief repeated, in the last day: said once, not decided. */
+export function withdrawnToday(ledger: Ledger | null, now = Date.now()): LedgerDecision[] {
+  return (ledger?.decisions ?? []).filter((d) => d.state === "dropped" && now - Date.parse(d.updated_at) < 24 * 3600e3);
+}
+
+export type Advice =
+  | { kind: "brief"; key: string; run: BotRun; at: string }
+  | { kind: "plan"; key: "plan:cuts" | "plan:figures"; plan: PlanView; at: string };
+
+/** The newest flagged brief of each bot (its headline is the advice), then the plan's cuts and missing figures. */
+export function adviceItems({ inbox, plan }: { inbox: BotRun[]; plan: PlanView | null }): Advice[] {
+  const out: Advice[] = [];
+  const seen = new Set<string>();
+  for (const run of inboxGroups(inbox).decide) { // newest first
+    if (seen.has(run.bot_id)) continue;
+    seen.add(run.bot_id);
+    out.push({ kind: "brief", key: `brief:${run.run_id}`, run, at: run.created_at });
   }
   const body = plan?.plan?.body;
-  if (plan && body && body.any.best.changes.length > 0) {
-    out.push({ kind: "plan", key: "plan:cuts", plan, at: plan.plan!.created_at, impact: body.any.best.profit, approvable: 0 });
-  }
-  if (plan && plan.inputs.some((i) => !i.current)) {
-    out.push({ kind: "plan", key: "plan:figures", plan, at: plan.plan?.created_at ?? "", impact: null, approvable: 0 });
-  }
-  // What you can approve on Meta first, then the most money at stake, then the newest; entering figures always last.
-  const tier = (d: Decision) => (d.approvable > 0 ? 0 : d.key === "plan:figures" ? 2 : 1);
-  return out.sort((a, b) => tier(a) - tier(b)
-    || (b.impact ?? -Infinity) - (a.impact ?? -Infinity)
-    || b.at.localeCompare(a.at));
+  if (plan && body && body.any.best.changes.length > 0) out.push({ kind: "plan", key: "plan:cuts", plan, at: plan.plan!.created_at });
+  if (plan && plan.inputs.some((i) => !i.current)) out.push({ kind: "plan", key: "plan:figures", plan, at: plan.plan?.created_at ?? "" });
+  return out;
 }
 
-export function useDecisions(): Decision[] {
+export function openCritical(feed: Feed | null): NotificationItem[] {
+  return (feed?.items ?? []).filter((i) => i.state !== "resolved" && i.severity === "critical");
+}
+
+/** The campaign an alert belongs to: the first name on its path (account-level alerts have none). */
+export function alertCampaign(item: NotificationItem): string | null {
+  return item.level === "account" ? null : item.path[0] ?? item.entity_name ?? null;
+}
+
+export function useChanges(): LedgerDecision[] {
+  const ledger = useLedgerStore((s) => s.ledger);
+  return useMemo(() => changesToDecide(ledger), [ledger]);
+}
+
+export function useAdvice(): Advice[] {
   const inbox = useBotsStore((s) => s.inbox);
-  const feed = useNotificationsStore((s) => s.feed);
   const plan = useMonitoringStore((s) => s.plan);
-  return useMemo(() => decisionQueue({ inbox, feed, plan }), [inbox, feed, plan]);
+  return useMemo(() => adviceItems({ inbox, plan }), [inbox, plan]);
+}
+
+export function useOpenCritical(): NotificationItem[] {
+  const feed = useNotificationsStore((s) => s.feed);
+  return useMemo(() => openCritical(feed), [feed]);
 }

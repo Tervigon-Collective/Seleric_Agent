@@ -7,7 +7,7 @@ export interface AppRoute {
   opsPage: OpsPage;
 }
 
-const OPS_PAGES = new Set(["dashboard", "monitoring", "notifications", "bots"]);
+const OPS_PAGES = new Set(["dashboard", "campaigns", "monitoring", "notifications", "bots"]);
 
 export function readRoute(url = new URL(location.href)): AppRoute {
   const ops = url.searchParams.get("ops");
@@ -38,6 +38,7 @@ export function writeRoute(route: Partial<AppRoute>, replace = false): void {
     url.searchParams.delete("bots"); // legacy only for inbound deep links
     // ?run= and ?settings= belong to the Bots tab
     if (route.workspace !== "ops" || route.opsPage !== "bots") { url.searchParams.delete("bot"); url.searchParams.delete("run"); url.searchParams.delete("settings"); }
+    if (route.workspace !== "ops" || route.opsPage !== "campaigns") url.searchParams.delete("campaign");
   }
   if ("threadId" in route) {
     if (route.threadId) url.searchParams.set("thread", route.threadId);

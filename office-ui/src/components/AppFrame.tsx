@@ -9,11 +9,12 @@ import { cn } from "cn";
 import { useConversationStore } from "../stores/conversation";
 import { useMonitoringStore } from "../stores/monitoring";
 import { useBotsStore } from "../stores/bots";
-import { useDecisions } from "../stores/decisions";
-import { unseenCount, useNotificationsStore } from "../stores/notifications";
+import { useChanges } from "../stores/decisions";
+import { useLedgerStore } from "../stores/ledger";
+import { useNotificationsStore } from "../stores/notifications";
 import { useShellStore, type Workspace } from "../stores/shell";
 import { useThemeStore, type ThemeMode } from "../stores/theme";
-import { ActivityIcon, MenuIcon, PlusIcon, PromptsIcon, SearchIcon, SettingsIcon, SlidersIcon, SparklesIcon, XIcon } from "./icons";
+import { ActivityIcon, BotIcon, CampaignsIcon, MenuIcon, PlusIcon, PromptsIcon, SearchIcon, SettingsIcon, SlidersIcon, SparklesIcon, XIcon } from "./icons";
 import { PANEL_BREAKPOINT, ResponsivePanel } from "./ResponsivePanel";
 
 /** Global actions live behind window events so any workspace can open them without prop drilling. */
@@ -109,15 +110,17 @@ export function AppFrame({ workspace, sidebarLabel, toggleLabel, sidebarBody, he
   const openOps = useShellStore((s) => s.openOps);
   const selectedThreadId = useConversationStore((s) => s.selectedThreadId);
   const createThread = useConversationStore((s) => s.createThread);
-  // The nav shows how many things need a decision: the same list as Monitoring's Today tab.
+  // Today's badge counts the changes waiting for a named approver: the same list as Today › Decide.
   useEffect(() => { if (!useMonitoringStore.getState().state) void useMonitoringStore.getState().load(); }, []);
-  const unseen = useNotificationsStore((s) => unseenCount(s.feed, s.seen));
   const monitorDown = useNotificationsStore((s) => s.feed?.tenants.some((t) => t.status === "down" || t.status === "stale") ?? false);
   useEffect(() => useNotificationsStore.getState().startPolling(), []);
   useEffect(() => { if (!useBotsStore.getState().inbox.length) void useBotsStore.getState().loadInbox(); }, []);
-  const decisions = useDecisions();
-  const monBadge = decisions.length;
-  const monTone = decisions.some((d) => d.approvable > 0 || d.kind === "alert");
+  useEffect(() => { if (!useLedgerStore.getState().ledger) void useLedgerStore.getState().load(); }, []);
+  const waiting = useChanges().length;
+  const opsPage = useShellStore((s) => s.opsPage);
+  const onOps = (page: "dashboard" | "campaigns" | "bots") => workspace === "ops" && (
+    page === "campaigns" ? opsPage === "campaigns" || opsPage === "notifications"
+      : page === "dashboard" ? opsPage === "dashboard" || opsPage === "monitoring" : opsPage === page);
 
   // Gesture: a swipe right from the left edge opens the navigation (touch and pen only; the toggle button does the same).
   useEffect(() => {
@@ -157,11 +160,13 @@ export function AppFrame({ workspace, sidebarLabel, toggleLabel, sidebarBody, he
           <NavItem icon={<PlusIcon />} label="New chat" current={workspace === "conversation" && !selectedThreadId} onClick={go(() => { setWorkspace("conversation"); void createThread(); })} />
           <NavItem icon={<SearchIcon />} label="Search" onClick={() => fire(APP_EVENTS.search)} trailing={<Kbd>⌘K</Kbd>} />
           <nav aria-label="Workspace" className="flex flex-col gap-0.5">
-            <NavItem icon={<ActivityIcon />} label="Monitoring" current={workspace === "ops"}
-              onClick={go(() => openOps(decisions.length === 0 && unseen > 0 ? "notifications" : "dashboard"))}
-              trailing={monBadge > 0 ? <NavBadge n={monBadge} label={`${monBadge} need your decision`} tone={monTone ? "signal" : "warning"} />
+            <div className={cn("px-2.5 pt-3 pb-1 text-xs font-medium text-muted-foreground", RAIL_HIDE)}>Marketing</div>
+            <NavItem icon={<ActivityIcon />} label="Today" current={onOps("dashboard")} onClick={go(() => openOps("dashboard"))}
+              trailing={waiting > 0 ? <NavBadge n={waiting} label={`${waiting} waiting for your approval`} />
                 : monitorDown ? <span className="text-[var(--warning)]" aria-label="Live monitor is not running">!</span> : undefined}
-              badge={monBadge > 0 ? railBadge(monBadge, monTone ? "signal" : "warning") : undefined} />
+              badge={waiting > 0 ? railBadge(waiting) : undefined} />
+            <NavItem icon={<CampaignsIcon />} label="Campaigns" current={onOps("campaigns")} onClick={go(() => openOps("campaigns"))} />
+            <NavItem icon={<BotIcon />} label="Bots" current={onOps("bots")} onClick={go(() => openOps("bots"))} />
             <NavItem icon={<OfficeIcon />} label="Office" current={workspace === "office"} onClick={go(() => setWorkspace("office"))} />
           </nav>
           <div className={cn("mt-2 flex min-h-0 flex-1 flex-col", RAIL_HIDE)}>{sidebarBody}</div>

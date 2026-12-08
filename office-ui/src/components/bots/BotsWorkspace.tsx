@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { cn } from "cn";
+import { BotsOverview } from "../marketing/BotsOverview";
+import { BotHealth, card, countKinds, HourGrid, KIND as RUN_KIND, KindLegend, kindOf, PageHeader, ranToday, type RunKind } from "../marketing/parts";
 import { AlertIcon, BotIcon, ChevronLeftIcon, MessageIcon, PlayIcon, PlusIcon, SettingsIcon, XIcon } from "../icons";
 import { askSeleric } from "../ops/investigate";
 import { Button } from "@/components/ui/button";
@@ -349,22 +351,29 @@ function RunsList({ current, onOpen, className }: { current: string | null; onOp
   const inbox = useBotRuns();
   const days = useBotsStore((s) => s.inboxDays);
   const loadInbox = useBotsStore((s) => s.loadInbox);
-  const [withSkipped, setWithSkipped] = useState(false);
+  const [only, setOnly] = useState<RunKind | "all">("all");
   const g = useMemo(() => inboxGroups(inbox), [inbox]);
-  const runs = withSkipped ? inbox : g.shown;
+  const counts = useMemo(() => countKinds(inbox), [inbox]);
+  const runs = only === "all" ? g.shown : inbox.filter((r) => kindOf(r) === only);
+  const chips = (["all", "flag", "calm", "unv", "fail", "skip"] as const).filter((k) => k === "all" || counts[k] > 0);
   return (
     <section aria-label="Bot runs" className={className}>
       <h2 className="m-0 mb-1.5 px-3 text-xs font-semibold text-muted-foreground">Runs {days === 1 ? "today" : `in the last ${days} days`} <span className="tabular-nums">{g.shown.length}</span></h2>
+      {chips.length > 2 && (
+        <div role="group" aria-label="Show runs" className="mb-2 flex flex-wrap gap-1 px-2">
+          {chips.map((k) => (
+            <Button key={k} size="sm" variant="ghost" aria-pressed={only === k} onClick={() => setOnly(k)}
+              className={cn("h-7 rounded-full px-2.5 text-xs font-normal text-muted-foreground", only === k && "bg-accent font-medium text-foreground")}>
+              {k === "all" ? "All" : RUN_KIND[k].label} <span className="tabular-nums">{k === "all" ? g.shown.length : counts[k]}</span>
+            </Button>
+          ))}
+        </div>
+      )}
       <ul className="m-0 flex list-none flex-col gap-0.5 p-0">
         {runs.map((r) => <RunRow key={r.run_id} run={r} verdict replaced={g.older.includes(r)} selected={r.run_id === current} onOpen={() => onOpen(r.run_id)} />)}
       </ul>
       {!inbox.length && <p className="m-0 px-3 py-2 text-sm text-muted-foreground">No runs {days === 1 ? "today" : `in the last ${days} days`} yet.</p>}
       <div className="mt-2 flex flex-wrap">
-        {g.skipped > 0 && (
-          <Button variant="ghost" size="sm" className="text-muted-foreground pointer-coarse:h-11" onClick={() => setWithSkipped(!withSkipped)}>
-            {withSkipped ? "Hide skipped runs" : `Show ${plural(g.skipped, "skipped run")}`}
-          </Button>
-        )}
         {days === 1 && <Button variant="ghost" size="sm" className="text-muted-foreground pointer-coarse:h-11" onClick={() => void loadInbox(7)}>Show the last 7 days</Button>}
       </div>
     </section>
@@ -622,9 +631,9 @@ export function BotsPanel() {
   const [settings, setSettings] = useState<SectionKey | null>(urlSettings);
 
   useEffect(() => {
-    void loadList();
+    void loadList(false);
     void loadInbox();
-    const id = window.setInterval(() => { if (!document.hidden) { void refresh(); void loadList(); void loadInbox(); } }, POLL_MS);
+    const id = window.setInterval(() => { if (!document.hidden) { void refresh(); void loadList(false); void loadInbox(); } }, POLL_MS);
     const pop = () => { setSel(urlRun()); setSettings(urlSettings()); };
     window.addEventListener("popstate", pop);
     return () => { window.clearInterval(id); window.removeEventListener("popstate", pop); };
@@ -648,12 +657,23 @@ export function BotsPanel() {
   const closeSettings = () => { if (history.state?.bots === "settings") history.back(); else { writeUrl("settings", null, false); setSettings(null); } };
 
   const detailOnly = narrow && !!item;
+  if (!selectedId && !selRun) return <BotsOverview onOpen={switchBot} />;
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3">
       {error && <p role="alert" className="m-0 shrink-0 rounded-md bg-[var(--danger-soft)] px-4 py-2 text-sm text-destructive">{error}</p>}
       {bot && settings ? <BotSettingsPage bot={bot} section={settings} onSection={openSettings} onBack={closeSettings}
         onDeleted={() => { writeUrl("settings", null, false); setSettings(null); }} /> : <>
-        <div className={cn("shrink-0", detailOnly && "hidden")}><BotBar onSwitch={switchBot} onSettings={() => openSettings("goal")} /></div>
+        <div className={cn("shrink-0", detailOnly && "hidden")}>
+          <PageHeader title={bot?.name ?? "Bot"} crumb={{ label: "All bots", onClick: () => { setSel(null); writeUrlRun(null, false); void select(null); } }} />
+          {bot && (
+            <div className={cn(card, "mb-4 p-5")}>
+              <BotHealth bot={{ ...bot, next_run_at: bot.next_run_at ?? useBotsStore.getState().bots.find((b) => b.bot_id === bot.bot_id)?.next_run_at ?? null }} runs={ranToday(mine)} className="mb-4" />
+              <HourGrid runs={ranToday(mine)} tall />
+              <KindLegend runs={ranToday(mine)} />
+            </div>
+          )}
+          <BotBar onSwitch={switchBot} onSettings={() => openSettings("goal")} />
+        </div>
         <BotProposalsProvider botId={selectedId}>
           {/* Fill the viewport under the Monitoring chrome — no 40rem cap (that left a blank band under the panes). */}
           <div className="grid min-h-0 min-w-0 flex-1 items-stretch gap-4 md:h-[calc(100dvh-7rem)] md:grid-cols-[minmax(280px,0.34fr)_minmax(0,1fr)]">

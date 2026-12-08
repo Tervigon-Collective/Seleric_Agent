@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
-import type { BotRun, Proposal } from "../api/bots";
+import type { BotRun, Ledger, LedgerDecision, Proposal } from "../api/bots";
 import type { PlanView } from "../api/monitoring";
 import type { Feed, NotificationItem } from "../api/notifications";
-import { decisionQueue } from "../stores/decisions";
+import { adviceItems, alertCampaign, changesToDecide, openCritical, withdrawnToday } from "../stores/decisions";
+import { approvable, splitLead, squash, takenChanges } from "../stores/ledger";
 
 const NOW = Date.parse("2026-12-05T10:00:00Z");
 const run = (id: string, proposals: Proposal[] = [], over: Partial<BotRun> = {}): BotRun => ({
@@ -29,41 +30,65 @@ const plan = (changes: number, missing: boolean): PlanView => ({
   inputs: missing ? [{ key: "k", label: "Meta budget", unit: "INR", owner: "x", help: null, dated: false, people: [], current: false, value: null, as_of: null, valid_until: null, entered_by: null, entries: [] }] : [],
 });
 
-describe("decision queue", () => {
-  it("merges bot briefs, recent critical alerts and the plan; what can be approved on Meta comes first", () => {
-    const q = decisionQueue({
-      inbox: [run("advice", [advice]), run("cut", [budget(5000, 3000)], { created_at: "2026-12-05T07:00:00Z" })],
-      feed: feed([alert("a1")]), plan: plan(9, true), now: NOW,
-    });
-    expect(q.map((d) => d.key)).toEqual(["bot:cut", "plan:cuts", "bot:advice", "alert:a1", "plan:figures"]);
-    expect(q[0]).toMatchObject({ approvable: 1, impact: 2000 });
+const dec = (id: string, over: Partial<LedgerDecision> = {}): LedgerDecision => ({
+  decision_id: id, brand_id: 20, campaign_key: `id=${id}`, campaign_name: `C ${id}`, change: "cut", state: "recommended",
+  before_value: 5000, after_value: 3000, taken_by: null, taken_at: null, thread_id: null, events: [], checkpoints: [],
+  recommended_by: [{ run_id: "r1", bot: "Marketing", at: "2026-12-05T09:00:00Z", current: 5000, proposed: 3000, reason: "CPA up" }],
+  created_at: "2026-12-05T09:00:00Z", updated_at: "2026-12-05T09:00:00Z",
+  source: { run_id: "r1", bot_id: "bot_1", index: 0, proposal: budget(5000, 3000) }, live: { state: "open" }, ...over,
+});
+const ledger = (decisions: LedgerDecision[]): Ledger => ({ decisions, campaigns: [], server_time: "2026-12-05T10:00:00Z" });
+
+describe("Decide (D-278): only changes a named person can run on Meta", () => {
+  it("keeps open budget and status changes from a resolvable run, biggest move first", () => {
+    const small = dec("small", { before_value: 3000, after_value: 2500 });
+    const big = dec("big");
+    const status = dec("status", { change: "pause", before_value: null, after_value: null,
+      source: { run_id: "r1", bot_id: "bot_1", index: 1, proposal: { entity: "C", field: "status", current: null, proposed: null, condition: "", reason: "" } } });
+    const q = changesToDecide(ledger([small, status, big,
+      dec("unresolved", { source: null }), dec("advice", { source: { run_id: "r1", bot_id: "bot_1", index: 2, proposal: advice } }),
+      dec("done", { live: { state: "done", note: "Already on Meta." } }), dec("taken", { state: "taken" }), dec("dropped", { state: "dropped" })]));
+    expect(q.map((d) => d.decision_id)).toEqual(["big", "small", "status"]);
+    expect(approvable(dec("x", { live: null }))).toBe(true); // no live read yet: still offered, the server checks on approve
   });
 
-  it("leaves old, resolved and non-critical alerts on the Alerts tab", () => {
-    const q = decisionQueue({ inbox: [], plan: null, now: NOW, feed: feed([
-      alert("old", { opened_at: "2026-11-21T06:30:00Z" }), alert("done", { state: "resolved" }), alert("warn", { severity: "warning" }), alert("new"),
-    ]) });
-    expect(q.map((d) => d.key)).toEqual(["alert:new"]);
-  });
-
-  it("counts an alert as approvable only when it has a one-click Meta action and actions are on", () => {
-    const oneClick = alert("x", { actions: [{ id: "pause", risk: "delivery", title: "Pause", inputs: [] }] });
-    expect(decisionQueue({ inbox: [], plan: null, now: NOW, feed: feed([oneClick]) })[0].approvable).toBe(1);
-    expect(decisionQueue({ inbox: [], plan: null, now: NOW, feed: feed([oneClick], false) })[0].approvable).toBe(0);
-  });
-
-  it("adds nothing from a plan with no changes and every figure entered", () => {
-    expect(decisionQueue({ inbox: [run("calm", [], { outcome: "no_action" })], feed: null, plan: plan(0, false), now: NOW })).toEqual([]);
+  it("says once what was dropped today, and forgets yesterday's", () => {
+    const l = ledger([dec("a", { state: "dropped", updated_at: "2026-12-05T06:00:00Z" }), dec("b", { state: "dropped", updated_at: "2026-12-03T06:00:00Z" })]);
+    expect(withdrawnToday(l, NOW).map((d) => d.decision_id)).toEqual(["a"]);
   });
 });
 
-describe("decisions against the live account", () => {
-  it("drops a brief whose every judged change Meta has done or overtaken, and never offers those to approve", () => {
-    const paused = { ...budget(4000, 3600), live: { state: "not_running" as const, note: "Not running now: none of its ads is active, so this change would do nothing." } };
-    const done = { ...budget(2000, 1800), live: { state: "done" as const, note: "Already at ₹1,800 on Meta." } };
-    const open = { ...budget(3000, 2700), live: { state: "open" as const } };
-    const q = decisionQueue({ inbox: [run("stale", [paused, done, advice]), run("live", [paused, open])], feed: null, plan: null, now: NOW });
-    expect(q.map((d) => d.key)).toEqual(["bot:live"]);
-    expect(q[0]).toMatchObject({ approvable: 1, impact: 300 });
+describe("Did it work", () => {
+  it("follows taken changes until their 72 h reading, newest first", () => {
+    const t = (id: string, at: string, checkpoints: number[]) => dec(id, { state: "taken", taken_at: at, checkpoints });
+    const l = ledger([t("old", "2026-12-01T09:00:00Z", []), t("done", "2026-12-03T10:00:00Z", [3, 24, 72]),
+      t("a", "2026-12-05T08:00:00Z", []), t("b", "2026-12-04T12:00:00Z", [3, 24])]);
+    expect(takenChanges(l, NOW).map((d) => d.decision_id)).toEqual(["a", "b"]);
+  });
+});
+
+describe("On track: advice and alerts are not decisions", () => {
+  it("gives each bot's newest flagged brief, then the plan's cuts and missing figures", () => {
+    const a = adviceItems({ inbox: [run("new", [advice]), run("old", [budget(5000, 3000)], { created_at: "2026-12-05T07:00:00Z" }),
+      run("other", [], { bot_id: "bot_2" }), run("calm", [], { outcome: "no_action" })], plan: plan(9, true) });
+    expect(a.map((x) => x.key)).toEqual(["brief:new", "brief:other", "plan:cuts", "plan:figures"]);
+    expect(adviceItems({ inbox: [], plan: plan(0, false) })).toEqual([]);
+  });
+
+  it("counts open critical alerts and files each under its campaign", () => {
+    const items = [alert("c", { path: ["DOG TOY CS", "Pet Parent"] }), alert("w", { severity: "warning" }), alert("r", { state: "resolved" }),
+      alert("acct", { level: "account", path: [] })];
+    expect(openCritical(feed(items)).map((i) => i.finding_id)).toEqual(["c", "acct"]);
+    expect(alertCampaign(items[0])).toBe("DOG TOY CS");
+    expect(alertCampaign(items[3])).toBeNull();
+  });
+});
+
+describe("ledger text", () => {
+  it("matches campaign names whatever their case and punctuation, and splits the bold lead off an event", () => {
+    expect(squash("TH-284-CRABDASH TOY-1DEC")).toBe(squash("th284 crabdash toy 1dec"));
+    expect(splitLead("**3 h follow-up** (11:00 – 12:59 IST): spend ₹188")).toEqual({ lead: "3 h follow-up", rest: "(11:00 – 12:59 IST): spend ₹188" });
+    expect(splitLead("**Budget changed**: ₹7,000 → ₹3,000")).toEqual({ lead: "Budget changed", rest: "₹7,000 → ₹3,000" });
+    expect(splitLead("plain")).toEqual({ lead: "", rest: "plain" });
   });
 });

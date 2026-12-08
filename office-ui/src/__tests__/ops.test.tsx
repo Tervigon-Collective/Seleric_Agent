@@ -7,7 +7,9 @@ import { MonitoringConfig } from "../components/ops/MonitoringConfig";
 import { OpsDashboard } from "../components/ops/OpsDashboard";
 import { formatMove, formatValue, thresholdUnit } from "../components/ops/format";
 import { draftFromConfig, isDirty, toBody, useMonitoringStore } from "../stores/monitoring";
-import { botsApi, type BotRun } from "../api/bots";
+import { botsApi, type BotRun, type Ledger, type LedgerDecision } from "../api/bots";
+import { useApproverStore } from "../hooks/useBotProposals";
+import { useLedgerStore } from "../stores/ledger";
 import { useBotsStore } from "../stores/bots";
 import { useConversationStore } from "../stores/conversation";
 import { useShellStore } from "../stores/shell";
@@ -29,6 +31,24 @@ const domain = (over: Partial<DomainView> = {}): DomainView => ({
 });
 
 const stateWith = (d: DomainView): MonitoringState => ({ interval_s: 900, max_metrics_per_domain: 3, domains: [d] });
+
+const btnIn = (el: Element, label: string) => [...el.querySelectorAll("button")].find((b) => b.textContent?.trim() === label)!;
+const brief = (run_id: string, bot_id: string, bot_name: string, entity: string): BotRun => ({
+  run_id, bot_id, bot_name, status: "completed", outcome: "action_needed", trigger_kind: "signal", trigger_id: null,
+  created_at: new Date().toISOString(), finished_at: null, reason: "alert", query: "", answer: "x\nOUTCOME: action_needed — cut it",
+  error: null, merged: [], instructions_version: 1, mission_id: null, tool_calls: 0, started_at: null,
+  report: { version: 1, headline: `Cut ${entity}.`, eda_checks: [], proposals: [
+    { entity, field: "daily budget", current: 4000, proposed: 3600, condition: "", reason: "Spend ran ahead of sales." }] },
+});
+const change = (id: string, run_id: string, bot_id: string, name: string, over: Partial<LedgerDecision> = {}): LedgerDecision => ({
+  decision_id: id, brand_id: 20, campaign_key: `id=${id}`, campaign_name: name, change: "cut", state: "recommended",
+  before_value: 4000, after_value: 3600, taken_by: null, taken_at: null, thread_id: null, events: [], checkpoints: [],
+  recommended_by: [{ run_id, bot: "Marketing", at: new Date().toISOString(), current: 4000, proposed: 3600, reason: "Spend ran ahead of sales." }],
+  created_at: new Date().toISOString(), updated_at: new Date().toISOString(),
+  source: { run_id, bot_id, index: 0, proposal: { entity: name, field: "daily budget", current: over.before_value ?? 4000, proposed: over.after_value ?? 3600, condition: "", reason: "Spend ran ahead of sales." } },
+  live: { state: "open" }, ...over,
+});
+const ledgerWith = (decisions: LedgerDecision[]): Ledger => ({ decisions, campaigns: [], server_time: new Date().toISOString() });
 
 let container: HTMLDivElement;
 let root: Root;
@@ -116,104 +136,96 @@ describe("screens", () => {
     expect(container.textContent).toContain("No numbers yet");
   });
 
-  it("shows Today, Bots and Alerts, and keeps the section when a tab is clicked again", () => {
+  it("each Marketing page stands on its own; the Alert log is one button from Campaigns and leads back", async () => {
     useMonitoringStore.setState({ state: stateWith(domain()) });
-    useShellStore.setState({ workspace: "ops", opsPage: "notifications" });
-    act(() => root.render(<OpsDashboard />));
-    const tabs = () => [...container.querySelectorAll('[role="tab"]')] as HTMLButtonElement[];
-    const tab = (name: string) => tabs().find((el) => el.textContent?.startsWith(name))!;
-    const press = (el: HTMLElement) => el.dispatchEvent(new MouseEvent("mousedown", { button: 0, bubbles: true }));
-    expect(tabs().map((t) => t.textContent)).toEqual(["Today", "Bots", "Alerts"]);
-    expect(tab("Alerts").getAttribute("data-state")).toBe("active");
-    act(() => { press(tab("Today")); press(tab("Today")); });
-    expect(tab("Today").getAttribute("data-state")).toBe("active");
-    expect(useShellStore.getState().opsPage).toBe("dashboard");
-    act(() => { press(tab("Bots")); });
-    expect(useShellStore.getState().opsPage).toBe("bots");
+    useLedgerStore.setState({ ledger: ledgerWith([]) });
+    useShellStore.setState({ workspace: "ops", opsPage: "campaigns" });
+    await act(async () => root.render(<OpsDashboard />));
+    expect(container.querySelector("h1")?.textContent).toBe("Campaigns");
+    expect(container.querySelector('[role="tab"]')).toBeNull();
+    await act(async () => btnIn(container, "Alert log").click());
+    expect(useShellStore.getState().opsPage).toBe("notifications");
+    expect(container.querySelector("h1")?.textContent).toBe("Alert log");
+    await act(async () => btnIn(container, "Campaigns").click());
+    expect(useShellStore.getState().opsPage).toBe("campaigns");
   });
 
-  it("Today lists a bot's brief as a decision, says where it came from, and opens it beside the list", () => {
+  it("Today: a flagged brief is advice under On track; Decide holds only changes that can be run, and the nav count matches", async () => {
     useMonitoringStore.setState({ state: stateWith(domain()) });
     useShellStore.setState({ workspace: "ops", opsPage: "dashboard" });
-    useBotsStore.setState({ inbox: [{
-      run_id: "run_b", bot_id: "bot_1", bot_name: "Campaign Execution", status: "completed", outcome: "action_needed", trigger_kind: "cron",
-      created_at: new Date().toISOString(), finished_at: null, reason: "schedule '15 10-23 * * *' (Asia/Kolkata), due x", query: "",
-      answer: "**Hold budgets.**\nOUTCOME: action_needed — review two cuts", error: null, merged: [], instructions_version: 1,
-      mission_id: null, tool_calls: 0, started_at: null,
-      report: { version: 1, headline: "Hold budgets.", eda_checks: [], proposals: [
-        { entity: "PAWTECH", field: "daily budget", current: 4000, proposed: 3600, condition: "", reason: "Spend ran ahead of sales." }] },
-    }] });
-    act(() => root.render(<OpsDashboard />));
-    const queue = container.querySelector('[aria-label="Needs your decision"]')!;
-    expect(queue.textContent).toContain("Needs your decision 1");
-    expect(queue.textContent).toContain("Campaign Execution bot");
-    expect(queue.textContent).toContain("1 to approve");
-    expect(queue.textContent).toContain("Next step: Review two cuts");
-    expect(queue.textContent).toContain("PAWTECH₹4,000 → ₹3,600 daily budget");
-    expect(container.textContent).not.toContain("Autonomy");
+    useBotsStore.setState({ inbox: [brief("run_b", "bot_1", "Campaign Execution", "PAWTECH")] });
+    useLedgerStore.setState({ ledger: ledgerWith([change("d1", "run_b", "bot_1", "PAWTECH"), change("d2", "run_b", "bot_1", "GONE", { live: { state: "done", note: "Already on Meta." } })]) });
+    vi.spyOn(botsApi, "proposals").mockResolvedValue({ proposals: [], approvers: ["a@x.com"], enabled: true });
+    await act(async () => root.render(<OpsDashboard />));
+    const onTrack = container.querySelector('[aria-label="On track"]')!;
+    expect(onTrack.textContent).toContain("Cut PAWTECH.");
+    expect(onTrack.textContent).toContain("Campaign Execution bot");
+    const decide = container.querySelector('[aria-label="Decide"]')!;
+    expect(decide.querySelector("h2")?.textContent).toBe("2Decide1");
+    expect(decide.textContent).toContain("PAWTECH");
+    expect(decide.textContent).not.toContain("GONE");
+    expect(decide.textContent).toContain("−₹400 a day · −10%");
     useBotsStore.setState({ inbox: [] });
   });
 
-  it("Approve on Today acts for the bot of the item opened, and Dismiss takes the item off the list", async () => {
-    const brief = (run_id: string, bot_id: string, bot_name: string, entity: string): BotRun => ({
-      run_id, bot_id, bot_name, status: "completed", outcome: "action_needed", trigger_kind: "signal", trigger_id: null,
-      created_at: new Date().toISOString(), finished_at: null, reason: "alert", query: "", answer: "x\nOUTCOME: action_needed — cut it",
-      error: null, merged: [], instructions_version: 1, mission_id: null, tool_calls: 0, started_at: null,
-      report: { version: 1, headline: `Cut ${entity}.`, eda_checks: [], proposals: [
-        { entity, field: "daily budget", current: 4000, proposed: 3600, condition: "", reason: "r" }] },
-    });
-    const first = brief("run_1", "bot_1", "Marketing", "AAA"), second = brief("run_2", "bot_2", "Campaign Execution", "BBB");
+  it("Approve on Today runs the newest brief's proposal for its bot, as the approver picked once", async () => {
     useMonitoringStore.setState({ state: stateWith(domain()) });
     useShellStore.setState({ workspace: "ops", opsPage: "dashboard" });
-    useBotsStore.setState({ inbox: [first, second] });
+    useApproverStore.setState({ approver: "" });
+    useLedgerStore.setState({ ledger: ledgerWith([change("d1", "run_1", "bot_1", "AAA"), change("d2", "run_2", "bot_2", "BBB", { before_value: 9000, after_value: 6000 })]) });
     vi.spyOn(botsApi, "proposals").mockResolvedValue({ proposals: [], approvers: ["a@x.com"], enabled: true });
+    vi.spyOn(botsApi, "inbox").mockResolvedValue({ runs: [] });
+    const reload = vi.spyOn(botsApi, "decisions").mockResolvedValue(ledgerWith([]));
     const approve = vi.spyOn(botsApi, "approveReportProposal").mockResolvedValue({ status: "executed" });
-    vi.spyOn(botsApi, "dismiss").mockResolvedValue({ run_id: "run_2", dismissed_at: "now" });
-    vi.spyOn(botsApi, "inbox").mockResolvedValue({ runs: [first, { ...second, dismissed_at: "now" }] });
     vi.spyOn(window, "confirm").mockReturnValue(true);
     const settle = () => act(async () => { for (let i = 0; i < 5; i++) await Promise.resolve(); });
     await act(async () => root.render(<OpsDashboard />));
     await settle();
-    const queue = () => container.querySelector('[aria-label="Needs your decision"]')!;
-    const btn = (name: string) => [...queue().querySelectorAll("button")].find((b) => b.textContent?.trim() === name || b.textContent?.startsWith(name))!;
-    await act(async () => { btn("Cut BBB.").click(); });
-    await settle();
-    const select = [...queue().querySelectorAll("select")].find((el) => el.getAttribute("aria-label") === "Approver")!;
+    const decide = container.querySelector('[aria-label="Decide"]')!;
+    const approveBbb = [...decide.querySelectorAll("button")].find((b) => b.getAttribute("aria-label")?.startsWith("Approve: Cut BBB"))!;
+    expect(approveBbb.disabled).toBe(true); // nobody named yet
+    const select = decide.querySelector<HTMLSelectElement>('select[aria-label="Approver"]')!;
     await act(async () => { select.value = "a@x.com"; select.dispatchEvent(new Event("change", { bubbles: true })); });
-    await act(async () => { btn("Approve").click(); });
+    await act(async () => approveBbb.click());
     await settle();
     expect(approve).toHaveBeenCalledWith("bot_2", "run_2", 0, "a@x.com");
-    await act(async () => { btn("Dismiss").click(); });
-    await settle();
-    expect(queue().textContent).toContain("Needs your decision 1");
-    expect(queue().textContent).not.toContain("Cut BBB.");
-    useBotsStore.setState({ inbox: [] });
+    expect(reload).toHaveBeenCalled();
   });
 
-  it("a recommendation Meta has overtaken says why, offers no Approve, and links its decision thread", async () => {
+  it("Did it work follows each change taken through its 3, 24 and 72 hour readings and opens its thread", async () => {
     useMonitoringStore.setState({ state: stateWith(domain()) });
     useShellStore.setState({ workspace: "ops", opsPage: "dashboard" });
-    useBotsStore.setState({ inbox: [{
-      run_id: "run_c", bot_id: "bot_1", bot_name: "Campaign Execution", status: "completed", outcome: "action_needed", trigger_kind: "cron",
-      trigger_id: "trg_h", created_at: new Date().toISOString(), finished_at: null, reason: "", query: "", answer: "x\nOUTCOME: action_needed — two cuts",
-      error: null, merged: [], instructions_version: 1, mission_id: null, tool_calls: 0, started_at: null,
-      report: { version: 1, headline: "Cut two budgets.", eda_checks: [], proposals: [
-        { entity: "PAWTECH-2DEC-UGC", field: "daily budget", current: 4000, proposed: 3600, condition: "", reason: "r",
-          live: { state: "not_running", note: "Not running now: none of its ads is active, so this change would do nothing." }, thread_id: "thread_d1" },
-        { entity: "CRABDASH", field: "daily budget", current: 3000, proposed: 2700, condition: "", reason: "r", live: { state: "open" } }] },
-    }] });
-    vi.spyOn(botsApi, "proposals").mockResolvedValue({ proposals: [], approvers: ["a@x.com"], enabled: true });
+    useLedgerStore.setState({ ledger: ledgerWith([change("t1", "run_1", "bot_1", "CRABDASH", {
+      state: "taken", source: null, live: null, taken_by: "Meta (Ads Manager or API)", taken_at: new Date(Date.now() - 5 * 3600e3).toISOString(),
+      thread_id: "thread_d1", checkpoints: [3],
+      events: [{ at: "2026-12-08T04:42:26Z", text: "**Budget changed** on Meta: ₹7,000 → ₹3,000 a day." },
+        { at: "2026-12-08T07:42:40Z", text: "**3 h follow-up** (11:00 – 12:59 IST): spend ₹188 (usual ₹257)." }] })]) });
     const select = vi.spyOn(useConversationStore.getState(), "selectThread").mockResolvedValue(undefined as never);
     await act(async () => root.render(<OpsDashboard />));
-    const queue = container.querySelector('[aria-label="Needs your decision"]')!;
-    expect(queue.textContent).toContain("1 to approve");
-    expect(queue.textContent).toContain("Not running now: none of its ads is active");
-    const approves = [...queue.querySelectorAll("button")].filter((b) => b.textContent === "Approve");
-    expect(approves.map((b) => b.getAttribute("aria-label"))).toEqual(["Approve: CRABDASH"]);
-    await act(async () => { [...queue.querySelectorAll("button")].find((b) => b.textContent === "Follow-up thread")!.click(); });
+    const did = container.querySelector('[aria-label="Did it work"]')!;
+    expect(did.textContent).toContain("CRABDASH");
+    expect(did.textContent).toContain("seen on Meta");
+    expect(did.textContent).toContain("3 h follow-up: (11:00 – 12:59 IST): spend ₹188 (usual ₹257).");
+    expect(did.textContent).toContain("24 h · next");
+    await act(async () => btnIn(did, "Follow-up thread").click());
     expect(select).toHaveBeenCalledWith("thread_d1");
     expect(useShellStore.getState().workspace).toBe("conversation");
-    useBotsStore.setState({ inbox: [] });
+  });
+
+  it("a campaign opens with its waiting change, open alerts and this week's changes", async () => {
+    history.replaceState({}, "", "/?ops=campaigns&campaign=PAWTECH");
+    useShellStore.setState({ workspace: "ops", opsPage: "campaigns" });
+    vi.spyOn(botsApi, "proposals").mockResolvedValue({ proposals: [], approvers: ["a@x.com"], enabled: true });
+    useLedgerStore.setState({ ledger: { ...ledgerWith([change("d1", "run_1", "bot_1", "PAWTECH"),
+      change("t0", "run_0", "bot_1", "PAWTECH", { state: "taken", change: "resume", source: null, taken_at: "2026-12-07T05:00:00Z", taken_by: "Meta (Ads Manager or API)" })]),
+      campaigns: [{ key: "id=1", name: "PAWTECH", brand_id: 20, daily_budget: 4000, status: "ACTIVE", checked_at: "2026-12-08T07:50:00Z" }] } });
+    await act(async () => root.render(<OpsDashboard />));
+    expect(container.querySelector("h1")?.textContent).toBe("PAWTECH");
+    expect(container.textContent).toContain("₹4,000 a day");
+    expect(container.querySelector('[aria-label="Waiting for approval"]')?.textContent).toContain("₹3,600");
+    expect(container.querySelector('[aria-label="Open alerts"]')?.textContent).toContain("No open alert");
+    expect(container.querySelector('[aria-label="History"]')?.textContent).toContain("Restart");
+    history.replaceState({}, "", "/");
   });
 
   it("monitoring page shows the selection per domain and enables Save only after an edit", () => {

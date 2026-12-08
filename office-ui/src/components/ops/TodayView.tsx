@@ -1,26 +1,24 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
-import { useIsMobile } from "@/hooks/use-mobile";
 import { cn } from "cn";
 import type { DomainView, MetricStatus, PlanBody, PlanView } from "../../api/monitoring";
 import { BotProposalsProvider } from "../../hooks/useBotProposals";
-import { useBotsStore } from "../../stores/bots";
-import { type Decision, useDecisions } from "../../stores/decisions";
+import { type Advice, alertCampaign, useAdvice, useChanges, useOpenCritical, withdrawnToday } from "../../stores/decisions";
+import { takenChanges, useLedgerStore } from "../../stores/ledger";
 import { useMonitoringStore } from "../../stores/monitoring";
-import { useNotificationsStore } from "../../stores/notifications";
 import { useShellStore } from "../../stores/shell";
-import { askPrompt, KIND_LABEL, RunDetail, runLine, stamp } from "../bots/BotsWorkspace";
-import { ChevronLeftIcon, MessageIcon } from "../icons";
-import { FindingCard } from "../notifications/NotificationCenter";
+import { KIND_LABEL, runLine, stamp } from "../bots/BotsWorkspace";
+import { AlertIcon, MessageIcon } from "../icons";
+import { ApprovalMessage, ApproverPicker, card, ChangeRow, FollowUpRow, openInBots, SectionHead } from "../marketing/parts";
 import { collectAnomalies, headlineMetrics, type Anomaly } from "./anomalies";
 import { formatValue } from "./format";
 import { askSeleric, investigate } from "./investigate";
 import { Answers, PlanInputs } from "./PlanPanel";
 
 /**
- * Monitoring's Today tab, read top to bottom: where the business stands, what needs a decision (bot briefs, recent
- * critical ad alerts and the plan, in one list), and why it is happening. Every item says where it came from and
- * over what window, so an hourly bot brief and the 28-day plan can be told apart when they disagree.
+ * D-278 Today, read top to bottom: ① On track (where the business stands, critical ad alerts counted by campaign,
+ * and what the bots and the plan advise), ② Decide (only changes a named person can run on Meta from here), and
+ * ③ Did it work (each change taken, read at 3, 24 and 72 hours). Why it is happening stays below.
  */
 
 const ADS_MANAGER = "https://adsmanager.facebook.com/adsmanager/manage/campaigns";
@@ -169,62 +167,23 @@ function Stand({ domains, body }: { domains: DomainView[]; body: PlanBody | null
   );
 }
 
-/* ------------------------------------------------------------------ 2 · needs your decision */
+/* ------------------------------------------------------------------ 1 · on track: advice and alerts, not decisions */
 
-/** What a list row says: the decision, where it came from and over what window, and what is at stake. */
-export function describe(d: Decision): { title: string; source: string; meta: string[]; tone: "alert" | "watch" | "muted" } {
-  if (d.kind === "bot") {
-    const recs = d.run.report?.proposals?.length ?? 0;
-    return {
-      title: runLine(d.run), source: `${d.run.bot_name ?? "Bot"} bot`, tone: d.approvable > 0 ? "alert" : "watch",
-      meta: [stamp(d.run.created_at), KIND_LABEL[d.run.trigger_kind] ?? d.run.trigger_kind,
-        d.approvable > 0 ? `${d.approvable} to approve` : recs > 0 ? plural(recs, "recommendation") : ""],
-    };
+/** What an advice row says: the brief's headline or the plan's ask, where it came from and when. */
+export function describeAdvice(a: Advice): { title: string; source: string; meta: string[] } {
+  if (a.kind === "brief") {
+    return { title: runLine(a.run), source: `${a.run.bot_name ?? "Bot"} bot`, meta: [stamp(a.run.created_at), KIND_LABEL[a.run.trigger_kind] ?? a.run.trigger_kind] };
   }
-  if (d.kind === "alert") {
-    const where = d.item.entity_name || d.item.path[d.item.path.length - 1] || "Account";
-    return {
-      title: `${d.item.title}: ${where}`, source: "Ad alert", tone: "alert",
-      meta: [`critical since ${stamp(d.item.opened_at)}`, d.item.impact_inr ? `${inr(d.item.impact_inr)} at stake` : ""],
-    };
-  }
-  const body = d.plan.plan?.body;
-  if (d.key === "plan:cuts" && body) {
+  const body = a.plan.plan?.body;
+  if (a.key === "plan:cuts" && body) {
     const changes = body.any.best.changes;
     return {
-      title: `${changes.every((c) => c.step === "lower") ? "Cut" : "Change"} ${plural(changes.length, "campaign")}`,
-      source: "Plan", tone: "watch",
+      title: `${changes.every((c) => c.step === "lower") ? "Cut" : "Change"} ${plural(changes.length, "campaign")}`, source: "Plan",
       meta: [`till ${shortDay(body.review_on)}`, `${body.any.best.profit >= 0 ? "+" : ""}${inr(body.any.best.profit)} expected`],
     };
   }
-  const missing = d.plan.inputs.filter((i) => !i.current).length;
-  return { title: `Add ${plural(missing, "missing figure")}`, source: "Plan", tone: "muted", meta: [evidenceWord(body ?? null) ? "unlocks a larger plan" : "not entered"] };
-}
-
-function DecisionRow({ d, selected, onOpen }: { d: Decision; selected: boolean; onOpen: () => void }) {
-  const t = describe(d);
-  return (
-    <li>
-      <Button variant="ghost" onClick={onOpen} aria-current={selected || undefined}
-        className={cn("grid h-auto w-full grid-cols-[8px_minmax(0,1fr)] items-start gap-2.5 rounded-lg border border-transparent px-3 py-2.5 text-left font-normal whitespace-normal pointer-coarse:py-3.5",
-          selected && "border-[var(--brand-soft-line)] bg-[var(--brand-soft)] hover:bg-[var(--brand-soft)]")}>
-        <Dot tone={t.tone} />
-        <span className="min-w-0">
-          <span className="line-clamp-2 text-[13.5px] font-semibold">{t.title}</span>
-          <span className="block text-xs text-muted-foreground tabular-nums">{[t.source, ...t.meta].filter(Boolean).join(" · ")}</span>
-        </span>
-      </Button>
-    </li>
-  );
-}
-
-/** Opens this run on the Bots tab, with the bot's other runs beside it. */
-function openInBots(runId: string, botId: string) {
-  const url = new URL(location.href);
-  url.searchParams.set("run", runId);
-  history.replaceState(history.state, "", url);
-  void useBotsStore.getState().select(botId);
-  useShellStore.getState().openOps("bots");
+  const missing = a.plan.inputs.filter((i) => !i.current).length;
+  return { title: `Add ${plural(missing, "missing figure")}`, source: "Plan", meta: [evidenceWord(body ?? null) ? "unlocks a larger plan" : "not entered"] };
 }
 
 function PlanCuts({ view, body }: { view: PlanView; body: PlanBody }) {
@@ -233,21 +192,15 @@ function PlanCuts({ view, body }: { view: PlanView; body: PlanBody }) {
   const stop = body.any.wanted.replies.find((r) => r.reply !== "approve");
   // A reason every change shares (usually "Seleric may only change campaigns it created") is said once, below the list.
   const common = rules.changes.every((c) => c.blocked && c.blocked === rules.changes[0].blocked) ? rules.changes[0].blocked : null;
-  const title = describe({ kind: "plan", key: "plan:cuts", plan: view, approvable: 0, impact: null, at: "" }).title;
+  const title = describeAdvice({ kind: "plan", key: "plan:cuts", plan: view, at: "" }).title;
   const ask = () => void askSeleric(`Plan · ${title}`, `The plan proposes: ${rules.changes.map((c) => `${c.step === "raise" ? "raise" : "cut"} ${c.name} by ${inr(Math.abs(c.spend_per_day))} a day`).join("; ")}. Check each against live data and tell me which to make.`);
   return (
-    <article className="flex flex-col px-6 pt-5 pb-8 max-md:px-4">
-      <p className="m-0 text-[13px] text-muted-foreground tabular-nums">Plan · made {stamp(view.plan!.created_at)} · review {shortDay(body.review_on)}</p>
-      <h3 className="m-0 mt-2 text-2xl leading-tight font-bold tracking-tight">{title}</h3>
-      <p className="m-0 mt-3 rounded-lg border border-[var(--brand-soft-line)] bg-[var(--brand-soft)] px-4 py-2.5 text-[15px]">
+    <div className="px-[22px] pb-5 max-md:px-4">
+      <p className="m-0 rounded-lg border border-[var(--brand-soft-line)] bg-[var(--brand-soft)] px-4 py-2.5 text-[14px]">
         <span className="font-semibold">Expected: </span>{`${rules.profit >= 0 ? "+" : ""}${inr(rules.profit)}`} profit over the test (bad case {inr(rules.adverse)}).{saved > 0 ? ` Saves ${inr(saved)} a day.` : ""}
       </p>
       {stop && <p className="m-0 mt-3 text-[13px] text-muted-foreground">{stop.role} {stop.reply === "needs_evidence" ? "needs evidence" : "refuses"} for a larger plan: {ended(stop.reason)}</p>}
-      <div className="mt-4 flex flex-wrap gap-2">
-        <Button onClick={() => window.open(ADS_MANAGER, "_blank", "noopener")}>Open in Ads Manager</Button>
-        <Button variant="outline" onClick={ask}><MessageIcon />Ask Seleric</Button>
-      </div>
-      <ol className="m-0 mt-6 list-none divide-y rounded-lg border p-0 text-[13.5px]">
+      <ol className="m-0 mt-3 list-none divide-y rounded-lg border p-0 text-[13.5px]">
         {rules.changes.map((c) => (
           <li key={c.owner} className="flex gap-3 px-4 py-2.5">
             <span className="min-w-0 flex-1 wrap-anywhere"><b className="font-semibold">{c.step === "raise" ? "Raise" : "Cut"}</b> {c.name}{c.blocked && c.blocked !== common ? <span className="block text-xs text-[var(--warning)]">{c.blocked}</span> : null}</span>
@@ -255,79 +208,118 @@ function PlanCuts({ view, body }: { view: PlanView; body: PlanBody }) {
           </li>
         ))}
       </ol>
-      <p className="m-0 mt-3 text-xs text-muted-foreground">{common ? `${ended(common)} ` : ""}This plan is a record: make the changes in Ads Manager. The item clears when the next hourly plan sees them.</p>
-    </article>
+      <p className="m-0 mt-3 text-xs text-muted-foreground">{common ? `${ended(common)} ` : ""}The plan is advice made {stamp(view.plan!.created_at)}: make the changes in Ads Manager. It clears when the next hourly plan sees them.</p>
+      <div className="mt-3 flex flex-wrap gap-2">
+        <Button size="sm" variant="outline" onClick={() => window.open(ADS_MANAGER, "_blank", "noopener")}>Open in Ads Manager</Button>
+        <Button size="sm" variant="ghost" onClick={ask}><MessageIcon />Ask Seleric</Button>
+      </div>
+    </div>
   );
 }
 
-function DecisionDetail({ d, onBack }: { d: Decision; onBack?: () => void }) {
-  const feed = useNotificationsStore((s) => s.feed);
+function AdviceRow({ a }: { a: Advice }) {
+  const [open, setOpen] = useState(false);
   const setPlan = useMonitoringStore((s) => s.setPlan);
-  const back = onBack && <Button variant="ghost" className="mx-4 mt-3 -mb-2 pointer-coarse:h-11" onClick={onBack}><ChevronLeftIcon />Needs your decision</Button>;
-  if (d.kind === "bot") {
-    return (
-      <BotProposalsProvider botId={d.run.bot_id}>
-        {back}
-        <RunDetail key={d.run.run_id} run={d.run} onAsk={() => void askSeleric(`${d.run.bot_name ?? "Bot"} · ${runLine(d.run)}`, askPrompt(d.run))} />
-        <p className="m-0 border-t px-6 py-3 text-xs text-muted-foreground max-md:px-4">
-          From the {d.run.bot_name ?? ""} bot. <Button variant="link" size="sm" className="h-auto p-0 text-xs" onClick={() => openInBots(d.run.run_id, d.run.bot_id)}>See all its runs</Button>
-        </p>
-      </BotProposalsProvider>
-    );
-  }
-  if (d.kind === "alert") {
-    return <>{back}<div className="px-2 pt-2">{feed && <FindingCard item={d.item} now={feed.server_time} actionsEnabled={feed.actions_enabled} />}</div></>;
-  }
-  const body = d.plan.plan?.body;
-  if (d.key === "plan:cuts" && body) return <>{back}<PlanCuts view={d.plan} body={body} /></>;
+  const t = describeAdvice(a);
+  const body = a.kind === "plan" ? a.plan.plan?.body : null;
+  const onClick = a.kind === "brief" ? () => openInBots(a.run.run_id, a.run.bot_id) : () => setOpen((o) => !o);
   return (
-    <>{back}
-      <article className="flex flex-col gap-3 px-6 pt-5 pb-8 max-md:px-4">
-        <p className="m-0 text-[13px] text-muted-foreground">Plan · only you know these numbers</p>
-        <h3 className="m-0 text-2xl leading-tight font-bold tracking-tight">{describe(d).title}</h3>
-        <p className="m-0 text-[15px] text-foreground/85">The plan cannot weigh every option without them: {d.plan.inputs.filter((i) => !i.current).map((i) => i.label).join(", ")}.</p>
-        <PlanInputs bare inputs={d.plan.inputs} onSaved={setPlan} />
-      </article>
-    </>
+    <li className="border-t first:border-t-0">
+      <Button variant="ghost" onClick={onClick} aria-expanded={a.kind === "plan" ? open : undefined}
+        className="flex h-auto w-full items-start justify-between gap-4 rounded-none px-[22px] py-3.5 text-left font-normal whitespace-normal max-md:px-4">
+        <span className="min-w-0">
+          <span className="block text-[13.5px] font-medium">{t.title}</span>
+          <span className="block text-xs text-muted-foreground tabular-nums">{[t.source, ...t.meta].filter(Boolean).join(" · ")}</span>
+        </span>
+        <span className="shrink-0 text-xs text-muted-foreground">{a.kind === "brief" ? "Open the brief" : open ? "Hide" : "Show"}</span>
+      </Button>
+      {open && a.kind === "plan" && (a.key === "plan:cuts" && body ? <PlanCuts view={a.plan} body={body} /> : (
+        <div className="px-[22px] pb-5 max-md:px-4">
+          <p className="m-0 mb-3 text-[13px] text-muted-foreground">The plan cannot weigh every option without them: {a.plan.inputs.filter((i) => !i.current).map((i) => i.label).join(", ")}.</p>
+          <PlanInputs bare inputs={a.plan.inputs} onSaved={setPlan} />
+        </div>
+      ))}
+    </li>
   );
 }
 
-function Decisions() {
-  const decisions = useDecisions();
-  const narrow = useIsMobile(768);
-  const [sel, setSel] = useState<string | null>(null);
-  const current = decisions.find((d) => d.key === sel) ?? (narrow ? undefined : decisions[0]);
-  const detailOnly = narrow && !!current;
-  // New selection starts at the top of the detail pane (independent of the page scroll).
-  useEffect(() => {
-    if (!current) return;
-    document.querySelector<HTMLElement>('[data-slot="ops-decision-detail"]')?.scrollTo({ top: 0 });
-  }, [current?.key]);
+/** Critical ad alerts, said once and counted by campaign; each opens on its campaign. */
+function AlertLine() {
+  const critical = useOpenCritical();
+  const campaigns = [...new Set(critical.map(alertCampaign).filter((c): c is string => !!c))];
+  if (critical.length === 0) return null;
   return (
-    <section aria-label="Needs your decision" className="min-w-0">
-      <Kicker>Needs your decision <span className="tabular-nums">{decisions.length}</span></Kicker>
-      {decisions.length === 0 ? (
-        <p className="m-0 mt-3 text-[13px] text-muted-foreground">Nothing needs a decision. The bots and the ad alerts keep watching; every run is on the Bots tab.</p>
+    <p role="status" className="m-0 mt-4 flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg bg-[var(--signal-soft)] px-3.5 py-2.5 text-[13px] text-[var(--danger)]">
+      <AlertIcon className="size-4 shrink-0" />
+      <b className="font-semibold">{plural(critical.length, "critical ad alert")}</b>
+      {campaigns.length > 0 && <span>on {campaigns.slice(0, 3).join(", ")}{campaigns.length > 3 ? ` and ${campaigns.length - 3} more` : ""}.</span>}
+      <Button variant="link" className="h-auto p-0 text-[13px] text-[var(--danger)] underline" onClick={() => useShellStore.getState().openOps("campaigns")}>See them on Campaigns</Button>
+    </p>
+  );
+}
+
+function AdviceList() {
+  const advice = useAdvice();
+  if (advice.length === 0) return null;
+  return (
+    <div className="mt-5">
+      <h3 className="m-0 mb-2 text-[13px] font-medium text-muted-foreground">What the bots and the plan advise</h3>
+      <ul className={cn(card, "m-0 list-none overflow-hidden p-0")}>{advice.map((a) => <AdviceRow key={a.key} a={a} />)}</ul>
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ 2 · decide: changes a named person can run */
+
+function Decide() {
+  const changes = useChanges();
+  const withdrawn = withdrawnToday(useLedgerStore((s) => s.ledger));
+  const error = useLedgerStore((s) => s.error);
+  const bots = [...new Set(changes.map((d) => d.source!.bot_id))];
+  return (
+    <section aria-label="Decide">
+      <SectionHead step={2} title="Decide" count={changes.length} right={changes.length > 0 && <ApproverPicker botId={bots[0] ?? null} />} />
+      {error && <p role="alert" className="m-0 mb-3 text-[13px] text-destructive">{error}</p>}
+      {changes.length === 0 ? (
+        <p className={cn(card, "m-0 px-[22px] py-5 text-[13.5px] text-muted-foreground")}>Nothing to approve. Bots put a change here when it can be run on Meta from Seleric; their other advice is under On track.</p>
+      ) : bots.map((botId) => (
+        <BotProposalsProvider key={botId} botId={botId}>
+          <div className={cn(card, "mb-3 overflow-hidden")}>
+            <ul className="m-0 list-none p-0">{changes.filter((d) => d.source!.bot_id === botId).map((d) => <ChangeRow key={d.decision_id} d={d} />)}</ul>
+            <ApprovalMessage />
+          </div>
+        </BotProposalsProvider>
+      ))}
+      {withdrawn.length > 0 && (
+        <p className="m-0 mt-2 text-xs text-muted-foreground">
+          {plural(withdrawn.length, "earlier proposal")} dropped today because the account moved on or no brief repeated {withdrawn.length === 1 ? "it" : "them"}: {withdrawn.slice(0, 3).map((d) => d.campaign_name).join(", ")}{withdrawn.length > 3 ? "…" : ""}.
+        </p>
+      )}
+    </section>
+  );
+}
+
+/* ------------------------------------------------------------------ 3 · did it work: taken changes and their readings */
+
+const SHOWN = 6;
+
+function DidItWork() {
+  const ledger = useLedgerStore((s) => s.ledger);
+  const taken = takenChanges(ledger);
+  const [all, setAll] = useState(false);
+  return (
+    <section aria-label="Did it work">
+      <SectionHead step={3} title="Did it work" count={taken.length}
+        right={<span className="text-xs text-muted-foreground">Changes being read at 3, 24 and 72 hours. Finished ones stay on their campaign.</span>} />
+      {taken.length === 0 ? (
+        <p className={cn(card, "m-0 px-[22px] py-5 text-[13.5px] text-muted-foreground")}>No change is being followed up right now.</p>
       ) : (
-        /* Desktop: both panes share a viewport-bounded height and scroll on their own, so reading a long
-           brief never clips the title/actions off the top of the page scroll. Phones keep full-page stack. */
-        <div className="mt-3 grid min-w-0 items-stretch gap-4 md:h-[calc(100dvh-7.5rem)] md:grid-cols-[minmax(280px,0.34fr)_minmax(0,1fr)]">
-          <ul className={cn(
-            "m-0 flex min-h-0 min-w-0 list-none flex-col gap-0.5 overflow-x-hidden p-0 md:-mx-2 md:overflow-y-auto md:overscroll-contain",
-            detailOnly && "hidden",
-          )}>
-            {decisions.map((d) => <DecisionRow key={d.key} d={d} selected={d.key === current?.key} onOpen={() => setSel(d.key)} />)}
-          </ul>
-          {current && (
-            <div
-              data-slot="ops-decision-detail"
-              className={cn(
-                "@container/detail min-h-0 min-w-0 overflow-x-hidden rounded-lg border bg-card md:overflow-y-auto md:overscroll-contain",
-                narrow && !detailOnly && "hidden",
-              )}
-            >
-              <DecisionDetail key={current.key} d={current} onBack={narrow ? () => setSel(null) : undefined} />
-            </div>
+        <div className={cn(card, "overflow-hidden")}>
+          <ul className="m-0 list-none p-0">{(all ? taken : taken.slice(0, SHOWN)).map((d) => <FollowUpRow key={d.decision_id} d={d} />)}</ul>
+          {taken.length > SHOWN && (
+            <Button variant="ghost" className="w-full rounded-none border-t text-[13px] text-muted-foreground" onClick={() => setAll((v) => !v)}>
+              {all ? "Show fewer" : `Show all ${taken.length}`}
+            </Button>
           )}
         </div>
       )}
@@ -411,9 +403,15 @@ export function TodayView({ domains }: { domains: DomainView[] }) {
   const view = useMonitoringStore((s) => s.plan);
   const planError = useMonitoringStore((s) => s.planError);
   return (
-    <div className="flex flex-col gap-8">
-      <Stand domains={domains} body={view?.plan?.body ?? null} />
-      <Decisions />
+    <div className="flex flex-col gap-10">
+      <section aria-label="On track">
+        <SectionHead step={1} title="On track" />
+        <Stand domains={domains} body={view?.plan?.body ?? null} />
+        <AlertLine />
+        <AdviceList />
+      </section>
+      <Decide />
+      <DidItWork />
       <Why domains={domains} view={view} planError={planError} />
     </div>
   );
