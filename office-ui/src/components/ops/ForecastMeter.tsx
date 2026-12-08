@@ -6,7 +6,7 @@ import { squash, useLedgerStore } from "../../stores/ledger";
 import { latestPlan, useMeterStore } from "../../stores/meter";
 import { useShellStore } from "../../stores/shell";
 import { inr, stamp } from "../bots/BotsWorkspace";
-import { BAND, meterBasis } from "../marketing/meter";
+import { DistributionGauge, meterBasis } from "../marketing/meter";
 import { openCampaign } from "../marketing/parts";
 
 const hh = (h: number) => `${String(h).padStart(2, "0")}:00`;
@@ -64,14 +64,9 @@ function CampaignMeter() {
   const worst = [...graded].sort((a, b) => a.per_rupee - b.per_rupee).filter((e) => e.band === "bad").slice(0, 3);
   return (
     <div aria-label="Campaign meter">
-      <div className="text-[13px] text-muted-foreground">Live Meta campaigns · last {m.settings.days} days</div>
+      <div className="text-center text-[13px] text-muted-foreground">Live Meta campaigns · last {m.settings.days} days</div>
       {graded.length === 0 ? <p className="m-0 mt-1 text-[13px] text-muted-foreground">Too few campaigns spent enough to compare.</p> : <>
-        <div className="mt-2 flex h-2.5 overflow-hidden rounded-full" aria-hidden>
-          {(["good", "average", "bad"] as const).map((b) => n[b] > 0 && <i key={b} className={cn("block h-full", BAND[b].fill)} style={{ width: `${(n[b] / graded.length) * 100}%` }} />)}
-        </div>
-        <div className="mt-2 flex flex-wrap gap-x-4 text-[13px] tabular-nums">
-          {(["good", "average", "bad"] as const).map((b) => <span key={b}><b className={cn("font-semibold", BAND[b].text)}>{n[b]}</b> {BAND[b].label.toLowerCase()}</span>)}
-        </div>
+        <div className="mt-1"><DistributionGauge good={n.good} average={n.average} bad={n.bad} /></div>
         {worst.length > 0 && (
           <p className="m-0 mt-2 text-[12.5px]">Worst: {worst.map((e, i) => <span key={e.id}>{i > 0 && ", "}<Button variant="link" className="h-auto p-0 text-[12.5px] text-foreground underline" onClick={() => openCampaign(e.name)}>{e.name}</Button></span>)}</p>
         )}

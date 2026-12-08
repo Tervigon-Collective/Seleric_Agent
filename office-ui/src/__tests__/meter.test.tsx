@@ -6,6 +6,7 @@ import { ForecastMeter } from "../components/ops/ForecastMeter";
 import { MeterSettingsDialog } from "../components/marketing/MeterSettings";
 import { useBotsStore } from "../stores/bots";
 import { useLedgerStore } from "../stores/ledger";
+import { campaignScore } from "../components/marketing/meter";
 import { latestPlan, meterPosition, useMeterStore } from "../stores/meter";
 
 const plan = (over: Partial<PlanSummary> = {}): PlanSummary => ({
@@ -48,6 +49,12 @@ describe("D-281 helpers", () => {
     expect(meterPosition(-0.15, cuts, -1, 0.3)).toBeCloseTo(0.5);
     expect(meterPosition(0.3, cuts, -1, 0.3)).toBe(1);
   });
+
+  it("reads the mix like a dial: good minus bad, average does not move it", () => {
+    expect(campaignScore(1, 1, 2)).toBeCloseTo(-25);
+    expect(campaignScore(1, 1, 1)).toBeCloseTo(0);
+    expect(campaignScore(14, 15, 13)).toBeCloseTo((1 / 42) * 100);
+  });
 });
 
 describe("On track: forecast and campaign meter", () => {
@@ -62,7 +69,10 @@ describe("On track: forecast and campaign meter", () => {
     expect(f).toContain("Reforecast at 15:00: ₹99,000");
     expect(f).toContain("88% of the expected pace");
     const m = container.querySelector('[aria-label="Campaign meter"]')!.textContent;
-    expect(m).toContain("1 good1 average2 bad"); // no ledger loaded: every graded campaign counts
+    expect(m).toContain("Good1");
+    expect(m).toContain("Average1");
+    expect(m).toContain("Bad2");
+    expect(m).toContain("-25.00 %"); // no ledger loaded: every graded campaign counts
     expect(m).toContain("Worst: CHRISM_MASS-5DEC, WORSE");
     expect(m).toContain("profit per ₹ over the last 14 days, against all live Meta campaigns");
     useBotsStore.setState({ inbox: [] });
@@ -76,7 +86,10 @@ describe("On track: forecast and campaign meter", () => {
     await act(async () => root.render(<ForecastMeter />));
     await act(async () => { await Promise.resolve(); });
     const m = container.querySelector('[aria-label="Campaign meter"]')!.textContent;
-    expect(m).toContain("1 good1 average1 bad");
+    expect(m).toContain("Good1");
+    expect(m).toContain("Average1");
+    expect(m).toContain("Bad1");
+    expect(m).toContain("0.00 %");
     expect(m).toContain("Worst: CHRISM_MASS-5DEC");
     expect(m).not.toContain("WORSE");
     useLedgerStore.setState({ ledger: null });
