@@ -333,6 +333,7 @@ async def execute(runtime: Any, run: dict[str, Any]) -> None:
             _log.warning("bot_impact_failed run=%s", run["run_id"], exc_info=True)
     plan_cfg = ((trig or {}).get("config") or {}).get("plan")  # D-276: the day plan's figures, computed in code
     plan_camps: list[dict[str, Any]] = []
+    plan_figs: dict[str, Any] = {}
     if plan_cfg:
         try:
             plan_blocks, plan_figs = await plan.build(runtime.mcp, str(bot["brand_id"]), plan_cfg, live=live)
@@ -437,6 +438,8 @@ async def execute(runtime: Any, run: dict[str, Any]) -> None:
         run_report = {**run_report, "recommendations": list(decisions.values())}
     if run_report and meters_seen:
         run_report = {**run_report, "a06": json.loads(json.dumps(meters_seen[-1], default=str))}
+    if run_report and plan_figs:  # D-281: Today › On track shows the forecast; the campaign meter uses its basis
+        run_report = {**run_report, "plan": json.loads(json.dumps(plan.summary(plan_figs), default=str))}
     memory_rows = await _retain(mem, bot, run, outcome, why)
     with engine.begin() as conn:
         for row in calls:

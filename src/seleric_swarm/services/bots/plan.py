@@ -480,6 +480,15 @@ def compute(data: dict[str, Any], day: date, cfg: dict[str, Any], cut_hour: int 
     return plan
 
 
+def summary(p: dict[str, Any]) -> dict[str, Any]:
+    """D-281: the figures the app shows from a brief (Today › On track) and the basis the campaign meter uses; saved on
+    the run's report. Net figures are Shopify net sales; ``placement``/``pace_target`` are sales before returns."""
+    t = p.get("today") or {}
+    return {"day": p.get("day"), "forecast": p.get("forecast"), "downside": p.get("downside"), "strong": p.get("strong"),
+            "mae": p.get("mae"), "margin": p.get("margin"), "return_rate": p.get("return_rate"),
+            "today": {k: t.get(k) for k in ("cut", "placement", "pace_target", "reforecast")} if t else None}
+
+
 # ---------- markdown blocks ----------
 
 def _execution(p: dict[str, Any], day: date) -> str:

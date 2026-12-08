@@ -16,6 +16,8 @@
 ``POST   /v1/bots/decisions/{id}/reject``         ``{"approver": ...}`` drops an open recommendation for the rest of the day
 ``GET    /v1/bots/decisions?days=3``              the decision ledger: open recommendations (with the run that can approve them),
                                                  taken and dropped changes with their follow-ups, and live campaign budgets
+``GET    /v1/bots/meter?level=campaign|ad``   D-281: Bad / Average / Good by profit per rupee against every Meta campaign (ad)
+``GET|PUT /v1/bots/meter/settings``           its window, cut points and minimum spend (``expected_version``; 409 on conflict)
 ``POST   /v1/bots/runs/{run_id}/dismiss``         a person dismisses a run from "Needs you" (``{"undo": true}`` brings it back)
 ``GET    /v1/bots/{id}/activity``                 the right-sidebar timeline
 ``GET    /v1/bots/{id}/proposals``                the bot's proposed ad changes (D-262) + who may approve
@@ -173,6 +175,48 @@ def get_decisions(days: int = 3, _: Principal = Depends(request_principal)) -> d
     """D-278 Marketing pages: Decide, Did it work and each campaign's history read one record per change."""
     with store.engine().begin() as conn:
         return decisions.ledger(conn, days=min(max(days, 1), 14))
+
+
+class MeterSettings(BaseModel):
+    expected_version: int
+    value: dict[str, Any]
+
+
+@router.get("/meter/settings")
+def get_meter_settings(_: Principal = Depends(request_principal)) -> dict[str, Any]:
+    from seleric_swarm.services.bots import peer_meter
+
+    with store.engine().begin() as conn:
+        value, version = peer_meter.settings(conn)
+    return {"value": value, "version": version, "defaults": peer_meter.DEFAULTS}
+
+
+@router.put("/meter/settings")
+def put_meter_settings(body: MeterSettings, who: Principal = Depends(request_principal)) -> dict[str, Any]:
+    from seleric_swarm.services.bots import peer_meter
+
+    try:
+        with store.engine().begin() as conn:
+            value, version = peer_meter.save(conn, body.value, body.expected_version, str(getattr(who, "user_id", "") or ""))
+    except peer_meter.SettingsError as exc:
+        raise HTTPException(status_code=409 if isinstance(exc, peer_meter.Conflict) else 400, detail=str(exc)) from exc
+    return {"value": value, "version": version, "defaults": peer_meter.DEFAULTS}
+
+
+@router.get("/meter")
+async def get_meter(level: Literal["campaign", "ad"] = "campaign", _: Principal = Depends(request_principal)) -> dict[str, Any]:
+    """D-281: every Meta campaign (or ad) graded against all of them over the last N complete days."""
+    from seleric_swarm.services.bots import peer_meter
+
+    with store.engine().begin() as conn:
+        cfg, version = peer_meter.settings(conn)
+        plan = peer_meter.latest_plan(conn)
+    if not plan or plan.get("margin") is None or plan.get("return_rate") is None:
+        return {"level": level, "status": "no_plan", "settings": cfg, "version": version}
+    try:
+        return await peer_meter.read(level, cfg, version, plan)
+    except Exception as exc:  # the data layer is down or refused: say so, never a made-up grade
+        raise HTTPException(status_code=502, detail=f"meter not available: {type(exc).__name__}: {str(exc)[:200]}") from exc
 
 
 @router.post("/decisions/{decision_id}/reject")

@@ -15,6 +15,8 @@ import { FindingCard } from "../notifications/NotificationCenter";
 import { askSeleric } from "../ops/investigate";
 import { ApproverPicker, card, changeValues, GroupView, openCampaign, PageHeader, Pill, setParam, useParam } from "./parts";
 import { LaunchPage } from "./Launch";
+import { BandMeter, meterBasis } from "./meter";
+import { useMeterStore } from "../../stores/meter";
 
 /**
  * D-278 Campaigns: every live Meta campaign with what is going on with it (open alerts, a change waiting for approval,
@@ -114,7 +116,9 @@ function CampaignList({ rows }: { rows: CampaignRow[] }) {
     .sort((a, b) => rank(a) - rank(b) || (b.live?.daily_budget ?? 0) - (a.live?.daily_budget ?? 0) || a.name.localeCompare(b.name));
   const checked = rows.find((r) => r.live?.checked_at)?.live?.checked_at;
   const tabs: { v: Filter; label: string }[] = [{ v: "attention", label: "Needs attention" }, { v: "alerts", label: "Has alerts" }, { v: "all", label: "All" }];
-  const cols = "md:grid-cols-[minmax(0,1.4fr)_100px_150px_minmax(0,0.9fr)_minmax(0,1.3fr)]";
+  const cols = "md:grid-cols-[minmax(0,1.3fr)_96px_150px_140px_minmax(0,0.8fr)_minmax(0,1.1fr)]";
+  const meter = useMeterStore((m) => m.campaign);
+  const graded = new Map((meter?.entities ?? []).map((e) => [squash(e.name), e]));
   return (
     <>
       <PageHeader title="Campaigns" sub="Meta · alerts, bot notes and changes live on each campaign"
@@ -143,7 +147,9 @@ function CampaignList({ rows }: { rows: CampaignRow[] }) {
       ) : (
         <div className={cn(card, "overflow-hidden")}>
           <div className={cn("hidden gap-4 border-b px-[22px] py-2.5 text-xs text-muted-foreground md:grid", cols)}>
-            <span>Campaign</span><span className="text-right">Daily budget</span><span>Waiting for you</span><span>Open alerts</span><span>Latest</span>
+            <span>Campaign</span><span className="text-right">Daily budget</span>
+            <span title={meter?.entities ? meterBasis(meter) : undefined}>Last {meter?.settings.days ?? ""} days</span>
+            <span>Waiting for you</span><span>Open alerts</span><span>Latest</span>
           </div>
           <ul className="m-0 list-none p-0">
             {shown.map((r) => {
@@ -159,6 +165,8 @@ function CampaignList({ rows }: { rows: CampaignRow[] }) {
                       {r.live && r.live.status !== "ACTIVE" && <span className="text-xs font-normal text-muted-foreground">{r.live.status?.toLowerCase().replaceAll("_", " ")}</span>}
                     </span>
                     <span className="text-right text-[14px] tabular-nums">{r.live?.daily_budget != null ? inr(r.live.daily_budget) : "—"}</span>
+                    <span className="max-md:col-span-2">{meter?.entities && (graded.get(squash(r.name))
+                      ? <BandMeter e={graded.get(squash(r.name))!} m={meter} /> : <span className="text-[12px] text-muted-foreground">No spend in the window</span>)}</span>
                     <span className="flex flex-wrap gap-1.5 max-md:col-span-2">
                       {r.decide?.options.map((o, i) => <WaitingPill key={i} o={o} />)}
                       {(r.decide?.options.length ?? 0) > 1 && <Pill tone="amber">Bots disagree</Pill>}
@@ -274,6 +282,7 @@ function CampaignDetail({ row }: { row: CampaignRow }) {
               <div className="flex flex-wrap justify-end gap-2"><ApproverPicker botId={row.decide!.options[0].botId} /></div>
             </section>
           )}
+          <CampaignAds name={row.name} />
           <section aria-label="Open alerts">
             <h2 className="m-0 mb-3 text-[15px] font-semibold">Open alerts <span className="font-medium text-muted-foreground tabular-nums">{row.alerts.length}</span></h2>
             {row.alerts.length === 0 ? <p className={cn(card, "m-0 px-4 py-3.5 text-[13.5px] text-muted-foreground")}>No open alert on this campaign.</p>
@@ -285,6 +294,31 @@ function CampaignDetail({ row }: { row: CampaignRow }) {
   );
 }
 
+/** D-281: the campaign's ads, each graded against every Meta ad over the same window. */
+function CampaignAds({ name }: { name: string }) {
+  const m = useMeterStore((s) => s.ad);
+  useEffect(() => { void useMeterStore.getState().load("ad"); }, []);
+  const ads = (m?.entities ?? []).filter((e) => squash(e.campaign) === squash(name));
+  if (!m?.entities) return null;
+  return (
+    <section aria-label="Ads">
+      <h2 className="m-0 mb-1 text-[15px] font-semibold">Ads <span className="font-medium text-muted-foreground tabular-nums">{ads.length}</span></h2>
+      <p className="m-0 mb-3 text-[12px] text-muted-foreground">Bad, average and good = {meterBasis(m)}.</p>
+      {ads.length === 0 ? <p className={cn(card, "m-0 px-4 py-3.5 text-[13.5px] text-muted-foreground")}>No ad spent in the window.</p> : (
+        <ul className={cn(card, "m-0 list-none overflow-hidden p-0")}>
+          {ads.map((e) => (
+            <li key={e.id} className="grid grid-cols-[minmax(0,1fr)_140px] items-center gap-3 border-t px-4 py-3 first:border-t-0">
+              <span className="min-w-0"><span className="block truncate text-[13.5px] font-medium" title={`${e.name} · ad ${e.id}`}>{e.name}</span>
+                <span className="text-[12px] text-muted-foreground tabular-nums">{inr(e.spend)} spent{ads.filter((x) => x.name === e.name).length > 1 ? ` · ad …${e.id.slice(-6)}` : ""}</span></span>
+              <BandMeter e={e} m={m} />
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
 export function CampaignsPage() {
   const rows = useCampaignRows();
   const open = useParam("campaign");
@@ -292,6 +326,7 @@ export function CampaignsPage() {
   const ledger = useLedgerStore((s) => s.ledger);
   // Launch needs the bots that can file changes; the list carries their run tools once loaded.
   useEffect(() => { if (!useBotsStore.getState().bots.length) void useBotsStore.getState().loadList(false); }, []);
+  useEffect(() => { void useMeterStore.getState().load("campaign"); }, []);
   if (launch) return <LaunchPage />;
   const row = open ? rows.find((r) => squash(r.name) === squash(open)) : undefined;
   if (open && row) return <CampaignDetail row={row} />;

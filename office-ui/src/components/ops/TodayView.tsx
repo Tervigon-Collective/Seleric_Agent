@@ -12,6 +12,7 @@ import { KIND_LABEL, runLine, stamp } from "../bots/BotsWorkspace";
 import { InfoIcon, MessageIcon } from "../icons";
 import { ApproverPicker, card, FollowUpRow, GroupView, openCampaign, openInBots, Pill, SectionHead } from "../marketing/parts";
 import { collectAnomalies, type Anomaly } from "./anomalies";
+import { ForecastMeter } from "./ForecastMeter";
 import { formatValue } from "./format";
 import { askSeleric, investigate } from "./investigate";
 import { Answers, PlanInputs } from "./PlanPanel";
@@ -240,6 +241,7 @@ function OnTrack({ domains, body }: { domains: DomainView[]; body: PlanBody | nu
             {sales.metric.series.length > 1 && <DailyBars series={sales.metric.series} goal={goal} label={sales.metric.label || "Net sales"} />}
           </div>
         )}
+        <ForecastMeter />
         {tiles.length > 0 && (
           <div data-slot="ops-headline" className="grid border-t sm:grid-cols-2 lg:grid-cols-4">
             {tiles.map((t, i) => (

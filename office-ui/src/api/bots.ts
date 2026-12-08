@@ -174,9 +174,49 @@ export interface MeterView {
   entities: { name: string; meters: { id: string; label: string; unit: string; value: number | null; normal: number | null; reason: string | null; vs_goal: string | null; vs_normal: string | null }[] }[];
   worst_campaigns: { campaign_id: string; name: string; profit: number; spend: number; orders: number }[];
 }
+/** D-281: Campaign Execution's plan figures saved on a brief. Net = Shopify net sales; placement and pace_target are
+ * sales before returns (order totals so far, and where they should be by the cut hour). */
+export interface PlanSummary {
+  day: string;
+  forecast: number | null;
+  downside: number | null;
+  strong: number | null;
+  mae: number | null;
+  margin: number | null;
+  return_rate: number | null;
+  today: { cut: number | null; placement: number | null; pace_target: number | null; reforecast: number | null } | null;
+}
+
+export type Band = "good" | "average" | "bad";
+export interface MeterSettings { days: number; low: number; high: number; min_spend: number }
+export interface MeterEntity {
+  id: string;
+  name: string;
+  campaign: string;
+  spend: number;
+  profit: number;
+  per_rupee: number;
+  band: Band | null;
+  /** Why there is no band: too little spend to judge, or too few graded to set cut points. */
+  reason: "low_spend" | "too_few" | null;
+}
+/** D-281 Bad / Average / Good by modelled profit per rupee, against every Meta campaign (or ad) in the window. */
+export interface PeerMeter {
+  level: "campaign" | "ad";
+  status?: "no_plan";
+  settings: MeterSettings;
+  version: number;
+  window?: { start: string; end: string };
+  basis?: { margin: number; return_rate: number; plan_at: string };
+  cuts?: { low: number; high: number } | null;
+  graded?: number;
+  entities?: MeterEntity[];
+}
+
 export interface RunReport {
   version: number;
   a06?: MeterView;
+  plan?: PlanSummary;
   eda_checks: EdaCheck[];
   headline?: string;
   proposals?: Proposal[];
@@ -271,6 +311,13 @@ export class BotsApi {
   }
   inbox(days = 1): Promise<{ runs: BotRun[] }> { return this.http.request(`/v1/bots/inbox?days=${days}`); }
   decisions(days = 7): Promise<Ledger> { return this.http.request(`/v1/bots/decisions?days=${days}`); }
+  meter(level: "campaign" | "ad"): Promise<PeerMeter> { return this.http.request(`/v1/bots/meter?level=${level}`); }
+  meterSettings(): Promise<{ value: MeterSettings; version: number; defaults: MeterSettings }> { return this.http.request("/v1/bots/meter/settings"); }
+  saveMeterSettings(expectedVersion: number, value: MeterSettings): Promise<{ value: MeterSettings; version: number; defaults: MeterSettings }> {
+    return this.http.request("/v1/bots/meter/settings", {
+      method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ expected_version: expectedVersion, value }),
+    });
+  }
   /** D-278: turn an open recommendation down by name; briefs do not reopen it for the rest of the day. */
   rejectDecision(decisionId: string, approver: string): Promise<{ decision_id: string; state: string; already?: boolean }> {
     return this.http.request(`/v1/bots/decisions/${encodeURIComponent(decisionId)}/reject`, {

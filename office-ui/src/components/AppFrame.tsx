@@ -1,4 +1,4 @@
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Button, buttonVariants } from "@/components/ui/button";
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup,
@@ -6,6 +6,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Kbd } from "@/components/ui/kbd";
 import { cn } from "cn";
+import { MeterSettingsDialog } from "./marketing/MeterSettings";
 import { useConversationStore } from "../stores/conversation";
 import { useMonitoringStore } from "../stores/monitoring";
 import { useBotsStore } from "../stores/bots";
@@ -56,7 +57,10 @@ function OfficeIcon() {
 function SettingsMenu() {
   const mode = useThemeStore((s) => s.mode);
   const setMode = useThemeStore((s) => s.setMode);
+  const [meter, setMeter] = useState(false);
   return (
+    <>
+    <MeterSettingsDialog open={meter} onOpenChange={setMeter} />
     <DropdownMenu>
       {/* No asChild: the Button part is not a forwardRef component under React 18, which would drop the menu's anchor and leave it off-screen. */}
       <DropdownMenuTrigger aria-label="Settings" className={cn(buttonVariants({ variant: "ghost" }), "h-auto w-full justify-start gap-3 rounded-lg px-2.5 py-2 text-left font-normal lg:group-data-[collapsed=true]/sb:justify-center lg:group-data-[collapsed=true]/sb:px-0")}>
@@ -71,9 +75,11 @@ function SettingsMenu() {
         <DropdownMenuSeparator />
         <DropdownMenuItem onSelect={() => fire(APP_EVENTS.models)}><SparklesIcon />Models</DropdownMenuItem>
         <DropdownMenuItem onSelect={() => fire(APP_EVENTS.prompts)}><PromptsIcon />Prompts</DropdownMenuItem>
+        <DropdownMenuItem onSelect={() => setMeter(true)}><CampaignsIcon />Campaign meter</DropdownMenuItem>
         <DropdownMenuItem onSelect={() => fire(APP_EVENTS.diagnostics)} aria-label="Open admin diagnostics"><SlidersIcon />Diagnostics</DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
+    </>
   );
 }
 
