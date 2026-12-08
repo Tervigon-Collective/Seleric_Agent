@@ -38,10 +38,10 @@ describe("URL routing", () => {
     history.replaceState({}, "", "/app?notifications=1");
     expect(readRoute()).toMatchObject({ workspace: "ops", opsPage: "notifications" });
 
-    writeRoute({ workspace: "ops", opsPage: "live" });
-    expect(location.search).toContain("ops=live");
+    writeRoute({ workspace: "ops", opsPage: "notifications" });
     expect(location.search).not.toContain("notifications=");
-    expect(readRoute()).toMatchObject({ workspace: "ops", opsPage: "live" });
+    history.replaceState({}, "", "/app?ops=live");
+    expect(readRoute()).toMatchObject({ workspace: "ops", opsPage: "notifications" });
 
     writeRoute({ workspace: "ops", opsPage: "notifications" });
     expect(readRoute().opsPage).toBe("notifications");

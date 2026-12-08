@@ -7,6 +7,9 @@ import { MonitoringConfig } from "../components/ops/MonitoringConfig";
 import { OpsDashboard } from "../components/ops/OpsDashboard";
 import { formatMove, formatValue, thresholdUnit } from "../components/ops/format";
 import { draftFromConfig, isDirty, toBody, useMonitoringStore } from "../stores/monitoring";
+import { botsApi, type BotRun } from "../api/bots";
+import { useBotsStore } from "../stores/bots";
+import { useConversationStore } from "../stores/conversation";
 import { useShellStore } from "../stores/shell";
 
 const metric = (over: Partial<MetricView> = {}): MetricView => ({
@@ -92,60 +95,125 @@ describe("monitoring store", () => {
 });
 
 describe("screens", () => {
-  it("dashboard lists what needs attention and draws each metric with its status", () => {
+  it("dashboard says where things stand and diagnoses each alert against its expected value", () => {
     useMonitoringStore.setState({ state: stateWith(domain()) });
     act(() => root.render(<OpsDashboard />));
     expect(container.querySelector('[data-slot="ops-state"]')?.textContent).toContain("1 metric needs attention");
-    expect(container.querySelector('[data-slot="ops-feed"] [data-slot="ops-row"][data-status="alert"]')?.textContent).toContain("Orders");
-    expect(container.querySelector('[data-slot="ops-card"][data-status="alert"]')).not.toBeNull();
-    // The feed row and the card share one stable anchor per metric, so a diagnosis step can link to either.
-    expect(container.querySelector('#ops-commerce-orders[data-slot="ops-card"]')).not.toBeNull();
-    expect(container.querySelector("#feed-ops-commerce-orders")).not.toBeNull();
     expect(container.querySelector('[data-slot="ops-headline"]')?.textContent).toContain("Orders");
-    expect(container.querySelector('[role="img"][aria-label$="days"]')).not.toBeNull();
-    expect(container.textContent).toContain("expected 100 for this weekday");
+    expect(container.querySelector('[aria-label="Diagnosis"]')?.textContent).toContain("40 against 100 expected, in Commerce.");
   });
 
-  it("anomaly feed orders alerts by distance from normal and keeps better-than-usual apart", () => {
-    const worse = metric({ metric_id: "ctr", name: "CTR", judgement: { ...metric().judgement!, z: -4 } });
-    const better = metric({ metric_id: "aov", name: "AOV", status: "good", judgement: { ...metric().judgement!, status: "good", z: 5 } });
-    const d = domain({ metrics: [], snapshot: { ...domain().snapshot!, metrics: [worse, better, metric()] } });
-    useMonitoringStore.setState({ state: stateWith(d) });
-    act(() => root.render(<OpsDashboard />));
-    const names = () => [...container.querySelectorAll('[data-slot="ops-row"] strong')].map((e) => e.textContent);
-    expect(names()).toEqual(["Orders", "CTR"]);
-    act(() => { (container.querySelectorAll('[data-slot="toggle-group-item"]')[2] as HTMLButtonElement).click(); });
-    expect(names()).toEqual(["AOV"]);
-  });
-
-  it("a normal metric reads as within range, never as better than expected", () => {
+  it("a normal metric is not diagnosed", () => {
     const ok = metric({ status: "ok", judgement: { ...metric().judgement!, status: "ok", worse_by: -30 } });
     useMonitoringStore.setState({ state: stateWith(domain({ snapshot: { ...domain().snapshot!, metrics: [ok] } })) });
     act(() => root.render(<OpsDashboard />));
-    expect(container.querySelector('[data-slot="ops-card"]')?.textContent).toContain("Within normal range");
-    expect(container.querySelector('[data-slot="ops-card"]')?.textContent).not.toContain("better than expected");
+    expect(container.querySelector('[aria-label="Diagnosis"]')?.textContent).toContain("Nothing is outside its normal range");
   });
 
-  it("dashboard says plainly when a domain has no numbers yet or is switched off", () => {
-    useMonitoringStore.setState({ state: { ...stateWith(domain({ snapshot: null })), domains: [domain({ snapshot: null }), domain({ id: "finance", title: "Finance", enabled: false, snapshot: null })] } });
+  it("says plainly when nothing has been read yet instead of an all-clear", () => {
+    useMonitoringStore.setState({ state: stateWith(domain({ snapshot: null })) });
     act(() => root.render(<OpsDashboard />));
     expect(container.textContent).toContain("No numbers yet");
-    expect(container.textContent).toContain("switched off");
   });
 
-  it("keeps the section when a tab is clicked again, including after Activity", () => {
+  it("shows Today, Bots and Alerts, and keeps the section when a tab is clicked again", () => {
     useMonitoringStore.setState({ state: stateWith(domain()) });
     useShellStore.setState({ workspace: "ops", opsPage: "notifications" });
     act(() => root.render(<OpsDashboard />));
-    const tab = (name: string) => [...container.querySelectorAll('[role="tab"]')].find((el) => el.textContent?.includes(name)) as HTMLButtonElement;
+    const tabs = () => [...container.querySelectorAll('[role="tab"]')] as HTMLButtonElement[];
+    const tab = (name: string) => tabs().find((el) => el.textContent?.startsWith(name))!;
     const press = (el: HTMLElement) => el.dispatchEvent(new MouseEvent("mousedown", { button: 0, bubbles: true }));
-    expect(tab("Activity").getAttribute("data-state")).toBe("active");
-    act(() => { press(tab("Domains")); press(tab("Domains")); });
-    expect(tab("Domains").getAttribute("data-state")).toBe("active");
+    expect(tabs().map((t) => t.textContent)).toEqual(["Today", "Bots", "Alerts"]);
+    expect(tab("Alerts").getAttribute("data-state")).toBe("active");
+    act(() => { press(tab("Today")); press(tab("Today")); });
+    expect(tab("Today").getAttribute("data-state")).toBe("active");
     expect(useShellStore.getState().opsPage).toBe("dashboard");
-    act(() => { press(tab("Anomalies")); press(tab("Anomalies")); });
-    expect(tab("Anomalies").getAttribute("data-state")).toBe("active");
-    expect(tab("Overview").getAttribute("data-state")).toBe("inactive");
+    act(() => { press(tab("Bots")); });
+    expect(useShellStore.getState().opsPage).toBe("bots");
+  });
+
+  it("Today lists a bot's brief as a decision, says where it came from, and opens it beside the list", () => {
+    useMonitoringStore.setState({ state: stateWith(domain()) });
+    useShellStore.setState({ workspace: "ops", opsPage: "dashboard" });
+    useBotsStore.setState({ inbox: [{
+      run_id: "run_b", bot_id: "bot_1", bot_name: "Campaign Execution", status: "completed", outcome: "action_needed", trigger_kind: "cron",
+      created_at: new Date().toISOString(), finished_at: null, reason: "schedule '15 10-23 * * *' (Asia/Kolkata), due x", query: "",
+      answer: "**Hold budgets.**\nOUTCOME: action_needed — review two cuts", error: null, merged: [], instructions_version: 1,
+      mission_id: null, tool_calls: 0, started_at: null,
+      report: { version: 1, headline: "Hold budgets.", eda_checks: [], proposals: [
+        { entity: "PAWTECH", field: "daily budget", current: 4000, proposed: 3600, condition: "", reason: "Spend ran ahead of sales." }] },
+    }] });
+    act(() => root.render(<OpsDashboard />));
+    const queue = container.querySelector('[aria-label="Needs your decision"]')!;
+    expect(queue.textContent).toContain("Needs your decision 1");
+    expect(queue.textContent).toContain("Campaign Execution bot");
+    expect(queue.textContent).toContain("1 to approve");
+    expect(queue.textContent).toContain("Next step: Review two cuts");
+    expect(queue.textContent).toContain("PAWTECH₹4,000 → ₹3,600 daily budget");
+    expect(container.textContent).not.toContain("Autonomy");
+    useBotsStore.setState({ inbox: [] });
+  });
+
+  it("Approve on Today acts for the bot of the item opened, and Dismiss takes the item off the list", async () => {
+    const brief = (run_id: string, bot_id: string, bot_name: string, entity: string): BotRun => ({
+      run_id, bot_id, bot_name, status: "completed", outcome: "action_needed", trigger_kind: "signal", trigger_id: null,
+      created_at: new Date().toISOString(), finished_at: null, reason: "alert", query: "", answer: "x\nOUTCOME: action_needed — cut it",
+      error: null, merged: [], instructions_version: 1, mission_id: null, tool_calls: 0, started_at: null,
+      report: { version: 1, headline: `Cut ${entity}.`, eda_checks: [], proposals: [
+        { entity, field: "daily budget", current: 4000, proposed: 3600, condition: "", reason: "r" }] },
+    });
+    const first = brief("run_1", "bot_1", "Marketing", "AAA"), second = brief("run_2", "bot_2", "Campaign Execution", "BBB");
+    useMonitoringStore.setState({ state: stateWith(domain()) });
+    useShellStore.setState({ workspace: "ops", opsPage: "dashboard" });
+    useBotsStore.setState({ inbox: [first, second] });
+    vi.spyOn(botsApi, "proposals").mockResolvedValue({ proposals: [], approvers: ["a@x.com"], enabled: true });
+    const approve = vi.spyOn(botsApi, "approveReportProposal").mockResolvedValue({ status: "executed" });
+    vi.spyOn(botsApi, "dismiss").mockResolvedValue({ run_id: "run_2", dismissed_at: "now" });
+    vi.spyOn(botsApi, "inbox").mockResolvedValue({ runs: [first, { ...second, dismissed_at: "now" }] });
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    const settle = () => act(async () => { for (let i = 0; i < 5; i++) await Promise.resolve(); });
+    await act(async () => root.render(<OpsDashboard />));
+    await settle();
+    const queue = () => container.querySelector('[aria-label="Needs your decision"]')!;
+    const btn = (name: string) => [...queue().querySelectorAll("button")].find((b) => b.textContent?.trim() === name || b.textContent?.startsWith(name))!;
+    await act(async () => { btn("Cut BBB.").click(); });
+    await settle();
+    const select = [...queue().querySelectorAll("select")].find((el) => el.getAttribute("aria-label") === "Approver")!;
+    await act(async () => { select.value = "a@x.com"; select.dispatchEvent(new Event("change", { bubbles: true })); });
+    await act(async () => { btn("Approve").click(); });
+    await settle();
+    expect(approve).toHaveBeenCalledWith("bot_2", "run_2", 0, "a@x.com");
+    await act(async () => { btn("Dismiss").click(); });
+    await settle();
+    expect(queue().textContent).toContain("Needs your decision 1");
+    expect(queue().textContent).not.toContain("Cut BBB.");
+    useBotsStore.setState({ inbox: [] });
+  });
+
+  it("a recommendation Meta has overtaken says why, offers no Approve, and links its decision thread", async () => {
+    useMonitoringStore.setState({ state: stateWith(domain()) });
+    useShellStore.setState({ workspace: "ops", opsPage: "dashboard" });
+    useBotsStore.setState({ inbox: [{
+      run_id: "run_c", bot_id: "bot_1", bot_name: "Campaign Execution", status: "completed", outcome: "action_needed", trigger_kind: "cron",
+      trigger_id: "trg_h", created_at: new Date().toISOString(), finished_at: null, reason: "", query: "", answer: "x\nOUTCOME: action_needed — two cuts",
+      error: null, merged: [], instructions_version: 1, mission_id: null, tool_calls: 0, started_at: null,
+      report: { version: 1, headline: "Cut two budgets.", eda_checks: [], proposals: [
+        { entity: "PAWTECH-2DEC-UGC", field: "daily budget", current: 4000, proposed: 3600, condition: "", reason: "r",
+          live: { state: "not_running", note: "Not running now: none of its ads is active, so this change would do nothing." }, thread_id: "thread_d1" },
+        { entity: "CRABDASH", field: "daily budget", current: 3000, proposed: 2700, condition: "", reason: "r", live: { state: "open" } }] },
+    }] });
+    vi.spyOn(botsApi, "proposals").mockResolvedValue({ proposals: [], approvers: ["a@x.com"], enabled: true });
+    const select = vi.spyOn(useConversationStore.getState(), "selectThread").mockResolvedValue(undefined as never);
+    await act(async () => root.render(<OpsDashboard />));
+    const queue = container.querySelector('[aria-label="Needs your decision"]')!;
+    expect(queue.textContent).toContain("1 to approve");
+    expect(queue.textContent).toContain("Not running now: none of its ads is active");
+    const approves = [...queue.querySelectorAll("button")].filter((b) => b.textContent === "Approve");
+    expect(approves.map((b) => b.getAttribute("aria-label"))).toEqual(["Approve: CRABDASH"]);
+    await act(async () => { [...queue.querySelectorAll("button")].find((b) => b.textContent === "Follow-up thread")!.click(); });
+    expect(select).toHaveBeenCalledWith("thread_d1");
+    expect(useShellStore.getState().workspace).toBe("conversation");
+    useBotsStore.setState({ inbox: [] });
   });
 
   it("monitoring page shows the selection per domain and enables Save only after an edit", () => {

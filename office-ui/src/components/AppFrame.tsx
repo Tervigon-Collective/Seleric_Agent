@@ -9,10 +9,11 @@ import { cn } from "cn";
 import { useConversationStore } from "../stores/conversation";
 import { useMonitoringStore } from "../stores/monitoring";
 import { useBotsStore } from "../stores/bots";
+import { useDecisions } from "../stores/decisions";
 import { unseenCount, useNotificationsStore } from "../stores/notifications";
 import { useShellStore, type Workspace } from "../stores/shell";
 import { useThemeStore, type ThemeMode } from "../stores/theme";
-import { ActivityIcon, BotIcon, MenuIcon, PlusIcon, PromptsIcon, SearchIcon, SettingsIcon, SlidersIcon, SparklesIcon, XIcon } from "./icons";
+import { ActivityIcon, MenuIcon, PlusIcon, PromptsIcon, SearchIcon, SettingsIcon, SlidersIcon, SparklesIcon, XIcon } from "./icons";
 import { PANEL_BREAKPOINT, ResponsivePanel } from "./ResponsivePanel";
 
 /** Global actions live behind window events so any workspace can open them without prop drilling. */
@@ -108,20 +109,15 @@ export function AppFrame({ workspace, sidebarLabel, toggleLabel, sidebarBody, he
   const openOps = useShellStore((s) => s.openOps);
   const selectedThreadId = useConversationStore((s) => s.selectedThreadId);
   const createThread = useConversationStore((s) => s.createThread);
-  // The nav shows how many metrics need attention, so Monitoring is loaded once here; its own page keeps it fresh.
-  const alerts = useMonitoringStore((s) => s.state?.domains.reduce((n, d) => n + (d.counts.alert ?? 0), 0) ?? 0);
+  // The nav shows how many things need a decision: the same list as Monitoring's Today tab.
   useEffect(() => { if (!useMonitoringStore.getState().state) void useMonitoringStore.getState().load(); }, []);
-  // Live ads findings poll here so Monitoring's badge updates without opening the tab.
   const unseen = useNotificationsStore((s) => unseenCount(s.feed, s.seen));
-  const critical = useNotificationsStore((s) => s.feed?.items.some((i) => i.state !== "resolved" && i.severity === "critical" && !s.seen[i.finding_id]) ?? false);
   const monitorDown = useNotificationsStore((s) => s.feed?.tenants.some((t) => t.status === "down" || t.status === "stale") ?? false);
   useEffect(() => useNotificationsStore.getState().startPolling(), []);
-  const monBadge = alerts + unseen;
-  // Bots: runs today that still need a person's decision (the Bots page polls the same list).
-  // one per proposed change, as the Bots page lists them
-  const botsBadge = useBotsStore((s) => s.inbox.reduce((n, r) => n + (r.outcome === "action_needed" && !r.dismissed_at ? Math.max(1, r.report?.proposals?.length ?? 0) : 0), 0));
   useEffect(() => { if (!useBotsStore.getState().inbox.length) void useBotsStore.getState().loadInbox(); }, []);
-  const monTone = critical || alerts > 0;
+  const decisions = useDecisions();
+  const monBadge = decisions.length;
+  const monTone = decisions.some((d) => d.approvable > 0 || d.kind === "alert");
 
   // Gesture: a swipe right from the left edge opens the navigation (touch and pen only; the toggle button does the same).
   useEffect(() => {
@@ -162,13 +158,10 @@ export function AppFrame({ workspace, sidebarLabel, toggleLabel, sidebarBody, he
           <NavItem icon={<SearchIcon />} label="Search" onClick={() => fire(APP_EVENTS.search)} trailing={<Kbd>⌘K</Kbd>} />
           <nav aria-label="Workspace" className="flex flex-col gap-0.5">
             <NavItem icon={<ActivityIcon />} label="Monitoring" current={workspace === "ops"}
-              onClick={go(() => openOps(unseen > 0 ? "notifications" : "dashboard"))}
-              trailing={monBadge > 0 ? <NavBadge n={monBadge} label={`${monBadge} need attention`} tone={monTone ? "signal" : "warning"} />
+              onClick={go(() => openOps(decisions.length === 0 && unseen > 0 ? "notifications" : "dashboard"))}
+              trailing={monBadge > 0 ? <NavBadge n={monBadge} label={`${monBadge} need your decision`} tone={monTone ? "signal" : "warning"} />
                 : monitorDown ? <span className="text-[var(--warning)]" aria-label="Live monitor is not running">!</span> : undefined}
               badge={monBadge > 0 ? railBadge(monBadge, monTone ? "signal" : "warning") : undefined} />
-            <NavItem icon={<BotIcon />} label="Bots" current={workspace === "bots"} onClick={go(() => setWorkspace("bots"))}
-              trailing={botsBadge > 0 ? <NavBadge n={botsBadge} label={`${botsBadge} need your decision`} /> : undefined}
-              badge={botsBadge > 0 ? railBadge(botsBadge) : undefined} />
             <NavItem icon={<OfficeIcon />} label="Office" current={workspace === "office"} onClick={go(() => setWorkspace("office"))} />
           </nav>
           <div className={cn("mt-2 flex min-h-0 flex-1 flex-col", RAIL_HIDE)}>{sidebarBody}</div>
@@ -177,8 +170,11 @@ export function AppFrame({ workspace, sidebarLabel, toggleLabel, sidebarBody, he
         </aside>
       </ResponsivePanel>
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        <header className="z-30 flex h-12 shrink-0 items-center gap-1.5 overflow-x-clip px-3 max-md:px-2">
-          {/* Hidden on desktop while the sidebar is open (its own toggle collapses it); it shows below desktop width, and whenever the sidebar has been closed, so it can always be reopened. */}
+        {/* On lg with the sidebar open and no workspace header, drop the empty 48px strip so Monitoring can start at the top. Below lg the menu button still needs the bar. */}
+        <header className={cn(
+          "z-30 flex shrink-0 items-center gap-1.5 overflow-x-clip px-3 max-md:px-2",
+          header || !sidebarOpen ? "h-12" : "h-12 lg:h-0 lg:overflow-hidden lg:border-0 lg:p-0",
+        )}>
           <Button variant="ghost" size="icon" className={cn("pointer-coarse:size-11", sidebarOpen && "lg:hidden")} aria-label={toggleLabel} aria-expanded={sidebarOpen} onClick={toggleSidebar} title={toggleLabel}><MenuIcon /></Button>
           {header}
         </header>

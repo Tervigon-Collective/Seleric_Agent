@@ -412,6 +412,8 @@ function ScheduleEditor({ bot, trigger, onDone, onRun, running }: {
       cron, timezone: tz.trim() || "Asia/Kolkata", title: title.trim(), task: task.trim(), email: list(email),
       ...(doc ? { format_doc: { bank: doc.bank, document_id: doc.document_id, name: doc.name } }
         : format && c.format_doc ? { format_doc: c.format_doc } : {}),
+      // D-268: keep decision-tracking reads; the editor has no control for them
+      ...(c.snapshot?.length ? { snapshot: c.snapshot } : {}),
     };
     if (await (trigger ? editTrigger(trigger.trigger_id, config) : addTrigger("cron", config))) onDone();
   };
@@ -856,8 +858,8 @@ export function BotSettingsPage({ bot, section, onSection, onBack, onDeleted }: 
     schedules: <Schedules bot={bot} />, chat: <Chat botId={bot.bot_id} chat={chat} />, advanced: <Advanced bot={bot} onDeleted={onDeleted} />,
   }[current.key]), [current.key, bot, chat, onDeleted]);
   return (
-    <div className="min-h-0 flex-1 overflow-y-auto">
-      <div className="mx-auto flex w-full max-w-[1120px] flex-col gap-6 px-6 pt-4 pb-16 max-md:px-3">
+    <div>
+      <div className="flex w-full flex-col gap-6">
         <header className="flex flex-col gap-1">
           <Button variant="ghost" size="sm" className="-ml-2 self-start text-muted-foreground pointer-coarse:h-11" onClick={onBack}><ChevronLeftIcon />{bot.name}</Button>
           <h2 className="m-0 font-serif text-2xl leading-tight font-normal tracking-tight">Settings</h2>

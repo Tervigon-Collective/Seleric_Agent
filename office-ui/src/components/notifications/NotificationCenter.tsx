@@ -8,7 +8,6 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   notificationsApi,
   type ActivityEntry,
-  type BotReport,
   type Feed,
   type FindingAction,
   type NotificationItem,
@@ -16,10 +15,8 @@ import {
   type TenantStatus,
   type TimelineEvent,
 } from "../../api/notifications";
-import { useBotsStore } from "../../stores/bots";
-import { useConversationStore } from "../../stores/conversation";
 import { useNotificationsStore } from "../../stores/notifications";
-import { useShellStore } from "../../stores/shell";
+import { askSeleric } from "../ops/investigate";
 import { ago, formatValue } from "../ops/format";
 import { ChevronDownIcon, ThumbDownIcon, ThumbUpIcon } from "../icons";
 
@@ -331,11 +328,10 @@ function fmtChange(v: unknown): string {
   return v == null || v === "" ? "–" : String(v);
 }
 
-export async function openInAgent(prompt: string) {
+/** An alert's chat action: the chat opens over Monitoring, as every Ask Seleric there does. */
+export async function openInAgent(prompt: string, context = "Ad alert") {
   useNotificationsStore.getState().closeAction();
-  useShellStore.getState().setWorkspace("conversation");
-  await useConversationStore.getState().createThread();
-  await useConversationStore.getState().submit(prompt);
+  await askSeleric(context, prompt);
 }
 
 function Counts({ feed }: { feed: Feed }) {
@@ -410,30 +406,6 @@ export function ActionDialog() {
   );
 }
 
-export function BotReports({ reports, now }: { reports: BotReport[]; now: string }) {
-  if (!reports.length) return <p className="m-0 px-4 py-6 text-sm text-muted-foreground">No bot reports in the last 48 hours.</p>;
-  const open = (r: BotReport) => {
-    const url = new URL(location.href);
-    url.searchParams.set("run", r.run_id); // read by the Bots page on mount: it opens this run, on its bot's screen
-    history.replaceState(history.state, "", url);
-    useShellStore.getState().setWorkspace("bots");
-    void useBotsStore.getState().select(r.bot_id);
-  };
-  return (
-    <ol className="m-0 flex list-none flex-col divide-y p-0">
-      {reports.map((r) => (
-        <li key={`${r.run_id}-${r.at}`}>
-          <Button type="button" variant="ghost" onClick={() => open(r)} className="h-auto w-full justify-start gap-3 rounded-none px-4 py-3 text-left font-normal whitespace-normal hover:bg-accent">
-            <span aria-hidden="true" className={cn("mt-1 size-2 shrink-0 rounded-full", r.outcome === "action_needed" ? "bg-destructive" : "bg-muted-foreground/50")} />
-            <span className="min-w-0 flex-1 text-sm"><span className="font-medium">{r.bot_name}</span> · {r.reason}<br /><span className="text-muted-foreground">{r.summary}</span></span>
-            <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{since(r.at, now)}</span>
-          </Button>
-        </li>
-      ))}
-    </ol>
-  );
-}
-
 const SUBNAV = "h-auto flex-none rounded-none bg-transparent px-3 py-2 text-sm font-normal text-muted-foreground shadow-none select-none hover:bg-transparent hover:text-foreground data-active:bg-transparent! data-active:font-medium data-active:text-foreground data-active:shadow-none after:bottom-0! after:h-0.5! after:bg-brand! after:transition-none dark:bg-transparent dark:text-muted-foreground dark:data-active:border-transparent! dark:data-active:bg-transparent! dark:data-active:text-foreground";
 
 export function NotificationList({ feed }: { feed: Feed }) {
@@ -444,7 +416,6 @@ export function NotificationList({ feed }: { feed: Feed }) {
       <TabsList variant="line" className="h-auto w-full justify-start gap-1 rounded-none border-b bg-transparent p-0">
         <TabsTrigger value="open" className={SUBNAV}>Open{open.length ? ` ${open.length}` : ""}</TabsTrigger>
         <TabsTrigger value="activity" className={SUBNAV}>Log</TabsTrigger>
-        <TabsTrigger value="bots" className={SUBNAV}>Bots{feed.bots?.length ? ` ${feed.bots.length}` : ""}</TabsTrigger>
         <TabsTrigger value="resolved" className={SUBNAV}>Resolved</TabsTrigger>
       </TabsList>
       <TabsContent value="open">
@@ -452,7 +423,6 @@ export function NotificationList({ feed }: { feed: Feed }) {
           : <p className="m-0 px-4 py-6 text-sm text-muted-foreground">All clear. The monitor checks every 5 minutes and will post here when something changes.</p>}
       </TabsContent>
       <TabsContent value="activity"><ActivityList activity={feed.activity} now={feed.server_time} /></TabsContent>
-      <TabsContent value="bots"><BotReports reports={feed.bots ?? []} now={feed.server_time} /></TabsContent>
       <TabsContent value="resolved">
         {resolved.length ? resolved.map((i) => <FindingCard key={i.finding_id} item={i} now={feed.server_time} actionsEnabled={false} />)
           : <p className="m-0 px-4 py-6 text-sm text-muted-foreground">Nothing resolved in the last 24 hours.</p>}
@@ -461,8 +431,8 @@ export function NotificationList({ feed }: { feed: Feed }) {
   );
 }
 
-/** Live ads alerts panel for the Monitoring → Notifications tab. */
-export function NotificationsPanel({ onConfigure }: { onConfigure?: () => void }) {
+/** Ad alerts panel for the Monitoring → Alerts tab. Bot reports live in Bots, not here. */
+export function NotificationsPanel() {
   const feed = useNotificationsStore((s) => s.feed);
   const error = useNotificationsStore((s) => s.error);
   const setOpen = useNotificationsStore((s) => s.setOpen);
@@ -474,13 +444,10 @@ export function NotificationsPanel({ onConfigure }: { onConfigure?: () => void }
     <div className="flex flex-col gap-6">
       <header className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h2 className="m-0 text-lg font-medium">Live ads</h2>
+          <h2 className="m-0 text-lg font-medium">Ad alerts</h2>
           <p className="mt-1 mb-0 text-sm text-muted-foreground">Checked every 5 minutes. Each change is explained as it happens.</p>
         </div>
-        <div className="flex flex-wrap items-center gap-3">
-          {feed && <Counts feed={feed} />}
-          {onConfigure && <Button variant="outline" size="sm" onClick={onConfigure}>Configure brands</Button>}
-        </div>
+        {feed && <Counts feed={feed} />}
       </header>
       {error && <p role="alert" className="m-0 text-sm text-[var(--danger)]">Could not refresh: {error}</p>}
       {feed?.config_error && <p className="m-0 text-sm text-[var(--warning)]">{feed.config_error}</p>}

@@ -10,6 +10,7 @@ import { ThreadSidebar, isEvalThread } from "../ThreadSidebar";
 import { useConversationStore } from "../../stores/conversation";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { HistoryIcon } from "lucide-react";
+import { useBotsStore } from "../../stores/bots";
 import { useMonitoringStore } from "../../stores/monitoring";
 import { useShellStore } from "../../stores/shell";
 import { MonitoringConfig } from "./MonitoringConfig";
@@ -49,9 +50,11 @@ export function OpsWorkspace(_props: { dark?: boolean } = {}) {
   const load = useMonitoringStore((s) => s.load);
 
   useEffect(() => {
-    void load();
+    // Today's decisions read the numbers, the plan and every bot's runs; the alerts poll on their own (AppFrame).
+    const all = () => { void load(); void useBotsStore.getState().loadInbox(); };
+    all();
     // Re-read while the tab is visible; the server only recomputes on its own schedule, so this is cheap.
-    const id = window.setInterval(() => { if (!document.hidden) void load(); }, POLL_MS);
+    const id = window.setInterval(() => { if (!document.hidden) all(); }, POLL_MS);
     return () => window.clearInterval(id);
   }, [load]);
 
@@ -72,8 +75,8 @@ export function OpsWorkspace(_props: { dark?: boolean } = {}) {
       toggleLabel="Toggle navigation"
       sidebarBody={<ThreadSidebar />}
     >
-      <main className="min-h-0 flex-1 overflow-y-auto scroll-smooth bg-background">
-        <div className={page === "monitoring" ? "w-full page-enter" : "w-full"} key={page === "monitoring" ? "monitoring" : "board"}>
+      <main className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-y-contain scroll-smooth bg-background">
+        <div className={page === "monitoring" ? "w-full min-w-0 page-enter" : "w-full min-w-0"} key={page === "monitoring" ? "monitoring" : "board"}>
           {page === "monitoring" ? (
             <div className="mx-auto min-h-full max-w-[1264px] px-6 pt-8 pb-20 md:px-12">
               <header className="mb-6 flex flex-wrap items-center justify-between gap-4">
@@ -88,7 +91,7 @@ export function OpsWorkspace(_props: { dark?: boolean } = {}) {
       {askOpen && (
         <>
           <div className="fixed inset-0 z-40 bg-black/20 animate-in fade-in duration-200" aria-hidden="true" onClick={() => setAskOpen(false)} />
-          <aside role="dialog" aria-label="Ask Seleric" data-slot="ask-overlay" className="fixed inset-y-0 right-0 z-50 flex w-[420px] max-w-full flex-col border-l bg-background shadow-[var(--shadow-lg)] animate-in slide-in-from-right duration-200">
+          <aside role="dialog" aria-label="Ask Seleric" data-slot="ask-overlay" className="fixed inset-y-0 right-0 z-50 flex h-dvh w-[min(420px,100vw)] max-w-full flex-col overflow-hidden border-l bg-background shadow-[var(--shadow-lg)] animate-in slide-in-from-right duration-200">
             <div className="flex h-12 shrink-0 items-center justify-between border-b px-3">
               <h2 className="m-0 font-serif text-lg font-medium">Ask Seleric</h2>
               <div className="flex items-center gap-0.5">
@@ -96,8 +99,8 @@ export function OpsWorkspace(_props: { dark?: boolean } = {}) {
                 <Button variant="ghost" size="icon-sm" aria-label="Close chat panel" onClick={() => setAskOpen(false)}><XIcon /></Button>
               </div>
             </div>
-            {askContext && <p role="status" className="m-0 mx-3 mt-2 rounded-lg bg-[var(--brand-soft)] px-2.5 py-1.5 text-xs animate-in fade-in slide-in-from-bottom-1 duration-200">Investigating: {askContext}</p>}
-            <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+            {askContext && <p role="status" className="m-0 mx-3 mt-2 shrink-0 rounded-lg bg-[var(--brand-soft)] px-2.5 py-1.5 text-xs animate-in fade-in slide-in-from-bottom-1 duration-200">Investigating: {askContext}</p>}
+            <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
               <PanelErrorBoundary name="ask">
                 <SelericAssistantRuntimeProvider>
                   <Transcript />

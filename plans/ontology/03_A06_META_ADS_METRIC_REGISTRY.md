@@ -65,7 +65,7 @@ Freq: H = hourly (today so far, same hours), D = daily. Dir: ↑ = higher is bet
 |---|---|---|
 | reach, frequency | none | Needs window-level reach from Meta insights. Summing daily reach overstates it. |
 | creative_age | none | First spend date per `creative_id` |
-| fatigue | none | Lift the definition from `services/bots/eda.py::fatigue` so the bot and the meter agree |
+| fatigue | none | Lift the definition from `services/eda.py::fatigue` so the bot and the meter agree |
 | link_ctr | Q-A1 | Or redefine `ctr`; that would change existing consumers, so adding is safer |
 | session_per_click | none | Shows click → site loss (tracking or landing page) |
 | cpa | Q-A7 | Denominator: all `ssot_campaign_orders` or sale orders without exchange replacements |
