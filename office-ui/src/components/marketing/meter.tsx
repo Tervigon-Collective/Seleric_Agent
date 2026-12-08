@@ -17,11 +17,12 @@ const REASON: Record<NonNullable<MeterEntity["reason"]>, string> = { low_spend: 
 
 /** The window and basis in words, so a "Reduce" beside "Average" can be explained (different windows). */
 export function meterBasis(m: PeerMeter): string {
-  return `profit per ₹ over the last ${m.settings.days} days, against all live Meta ${m.level === "ad" ? "ads" : "campaigns"}`;
+  const s = m.settings;
+  return `profit per ₹ over the last ${s.days} days: Good makes ${s.good_at > 0 ? `${rupees(s.good_at)} or more` : "money"}, Bad loses more than ₹${Math.abs(s.bad_below).toFixed(2)} per ₹`;
 }
 
 function bandOf(v: number, cuts: { low: number; high: number }): Band {
-  return v < cuts.low ? "bad" : v > cuts.high ? "good" : "average";
+  return v < cuts.low ? "bad" : v >= cuts.high ? "good" : "average";
 }
 
 /** Where the needle goes: the value placed among everyone graded (each band a third of the dial, edges = cut points). */
@@ -38,6 +39,7 @@ export function pooled(entities: MeterEntity[]): number | null {
 
 const SIZE = {
   lg: { w: 240, r: 92, stroke: 26, ticks: true },
+  xs: { w: 60, r: 23, stroke: 7, ticks: false },
   md: { w: 132, r: 50, stroke: 14, ticks: false },
   sm: { w: 88, r: 34, stroke: 10, ticks: false },
 } as const;
@@ -58,8 +60,8 @@ export function Gauge({ at, band, size = "md", edges, label }: {
   };
   const gap = 0.006;
   const p = Math.min(1, Math.max(0, at));
-  const [tx, ty] = point(p, s.r - s.stroke / 2 - (size === "sm" ? 2 : 4));
-  const ang = Math.PI * (1 - p), nx = -Math.sin(ang), ny = -Math.cos(ang), base = size === "lg" ? 6 : size === "md" ? 3.6 : 2.6;
+  const [tx, ty] = point(p, s.r - s.stroke / 2 - (size === "sm" || size === "xs" ? 2 : 4));
+  const ang = Math.PI * (1 - p), nx = -Math.sin(ang), ny = -Math.cos(ang), base = { lg: 6, md: 3.6, sm: 2.6, xs: 2 }[size];
   const needle = `${tx.toFixed(2)},${ty.toFixed(2)} ${(cx + nx * base).toFixed(2)},${(cy + ny * base).toFixed(2)} ${(cx - nx * base).toFixed(2)},${(cy - ny * base).toFixed(2)}`;
   return (
     <svg viewBox={`0 0 ${s.w} ${h}`} width={s.w} height={h} role="img" aria-label={label} className="size-auto shrink-0 overflow-visible">
@@ -78,14 +80,14 @@ export function Gauge({ at, band, size = "md", edges, label }: {
 }
 
 /** One campaign's or ad's gauge with its band and profit per rupee; ungraded ones say why. */
-export function EntityGauge({ e, m, size = "sm", className }: { e: MeterEntity; m: PeerMeter; size?: "sm" | "md"; className?: string }) {
+export function EntityGauge({ e, m, size = "sm", className }: { e: MeterEntity; m: PeerMeter; size?: "xs" | "sm" | "md"; className?: string }) {
   if (!e.band || !m.cuts) {
     return <span className={cn("text-[12px] text-muted-foreground", className)} title={meterBasis(m)}>{e.reason ? REASON[e.reason] : "—"}</span>;
   }
   return (
-    <span className={cn("flex items-end gap-2", className)} title={`${perRupee(e.per_rupee)} · ${meterBasis(m)}`}>
+    <span className={cn("flex items-end", size === "xs" ? "gap-1.5" : "gap-2", className)} title={`${perRupee(e.per_rupee)} · ${meterBasis(m)}`}>
       <Gauge at={place(e.per_rupee, m)} band={e.band} size={size} label={`${BAND[e.band].label}: ${perRupee(e.per_rupee)}`} />
-      <span className="pb-0.5 text-[12px] leading-tight tabular-nums">
+      <span className={cn("leading-tight tabular-nums", size === "xs" ? "text-[11.5px]" : "pb-0.5 text-[12px]")}>
         <b className={cn("block font-semibold", BAND[e.band].text)}>{BAND[e.band].label}</b>
         <span className="text-muted-foreground">{rupees(e.per_rupee)}/₹</span>
       </span>

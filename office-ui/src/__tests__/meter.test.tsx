@@ -19,13 +19,13 @@ const run = (id: string, at: string, p: PlanSummary | null): BotRun => ({
   tool_calls: 0, started_at: null, report: p ? { version: 1, eda_checks: [], plan: p } : null,
 } as BotRun);
 const meter: PeerMeter = {
-  level: "campaign", settings: { days: 14, low: 1 / 3, high: 2 / 3, min_spend: 1000 }, version: 2,
-  window: { start: "2026-11-24", end: "2026-12-07" }, cuts: { low: -0.4, high: 0.1 }, graded: 4,
+  level: "campaign", settings: { days: 14, bad_below: -0.5, good_at: 0, min_spend: 1000 }, version: 2,
+  window: { start: "2026-11-24", end: "2026-12-07" }, cuts: { low: -0.5, high: 0 }, graded: 4,
   entities: [
     { id: "A", name: "GOOD ONE", campaign: "GOOD ONE", spend: 9000, profit: 2700, per_rupee: 0.3, band: "good", reason: null },
     { id: "B", name: "MIDDLE", campaign: "MIDDLE", spend: 9000, profit: -900, per_rupee: -0.1, band: "average", reason: null },
     { id: "C", name: "CHRISM_MASS-5DEC", campaign: "CHRISM_MASS-5DEC", spend: 9000, profit: -9000, per_rupee: -1, band: "bad", reason: null },
-    { id: "D", name: "WORSE", campaign: "WORSE", spend: 9000, profit: -4500, per_rupee: -0.5, band: "bad", reason: null },
+    { id: "D", name: "WORSE", campaign: "WORSE", spend: 9000, profit: -5400, per_rupee: -0.6, band: "bad", reason: null },
   ],
 };
 
@@ -51,7 +51,7 @@ describe("D-281 helpers", () => {
   });
 
   it("pools campaigns as one: total profit over total spend", () => {
-    expect(pooled(meter.entities!)).toBeCloseTo((2700 - 900 - 9000 - 4500) / 36000);
+    expect(pooled(meter.entities!)).toBeCloseTo((2700 - 900 - 9000 - 5400) / 36000);
     expect(pooled([])).toBeNull();
   });
 });
@@ -71,12 +71,13 @@ describe("On track: forecast and campaign meter", () => {
     expect(m).toContain("Good1");
     expect(m).toContain("Average1");
     expect(m).toContain("Bad2"); // no ledger loaded: every graded campaign counts
-    // pooled −₹0.33 per ₹ sits between the cut points (−0.4, +0.1): Average, needle in the middle third
-    expect(container.querySelector('[aria-label^="All live campaigns"]')?.getAttribute("aria-label")).toBe("All live campaigns: Average, −₹0.33 per ₹");
-    expect(m).toContain("−₹0.40");
-    expect(m).toContain("+₹0.10");
+    // pooled −₹0.35 per ₹: loses money, but less than the ₹0.50 Bad line → Average
+    expect(container.querySelector('[aria-label^="All live campaigns"]')?.getAttribute("aria-label")).toBe("All live campaigns: Average, −₹0.35 per ₹");
+    expect(m).toContain("−₹0.50");
+    expect(m).toContain("+₹0.00");
+    expect(m).toContain("Good makes money, Bad loses more than ₹0.50 per ₹");
     expect(m).toContain("Worst: CHRISM_MASS-5DEC, WORSE");
-    expect(m).toContain("profit per ₹ over the last 14 days, against all live Meta campaigns");
+    expect(m).toContain("profit per ₹ over the last 14 days");
     useBotsStore.setState({ inbox: [] });
   });
 
@@ -112,22 +113,22 @@ describe("Campaign and ad gauges", () => {
     await act(async () => root.render(<>{meter.entities!.map((e) => <EntityGauge key={e.id} e={e} m={meter} />)}
       <EntityGauge e={{ ...meter.entities![0], id: "T", band: null, reason: "low_spend" }} m={meter} /></>));
     const dials = [...container.querySelectorAll('svg[role="img"]')].map((d) => d.getAttribute("aria-label"));
-    expect(dials).toEqual(["Good: +₹0.30 per ₹", "Average: −₹0.10 per ₹", "Bad: −₹1.00 per ₹", "Bad: −₹0.50 per ₹"]);
+    expect(dials).toEqual(["Good: +₹0.30 per ₹", "Average: −₹0.10 per ₹", "Bad: −₹1.00 per ₹", "Bad: −₹0.60 per ₹"]);
     expect(container.textContent).toContain("Too little spend to grade");
   });
 });
 
 describe("Campaign meter settings", () => {
-  it("saves percentages as fractions with the version it read, and shows a conflict", async () => {
+  it("saves the profit-per-rupee lines with the version it read, and shows a conflict", async () => {
     vi.spyOn(botsApi, "meterSettings").mockResolvedValue({ value: meter.settings, version: 2, defaults: meter.settings });
     const save = vi.spyOn(botsApi, "saveMeterSettings").mockRejectedValue(new Error("the meter settings changed since you opened them"));
     await act(async () => root.render(<MeterSettingsDialog open onOpenChange={() => undefined} />));
     await act(async () => { await Promise.resolve(); });
     const input = [...document.body.querySelectorAll("input")].find((i) => i.closest("label")?.textContent?.startsWith("Bad below"))!;
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
-    await act(async () => { setter.call(input, "25"); input.dispatchEvent(new Event("input", { bubbles: true })); });
+    await act(async () => { setter.call(input, "-0.3"); input.dispatchEvent(new Event("input", { bubbles: true })); });
     await act(async () => { [...document.body.querySelectorAll("button")].find((b) => b.textContent === "Save")!.click(); });
-    expect(save).toHaveBeenCalledWith(2, { days: 14, low: 0.25, high: 2 / 3, min_spend: 1000 });
+    expect(save).toHaveBeenCalledWith(2, { days: 14, bad_below: -0.3, good_at: 0, min_spend: 1000 });
     expect(document.body.querySelector('[role="alert"]')?.textContent).toContain("changed since you opened them");
   });
 });

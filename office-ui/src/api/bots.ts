@@ -188,7 +188,8 @@ export interface PlanSummary {
 }
 
 export type Band = "good" | "average" | "bad";
-export interface MeterSettings { days: number; low: number; high: number; min_spend: number }
+/** D-283: profit-per-rupee lines: Good at or above ``good_at`` (₹0 = break-even), Bad below ``bad_below``. */
+export interface MeterSettings { days: number; bad_below: number; good_at: number; min_spend: number }
 export interface MeterEntity {
   id: string;
   name: string;

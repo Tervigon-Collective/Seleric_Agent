@@ -1,10 +1,12 @@
-"""D-281 campaign and ad meter: Bad / Average / Good from modelled profit per rupee spent, against every Meta campaign
-(or every Meta ad) that spent in the last N complete days, recomputed on each read.
+"""D-281 campaign and ad meter: Bad / Average / Good from modelled profit per rupee spent by every Meta campaign (or ad)
+that spent in the last N complete days, recomputed on each read. D-283: the bands are break-even lines, not thirds of
+the campaigns: Good = makes money (≥ ``good_at``, default ₹0 per ₹), Bad = loses more than ``bad_below`` (default
+−₹0.50 per ₹), Average in between.
 
 Profit is the Campaign Execution plan's model (margin × sales before returns × (1 − return rate) − spend) with the
 margin and return rate of the newest plan saved on a brief (plan.summary), so the meter and the brief's Fund first /
-Reduce reasons stand on one basis. The days, the cut points and the spend below which nothing is graded are a setting
-(owner, D-281) kept in ``bots.settings``; nothing about the grading is fixed in code.
+Reduce reasons stand on one basis. The days, the two lines and the spend below which nothing is graded are a setting
+(owner, D-281/D-283) kept in ``bots.settings``.
 """
 
 from __future__ import annotations
@@ -20,7 +22,7 @@ from sqlalchemy.engine import Connection
 
 IST = ZoneInfo("Asia/Kolkata")
 KEY = "meter"
-DEFAULTS: dict[str, Any] = {"days": 14, "low": 1 / 3, "high": 2 / 3, "min_spend": 1000.0}
+DEFAULTS: dict[str, Any] = {"days": 14, "bad_below": -0.5, "good_at": 0.0, "min_spend": 1000.0}
 LEVELS = {"campaign": ("campaign_name", "channel"), "ad": ("campaign_name", "channel", "ad_id", "ad_name")}
 MEASURES = ["campaign_ad_spend", "campaign_net_sales", "campaign_returns_closed"]
 CHANNEL = "meta"  # the Campaigns pages are Meta's; Google is campaign grain only and on another basis
@@ -37,23 +39,26 @@ class Conflict(SettingsError):
 
 
 def check(value: dict[str, Any]) -> dict[str, Any]:
-    """The setting as stored: whole days 7–60, cut points 0 < low < high < 1, minimum spend ≥ 0 (rupees)."""
+    """The setting as stored: whole days 7–60; profit per ₹ lines −1 ≤ bad_below < good_at ≤ 5 (−1 = nothing sold);
+    minimum spend ≥ 0 (rupees)."""
     try:
-        days, low, high, floor = int(value["days"]), float(value["low"]), float(value["high"]), float(value["min_spend"])
+        days, bad, good, floor = int(value["days"]), float(value["bad_below"]), float(value["good_at"]), float(value["min_spend"])
     except (KeyError, TypeError, ValueError) as exc:
-        raise SettingsError("days, low, high and min_spend are required numbers") from exc
+        raise SettingsError("days, bad_below, good_at and min_spend are required numbers") from exc
     if not 7 <= days <= 60:
         raise SettingsError("days must be 7 to 60")
-    if not 0 < low < high < 1:
-        raise SettingsError("cut points must satisfy 0 < low < high < 1")
+    if not -1 <= bad < good <= 5:
+        raise SettingsError("the lines must satisfy -1 <= bad_below < good_at <= 5 (profit per rupee)")
     if floor < 0:
         raise SettingsError("min_spend cannot be negative")
-    return {"days": days, "low": low, "high": high, "min_spend": floor}
+    return {"days": days, "bad_below": bad, "good_at": good, "min_spend": floor}
 
 
 def settings(conn: Connection) -> tuple[dict[str, Any], int]:
     row = conn.execute(text("SELECT value, version FROM bots.settings WHERE key = :k"), {"k": KEY}).first()
-    return ({**DEFAULTS, **row[0]}, int(row[1])) if row else (dict(DEFAULTS), 0)
+    if not row:
+        return dict(DEFAULTS), 0
+    return {k: row[0].get(k, v) for k, v in DEFAULTS.items()}, int(row[1])  # keys of an older shape are dropped
 
 
 def save(conn: Connection, value: dict[str, Any], expected_version: int, by: str) -> tuple[dict[str, Any], int]:
@@ -76,14 +81,6 @@ def latest_plan(conn: Connection) -> dict[str, Any] | None:
     return {**row[0], "brand_id": int(row[1]), "at": row[2].isoformat()} if row and row[0] else None
 
 
-def quantile(xs: list[float], q: float) -> float:
-    s = sorted(xs)
-    pos = q * (len(s) - 1)
-    lo = int(pos)
-    hi = min(lo + 1, len(s) - 1)
-    return s[lo] + (s[hi] - s[lo]) * (pos - lo)
-
-
 def _f(v: Any) -> float:
     try:
         return float(v or 0)
@@ -92,8 +89,8 @@ def _f(v: Any) -> float:
 
 
 def grade(rows: list[dict[str, Any]], level: str, *, margin: float, rate: float, cfg: dict[str, Any]) -> dict[str, Any]:
-    """Each Meta campaign (or ad) with its spend, modelled profit and profit per rupee, and its band against the cut
-    points taken from everyone graded. Below ``min_spend`` an entity is listed without a band (too little to judge)."""
+    """Each Meta campaign (or ad) with its spend, modelled profit and profit per rupee, and its band against the two
+    lines of the setting. Below ``min_spend`` an entity is listed without a band (too little to judge)."""
     ads = level == "ad"
     found: dict[str, dict[str, Any]] = {}
     for r in rows:
@@ -112,15 +109,13 @@ def grade(rows: list[dict[str, Any]], level: str, *, margin: float, rate: float,
         e["profit"] = margin * e["sales_br"] * (1.0 - rate) - e["spend"]
         e["per_rupee"] = e["profit"] / e["spend"]
         out.append(e)
-    judged = [e["per_rupee"] for e in out if e["spend"] >= cfg["min_spend"]]
-    cuts = {"low": quantile(judged, cfg["low"]), "high": quantile(judged, cfg["high"])} if len(judged) >= 3 else None
+    judged = [e for e in out if e["spend"] >= cfg["min_spend"]]
+    cuts = {"low": float(cfg["bad_below"]), "high": float(cfg["good_at"])}  # the dial's band edges
     for e in out:
         if e["spend"] < cfg["min_spend"]:
             e["band"], e["reason"] = None, "low_spend"
-        elif cuts is None:
-            e["band"], e["reason"] = None, "too_few"
         else:
-            e["band"] = "bad" if e["per_rupee"] < cuts["low"] else "good" if e["per_rupee"] > cuts["high"] else "average"
+            e["band"] = "bad" if e["per_rupee"] < cuts["low"] else "good" if e["per_rupee"] >= cuts["high"] else "average"
             e["reason"] = None
     out.sort(key=lambda e: (e["band"] is None, -e["per_rupee"]))
     return {"cuts": cuts, "graded": len(judged), "entities": out}
