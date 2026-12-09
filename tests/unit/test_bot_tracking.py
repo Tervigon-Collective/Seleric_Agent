@@ -98,7 +98,7 @@ def test_impact_never_reports_unloaded_hours_as_zero_orders(monkeypatch) -> None
 def test_decision_status_is_decided_in_code():
     from seleric_swarm.services.bots.tracking import status_of
 
-    on = lambda b: {"daily_budget": b, "effective_status": "ACTIVE"}  # noqa: E731
+    on = lambda b, delivering=True: {"daily_budget": b, "effective_status": "ACTIVE", "delivering": delivering}  # noqa: E731
     assert status_of("reduce", on(4000), on(3000), 3000, 4000) == "Implemented"
     assert status_of("reduce", on(4000), on(3500), 3000, 4000) == "Partly implemented"
     assert status_of("reduce", on(4000), on(4000), 3000, 4000) == "Not implemented"
@@ -107,7 +107,11 @@ def test_decision_status_is_decided_in_code():
     assert status_of("increase", on(3500), on(5600), 5600, 3500) == "Implemented"
     assert status_of("pause", on(4000), None, None, None) == "Implemented"
     assert status_of("pause", on(4000), on(4000), None, None) == "Not implemented"
+    # D-274: campaign still ACTIVE but ads off = pause done / budget change overtaken
+    assert status_of("pause", on(4000), on(4000, delivering=False), None, None) == "Implemented"
+    assert status_of("reduce", on(4000), on(4000, delivering=False), 3000, 4000) == "Overtaken"
     assert status_of("keep", on(4000), on(4000), None, None) == "Hold kept"
+    assert status_of("keep", on(4000), on(4000, delivering=False), None, None) == "Overtaken"
     assert status_of("watch", on(4000), on(4500), None, None) == "Overtaken"
     assert status_of("other", on(3500), on(5600), 5600, 3500) == "Implemented"  # older brief: direction from values
     assert status_of("other", on(3500), on(3500), None, None) == "Cannot verify"
@@ -130,10 +134,33 @@ def test_decisions_block_counts_its_own_rows():
                 {"entity": "Nobody", "action": "pause"}]}}
     out = decisions(prev, now)
     assert "| Alpha Sale | reduce ₹4,000→₹3,000 | daily budget ₹4,000→₹3,000 | Implemented |" in out
-    assert "| Beta Toy | keep | none | Hold kept |" in out and "| Nobody | pause |" in out
+    assert "| Beta Toy | keep | still ₹2,000 | Hold kept |" in out and "| Nobody | pause |" in out
     assert "- Gamma Bed: paused / removed" in out  # a change no decision asked for
     assert "**1 of 3 decisions implemented; 0 partly; 0 not; 1 cannot verify; 1 hold kept; 0 overtaken.**" in out
     assert decisions(None, now) == ""
+
+
+def test_decisions_block_uses_delivering_as_actual_status():
+    """Ads off while the campaign stays ACTIVE counts as paused (D-274), not 'Not implemented'."""
+    from datetime import UTC, datetime
+
+    from seleric_swarm.services.bots.tracking import decisions
+
+    then = {"rows": {"id=1": {"daily_budget": 3000.0, "delivering": True},
+                     "id=2": {"daily_budget": 4800.0, "delivering": True}},
+            "names": {"id=1": "DOG HARNESS-CS-3DEC", "id=2": "TH-474-SOFASEATCOVER-26NOV"}}
+    now = {"meta_campaigns_list": {
+        "rows": {"id=1": {"daily_budget": 3000.0, "delivering": False},
+                 "id=2": {"daily_budget": 4800.0, "delivering": False}},
+        "names": then["names"]}}
+    prev = {"finished_at": datetime(2026, 12, 9, 12, 0, tzinfo=UTC), "run_id": "r",
+            "report": {"live_state": {"meta_campaigns_list": then}, "proposals": [
+                {"entity": "DOG HARNESS-CS-3DEC", "action": "pause", "current": 3000},
+                {"entity": "TH-474-SOFASEATCOVER-26NOV", "action": "reduce", "current": 4800, "proposed": 3900}]}}
+    out = decisions(prev, now)
+    assert "| DOG HARNESS-CS-3DEC | pause | ads stopped delivering | Implemented |" in out
+    assert "| TH-474-SOFASEATCOVER-26NOV | reduce ₹4,800→₹3,900 | ads stopped delivering | Overtaken |" in out
+    assert "1 of 2 decisions implemented" in out and "1 overtaken" in out
 
 
 def test_a_budget_already_at_its_target_is_implemented():

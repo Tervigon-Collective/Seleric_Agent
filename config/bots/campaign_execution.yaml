@@ -61,9 +61,9 @@ triggers:
       task: >-
         HOURLY run: today so far against today's plan (mode track). The same four plan pages exactly as your
         instructions describe, nothing before them. Page 1 judges today so far against the pace references and the
-        spend ceiling in [[PLAN_EXECUTION]], and states which checkpoints are still ahead. The 5 p.m. decision uses
-        settled 4–5 p.m. data (title through 17:00 IST) — if the run note says that hour is incomplete, say so and do
-        not call this the 5 p.m. review. Title: "Tilting Heads · Hourly campaign execution update · <PLAN DAY>".
+        spend ceiling in [[PLAN_EXECUTION]], and states which checkpoints are still ahead. A checkpoint decision at
+        hour H needs settled data through H:00 IST — if the run note says that hour is incomplete, say so and do not
+        call this that checkpoint's review. Title: "Tilting Heads · Hourly campaign execution update · <PLAN DAY>".
         Attach with build_report_pdf; short email body as usual.
 notify:
   email: []

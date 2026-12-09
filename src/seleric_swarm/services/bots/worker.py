@@ -344,18 +344,18 @@ async def execute(runtime: Any, run: dict[str, Any]) -> None:
             plan_blocks, plan_figs = await plan.build(
                 runtime.mcp, brand, plan_cfg, live=live, tool_fc=day_forecast.as_tool_fc(shared),
             )
-            # 5 p.m. decision = settled 4–5 p.m. data (through 17:00). If the clock is past 5 but coverage has not
-            # closed that hour, wait and retry rather than emailing a 4 p.m. pack as the 5 p.m. review.
-            if plan_figs.get("five_pm_pending") and int(run.get("attempt") or 0) < store.BOT_LLM_MAX_REQUEUES:
+            # Decision at checkpoint H needs settled (H−1)–H data (cut through H:00). Wait rather than email early.
+            if (need := plan_figs.get("settled_pending")) and int(run.get("attempt") or 0) < store.BOT_LLM_MAX_REQUEUES:
                 delay = 600.0  # 10 min — coverage usually lands shortly after the hour settles
                 cut = (plan_figs.get("today") or {}).get("cut")
-                why = f"5 p.m. decision waiting for settled 4–5 p.m. data (need through 17:00; have through {cut})"
+                why = (f"{need:02d}:00 decision waiting for settled data through {need:02d}:00 "
+                       f"(have through {cut})")
                 with engine.begin() as conn:
                     new_attempt = store.requeue_run(conn, run["run_id"], delay_s=delay, why=why)
                     store.add_activity(
                         conn, run["run_id"], bot["bot_id"], kind="note", outcome="failed",
                         summary=f"Requeued: {why} (attempt {new_attempt}/{store.BOT_LLM_MAX_REQUEUES})",
-                        detail={"attempt": new_attempt, "delay_s": delay, "cut": cut},
+                        detail={"attempt": new_attempt, "delay_s": delay, "cut": cut, "need": need},
                     )
                 _log.warning("bot_run_requeued run=%s attempt=%s delay_s=%.1f why=%s",
                              run["run_id"], new_attempt, delay, why)
@@ -372,9 +372,9 @@ async def execute(runtime: Any, run: dict[str, Any]) -> None:
                       + "\n\n".join(f"{k}\n{v}" for k, v in plan_blocks.items())
                       + "\n\nALL CAMPAIGNS (for your decision list; the PDF table shows only the biggest; never put this "
                       "list in the PDF):\n" + plan.campaign_list(plan_figs))
-            if plan_figs.get("five_pm_pending"):
-                track += ("\n\nNOTE: 5 p.m. decision data (settled 4–5 p.m., through 17:00) was still incomplete after "
-                          "retries — say so on page 1; this is not the 5 p.m. review pack.")
+            if need := plan_figs.get("settled_pending"):
+                track += (f"\n\nNOTE: {need:02d}:00 decision data (through {need:02d}:00) was still incomplete after "
+                          f"retries — say so on page 1; this is not the {need:02d}:00 review pack.")
         except Exception as exc:  # no invented figures: the brief says what is missing instead
             _log.warning("bot_plan_failed run=%s", run["run_id"], exc_info=True)
             track += (f"\n\nPLAN FIGURES: could not be computed ({type(exc).__name__}: {str(exc)[:200]}). Do not invent "

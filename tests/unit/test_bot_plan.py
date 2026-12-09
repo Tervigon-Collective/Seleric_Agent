@@ -214,9 +214,17 @@ def test_tracking_goes_before_the_outcome_line():
     assert report.with_tracking("Head", "") == "Head"
 
 
-def test_five_pm_decision_needs_settled_4_to_5_data():
-    # Clock before 5 p.m.: any cut is fine. At/after 5 p.m.: need report cut through 17:00 (settled 4–5 p.m.).
-    assert plan.five_pm_cut_ready(16, now_hour=16, release_hour=17) is True
+def test_checkpoint_decision_needs_settled_prior_hour():
+    # Decision at H needs cut through H:00. Same for every checkpoint, not only 17.
+    cps = [11, 14, 17, 20]
+    assert plan.pending_checkpoint(10, now_hour=10, checkpoints=cps) is None  # before first checkpoint
+    assert plan.pending_checkpoint(10, now_hour=11, checkpoints=cps) == 11
+    assert plan.pending_checkpoint(11, now_hour=11, checkpoints=cps) is None
+    assert plan.pending_checkpoint(13, now_hour=14, checkpoints=cps) == 14
+    assert plan.pending_checkpoint(16, now_hour=17, checkpoints=cps) == 17
+    assert plan.pending_checkpoint(17, now_hour=17, checkpoints=cps) is None
+    assert plan.pending_checkpoint(17, now_hour=20, checkpoints=cps) == 20
+    assert plan.pending_checkpoint(None, now_hour=17, checkpoints=cps) == 17
+    # back-compat alias for the release-hour-only check
     assert plan.five_pm_cut_ready(16, now_hour=17, release_hour=17) is False
     assert plan.five_pm_cut_ready(17, now_hour=17, release_hour=17) is True
-    assert plan.five_pm_cut_ready(None, now_hour=17, release_hour=17) is False

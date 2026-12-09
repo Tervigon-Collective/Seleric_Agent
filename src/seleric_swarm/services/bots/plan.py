@@ -175,12 +175,25 @@ async def _complete_hour(mcp: Any, brand: str, day: date) -> int | None:
     return int(last[11:13]) if last[:10] == day.isoformat() else None
 
 
+def pending_checkpoint(cut_label: int | None, *, now_hour: int, checkpoints: list[int]) -> int | None:
+    """The decision hour the clock has reached whose settled data is not in yet, else None.
+
+    A decision at hour H needs the settled (H−1)–H window → report cut (through H:00) ≥ H. Applies to every
+    configured checkpoint (11 / 14 / 17 / 20…), not only the reserve-release hour. Before the first checkpoint,
+    any complete cut is fine.
+    """
+    due = [int(h) for h in checkpoints if now_hour >= int(h)]
+    if not due:
+        return None
+    need = max(due)
+    if cut_label is not None and int(cut_label) >= need:
+        return None
+    return need
+
+
+# Back-compat alias (D-287 named the 17:00 case only; use pending_checkpoint).
 def five_pm_cut_ready(cut_label: int | None, *, now_hour: int, release_hour: int = 17) -> bool:
-    """True when the 5 p.m. decision may go out: clock is at/after *release_hour* and so-far data includes settled
-    4–5 p.m. (report cut label ≥ 17:00). Before 5 p.m. clock, any complete cut is fine."""
-    if now_hour < release_hour:
-        return True
-    return cut_label is not None and cut_label >= release_hour
+    return pending_checkpoint(cut_label, now_hour=now_hour, checkpoints=[release_hour]) is None
 
 
 def _sum_rows(rows: list[dict[str, Any]], keys: list[str]) -> dict[str, float]:
@@ -609,11 +622,11 @@ def _execution(p: dict[str, Any], day: date) -> str:
     if p.get("no_cut"):
         lines += ["", "Today so far: no complete hour of today's orders, spend and sessions has arrived yet (the data "
                       "lags the clock by about two hours); the plan stands until it does."]
-    if p.get("five_pm_pending"):
+    if need := p.get("settled_pending"):
         reached = _hhmm(p["today"]["cut"]) if p.get("today") and p["today"].get("cut") is not None else "no complete hour"
-        lines += ["", "!!critical!! 5 p.m. decision needs settled 4–5 p.m. data (through 17:00 IST). That hour is not "
-                      f"complete across sales, spend and sessions yet — this pack only reaches {reached} "
-                      "and is not the 5 p.m. review."]
+        lines += ["", f"!!critical!! The {_ampm(need)} decision needs settled data through {_hhmm(need)} IST "
+                      f"(the hour just before it). That hour is not complete across sales, spend and sessions yet — "
+                      f"this pack only reaches {reached} and is not the {_ampm(need)} review."]
     if "today" in p:
         t = p["today"]
         gap = (lambda a, b: _rs(a - b) if b else "—")  # noqa: E731
@@ -842,6 +855,9 @@ def summary(p: dict[str, Any]) -> dict[str, Any]:
         "forecast_source": p.get("forecast_source"),
         "forecast_engine": p.get("forecast_engine"),
         "today": {k: t.get(k) for k in ("cut", "placement", "pace_target", "reforecast")} if t else None,
+        # D-287: checkpoint whose settled hour is still incomplete (worker requeue + page-1 banner)
+        "settled_pending": p.get("settled_pending"),
+        "no_cut": bool(p.get("no_cut")),
     }
 
 
@@ -866,10 +882,10 @@ async def build(mcp: Any, brand: str, cfg_in: dict[str, Any] | None, now: dateti
     cut = await _complete_hour(mcp, brand, day) if track else None
     plan = compute(data, day, cfg, cut, now.hour, tool_fc=tool_fc)
     plan["no_cut"] = track and cut is None
-    # Owner: 5 p.m. decision uses settled 4–5 p.m. data (report cut through 17:00). Flag when the clock is past
-    # 5 p.m. but coverage has not closed that hour yet (worker requeues rather than emailing a 4 p.m. pack as 5 p.m.).
-    release_h = int(cfg["release_hour"])
+    # Decision at checkpoint H needs settled (H−1)–H data (cut through H:00). Same rule for every checkpoint.
     cut_label = (plan.get("today") or {}).get("cut")
-    plan["five_pm_pending"] = track and not five_pm_cut_ready(cut_label, now_hour=now.hour, release_hour=release_h)
+    plan["settled_pending"] = (
+        pending_checkpoint(cut_label, now_hour=now.hour, checkpoints=list(cfg["checkpoints"])) if track else None
+    )
     live_budgets(plan["campaigns"], live)
     return blocks(plan, data, day, cfg), plan

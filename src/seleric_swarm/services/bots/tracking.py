@@ -386,7 +386,8 @@ async def impact(mcp: Any, prev: dict[str, Any] | None, live: dict[str, Any], ac
 
 # ---------------------------------------------------------------- decision status (2026-12-07: the model miscounted)
 # The status of each previous decision and the summary line are decided here from the two Meta snapshots, not by the
-# model. Snapshots list ACTIVE campaigns only, so "absent" = paused or removed.
+# model. Snapshots list ACTIVE campaigns only, so "absent" = paused or removed. D-274: a campaign can stay ACTIVE while
+# every ad is off — ``delivering`` on the row is the real on/off; treat not-delivering like absent.
 
 STATUSES = ("Implemented", "Partly implemented", "Not implemented", "Hold kept", "Overtaken", "Cannot verify")
 
@@ -399,23 +400,49 @@ def _action(d: dict[str, Any]) -> str:
     return action
 
 
+def _delivering(row: dict[str, Any] | None) -> bool:
+    """Whether the campaign can spend now. Missing ``delivering`` (older snapshots) → present means on."""
+    if row is None:
+        return False
+    if "delivering" in row:
+        return bool(row["delivering"])
+    return True
+
+
+def _live_label(then: dict[str, Any] | None, now: dict[str, Any] | None, changed: str | None) -> str:
+    """What Meta actually shows for this campaign: prefer the field diff; else the live delivery/budget fact."""
+    if changed:
+        return changed
+    if now is None:
+        return "paused / removed"
+    if not _delivering(now):
+        then_on = _delivering(then)
+        return "ads stopped delivering" if then_on else "ads not delivering"
+    budget = now.get("daily_budget")
+    if budget not in (None, ""):
+        return f"still {_rs(_f(budget))}"
+    return "none"
+
+
 def status_of(action: str, then: dict[str, Any] | None, now: dict[str, Any] | None,
               proposed: float | None, current: float | None) -> str:
-    """One decision against the live rows of its campaign before (``then``) and now (None = not active)."""
+    """One decision against the live rows of its campaign before (``then``) and now (None / not delivering = off)."""
     action = _action({"action": action, "current": current, "proposed": proposed})
+    then_on, now_on = _delivering(then), _delivering(now)
+    # Budget maths use the row when the campaign was listed; delivery decides on/off (D-274).
     if action == "pause":
-        return "Not implemented" if now is not None else "Implemented"
+        return "Implemented" if not now_on else "Not implemented"
     if action == "resume":
-        return "Implemented" if now is not None else "Not implemented"
+        return "Implemented" if now_on else "Not implemented"
     budget = (lambda r: _f(r.get("daily_budget")) if r and r.get("daily_budget") not in (None, "") else None)  # noqa: E731
     b0, b1 = budget(then), budget(now)
-    same = (then is None) == (now is None) and b0 == b1
+    same = then_on == now_on and b0 == b1
     if action in ("keep", "watch"):
         return "Hold kept" if same else "Overtaken"
     if action not in ("increase", "reduce"):
         return "Cannot verify"
-    if now is None:
-        return "Overtaken"  # paused instead of a budget change
+    if not now_on:
+        return "Overtaken"  # paused / ads off instead of a budget change
     if b0 is None or b1 is None:
         return "Cannot verify"  # lifetime budget, or the campaign was not active at the last brief
     if proposed is not None and abs(b1 - proposed) < 0.5:
@@ -459,9 +486,10 @@ def decisions(prev: dict[str, Any] | None, live: dict[str, Any]) -> str:
             status, live_change = "Cannot verify", "no single Meta campaign by this name"
         else:
             seen.add(key)
-            status = status_of(action, rows_then.get(key), rows_now.get(key),
+            then_row, now_row = rows_then.get(key), rows_now.get(key)
+            status = status_of(action, then_row, now_row,
                                None if prop is None else _f(prop), None if cur is None else _f(cur))
-            live_change = changed.get(key, "none")
+            live_change = _live_label(then_row, now_row, changed.get(key))
         counts[status] += 1
         label = ((names.get(key) if key else None) or entity).replace("|", "/")  # a '|' would split the cell
         table.append(f"| {label} | {rec} | {live_change} | {status} |")
