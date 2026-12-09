@@ -1,4 +1,4 @@
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Button, buttonVariants } from "@/components/ui/button";
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup,
@@ -6,13 +6,14 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Kbd } from "@/components/ui/kbd";
 import { cn } from "cn";
+import { MeterSettingsDialog } from "./marketing/MeterSettings";
 import { useConversationStore } from "../stores/conversation";
 import { useMonitoringStore } from "../stores/monitoring";
 import { useBotsStore } from "../stores/bots";
 import { useDecideCount } from "../stores/decisions";
 import { useLedgerStore } from "../stores/ledger";
 import { useNotificationsStore } from "../stores/notifications";
-import { useShellStore, type Workspace } from "../stores/shell";
+import { useShellStore, type OpsPage, type Workspace } from "../stores/shell";
 import { useThemeStore, type ThemeMode } from "../stores/theme";
 import { ActivityIcon, BotIcon, CampaignsIcon, MenuIcon, PlusIcon, PromptsIcon, SearchIcon, SettingsIcon, SlidersIcon, SparklesIcon, XIcon } from "./icons";
 import { PANEL_BREAKPOINT, ResponsivePanel } from "./ResponsivePanel";
@@ -25,6 +26,18 @@ const THEME_LABEL: Record<ThemeMode, string> = { light: "Light", system: "System
 
 /** Labels and trailing bits hide in the collapsed desktop rail (group-data-[collapsed=true]/sb at lg and up). */
 const RAIL_HIDE = "lg:group-data-[collapsed=true]/sb:hidden";
+
+/** Sidebar click: the page's landing view (campaign list, bot cards), never the campaign, bot, run or form last open. */
+export function openPageHome(page: OpsPage) {
+  if (useBotsStore.getState().selectedId) void useBotsStore.getState().select(null);
+  const url = new URL(location.href);
+  for (const p of ["campaign", "launch", "bot", "run", "settings"]) url.searchParams.delete(p);
+  if (url.href !== location.href) {
+    history.replaceState(history.state, "", url);
+    window.dispatchEvent(new PopStateEvent("popstate", { state: history.state })); // open pages re-read their params
+  }
+  useShellStore.getState().openOps(page);
+}
 
 function NavItem({ icon, label, current, onClick, trailing, badge }: {
   icon: ReactNode; label: string; current?: boolean; onClick: () => void; trailing?: ReactNode; badge?: ReactNode;
@@ -56,7 +69,10 @@ function OfficeIcon() {
 function SettingsMenu() {
   const mode = useThemeStore((s) => s.mode);
   const setMode = useThemeStore((s) => s.setMode);
+  const [meter, setMeter] = useState(false);
   return (
+    <>
+    <MeterSettingsDialog open={meter} onOpenChange={setMeter} />
     <DropdownMenu>
       {/* No asChild: the Button part is not a forwardRef component under React 18, which would drop the menu's anchor and leave it off-screen. */}
       <DropdownMenuTrigger aria-label="Settings" className={cn(buttonVariants({ variant: "ghost" }), "h-auto w-full justify-start gap-3 rounded-lg px-2.5 py-2 text-left font-normal lg:group-data-[collapsed=true]/sb:justify-center lg:group-data-[collapsed=true]/sb:px-0")}>
@@ -71,9 +87,11 @@ function SettingsMenu() {
         <DropdownMenuSeparator />
         <DropdownMenuItem onSelect={() => fire(APP_EVENTS.models)}><SparklesIcon />Models</DropdownMenuItem>
         <DropdownMenuItem onSelect={() => fire(APP_EVENTS.prompts)}><PromptsIcon />Prompts</DropdownMenuItem>
+        <DropdownMenuItem onSelect={() => setMeter(true)}><CampaignsIcon />Campaign meter</DropdownMenuItem>
         <DropdownMenuItem onSelect={() => fire(APP_EVENTS.diagnostics)} aria-label="Open admin diagnostics"><SlidersIcon />Diagnostics</DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
+    </>
   );
 }
 
@@ -107,7 +125,6 @@ export function AppFrame({ workspace, sidebarLabel, toggleLabel, sidebarBody, he
   const collapsed = useShellStore((s) => s.sidebarCollapsed);
   const toggleCollapsed = useShellStore((s) => s.toggleSidebarCollapsed);
   const setWorkspace = useShellStore((s) => s.setWorkspace);
-  const openOps = useShellStore((s) => s.openOps);
   const selectedThreadId = useConversationStore((s) => s.selectedThreadId);
   const createThread = useConversationStore((s) => s.createThread);
   // Today's badge counts the changes waiting for a named approver: the same list as Today › Decide.
@@ -161,12 +178,12 @@ export function AppFrame({ workspace, sidebarLabel, toggleLabel, sidebarBody, he
           <NavItem icon={<SearchIcon />} label="Search" onClick={() => fire(APP_EVENTS.search)} trailing={<Kbd>⌘K</Kbd>} />
           <nav aria-label="Workspace" className="flex flex-col gap-0.5">
             <div className={cn("px-2.5 pt-3 pb-1 text-xs font-medium text-muted-foreground", RAIL_HIDE)}>Marketing</div>
-            <NavItem icon={<ActivityIcon />} label="Today" current={onOps("dashboard")} onClick={go(() => openOps("dashboard"))}
+            <NavItem icon={<ActivityIcon />} label="Today" current={onOps("dashboard")} onClick={go(() => openPageHome("dashboard"))}
               trailing={waiting > 0 ? <NavBadge n={waiting} label={`${waiting} waiting for your approval`} />
                 : monitorDown ? <span className="text-[var(--warning)]" aria-label="Live monitor is not running">!</span> : undefined}
               badge={waiting > 0 ? railBadge(waiting) : undefined} />
-            <NavItem icon={<CampaignsIcon />} label="Campaigns" current={onOps("campaigns")} onClick={go(() => openOps("campaigns"))} />
-            <NavItem icon={<BotIcon />} label="Bots" current={onOps("bots")} onClick={go(() => openOps("bots"))} />
+            <NavItem icon={<CampaignsIcon />} label="Campaigns" current={onOps("campaigns")} onClick={go(() => openPageHome("campaigns"))} />
+            <NavItem icon={<BotIcon />} label="Bots" current={onOps("bots")} onClick={go(() => openPageHome("bots"))} />
             <div aria-hidden className={cn("mx-2.5 my-2 border-t", RAIL_HIDE)} />
             <NavItem icon={<OfficeIcon />} label="Office" current={workspace === "office"} onClick={go(() => setWorkspace("office"))} />
           </nav>

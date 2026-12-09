@@ -174,9 +174,78 @@ export interface MeterView {
   entities: { name: string; meters: { id: string; label: string; unit: string; value: number | null; normal: number | null; reason: string | null; vs_goal: string | null; vs_normal: string | null }[] }[];
   worst_campaigns: { campaign_id: string; name: string; profit: number; spend: number; orders: number }[];
 }
+/** Shared day forecast (GET /v1/bots/forecast): Chronos P50 + order-date return basis. Not owned by CE. */
+export interface DayForecast {
+  brand_id: string;
+  day: string;
+  p50: number;
+  forecast: number;
+  p10: number | null;
+  p90: number | null;
+  downside: number | null;
+  strong: number | null;
+  return_rate: number | null;
+  estimated_returns: number | null;
+  sales_before_returns: number | null;
+  margin: number | null;
+  engine?: string | null;
+  model_id?: string | null;
+  forecast_source?: string | null;
+  forecast_engine?: string | null;
+  computed_at?: string | null;
+  age_s?: number;
+  ttl_s?: number;
+  fresh?: boolean;
+  /** Optional pace fields if a brief later attaches them; not required for the headline. */
+  today?: { cut: number | null; placement: number | null; pace_target: number | null; reforecast: number | null } | null;
+}
+
+/** @deprecated Prefer DayForecast from /v1/bots/forecast. Kept for older inbox plan payloads. */
+export interface PlanSummary {
+  day: string;
+  forecast: number | null;
+  p50?: number | null;
+  downside: number | null;
+  strong: number | null;
+  mae: number | null;
+  margin: number | null;
+  return_rate: number | null;
+  forecast_source?: string | null;
+  forecast_engine?: string | null;
+  today: { cut: number | null; placement: number | null; pace_target: number | null; reforecast: number | null } | null;
+}
+
+export type Band = "good" | "average" | "bad";
+/** D-283: profit-per-rupee lines: Good at or above ``good_at`` (₹0 = break-even), Bad below ``bad_below``. */
+export interface MeterSettings { days: number; bad_below: number; good_at: number; min_spend: number }
+export interface MeterEntity {
+  id: string;
+  name: string;
+  campaign: string;
+  spend: number;
+  profit: number;
+  per_rupee: number;
+  band: Band | null;
+  /** Why there is no band: too little spend to judge, or too few graded to set cut points. */
+  reason: "low_spend" | "too_few" | null;
+}
+/** D-281 Bad / Average / Good by modelled profit per rupee, against every Meta campaign (or ad) in the window. */
+export interface PeerMeter {
+  level: "campaign" | "ad";
+  status?: "no_plan";
+  settings: MeterSettings;
+  version: number;
+  window?: { start: string; end: string };
+  basis?: { margin: number; return_rate: number; plan_at: string };
+  cuts?: { low: number; high: number } | null;
+  graded?: number;
+  entities?: MeterEntity[];
+}
+
 export interface RunReport {
   version: number;
   a06?: MeterView;
+  plan?: PlanSummary;
   eda_checks: EdaCheck[];
   headline?: string;
   proposals?: Proposal[];
@@ -271,6 +340,18 @@ export class BotsApi {
   }
   inbox(days = 1): Promise<{ runs: BotRun[] }> { return this.http.request(`/v1/bots/inbox?days=${days}`); }
   decisions(days = 7): Promise<Ledger> { return this.http.request(`/v1/bots/decisions?days=${days}`); }
+  forecast(brandId = "20", force = false): Promise<DayForecast> {
+    const q = new URLSearchParams({ brand_id: brandId });
+    if (force) q.set("force", "true");
+    return this.http.request(`/v1/bots/forecast?${q}`);
+  }
+  meter(level: "campaign" | "ad"): Promise<PeerMeter> { return this.http.request(`/v1/bots/meter?level=${level}`); }
+  meterSettings(): Promise<{ value: MeterSettings; version: number; defaults: MeterSettings }> { return this.http.request("/v1/bots/meter/settings"); }
+  saveMeterSettings(expectedVersion: number, value: MeterSettings): Promise<{ value: MeterSettings; version: number; defaults: MeterSettings }> {
+    return this.http.request("/v1/bots/meter/settings", {
+      method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ expected_version: expectedVersion, value }),
+    });
+  }
   /** D-278: turn an open recommendation down by name; briefs do not reopen it for the rest of the day. */
   rejectDecision(decisionId: string, approver: string): Promise<{ decision_id: string; state: string; already?: boolean }> {
     return this.http.request(`/v1/bots/decisions/${encodeURIComponent(decisionId)}/reject`, {

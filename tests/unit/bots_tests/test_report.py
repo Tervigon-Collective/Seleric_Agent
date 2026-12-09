@@ -82,3 +82,17 @@ def test_enforce_signals_adds_reduce_and_drops_seen_changes():
     assert [(d["entity"], d["action"]) for d in got] == [("Account", "keep"), ("TH-1", "reduce")]
     assert got[1]["current"] == 3000.0 and out.endswith("OUTCOME: action_needed — x") and len(notes) == 2
     assert report.enforce_signals("no list", camps) == ("no list", [])
+
+
+def test_enforce_signals_sizes_every_reduce_to_one_step():
+    camps = [{"name": "A", "channel": "Meta", "signal": "Reduce", "budget": "₹3,600/day"},
+             {"name": "B", "channel": "Meta", "signal": "Reduce", "budget": "₹3,000/day"},
+             {"name": "C", "channel": "Meta", "signal": "Reduce", "budget": "₹4,200/day"}]
+    answer = ("Decisions this hour:\n- A — reduce — daily budget ₹3,600 → ₹2,500 — ₹1,083 loss\n"
+              "- B — reduce — daily budget ₹3,000 → ₹2,500 — ₹981 loss\n")
+    out, notes = report.enforce_signals(answer, camps)
+    got = {d["entity"]: (d["proposed"], d["reason"]) for d in report.decision_list(out)}
+    # A: 31% cut resized to 20% rounded up to ₹100 (−19%); B: −17% kept; C: added by code, sized the same way
+    assert got == {"A": (2900.0, "₹1,083 loss"), "B": (2500.0, "₹981 loss"), "C": (3400.0, got["C"][1])}
+    assert sum(n.startswith("Resized") for n in notes) == 1
+    assert report.cut_to(3000, 20, 2800) == 2800 and report.cut_to(100, 20, 100) == 100  # the floor holds

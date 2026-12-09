@@ -69,13 +69,16 @@ def test_marketing_template_only_uses_read_tools():
 def test_campaign_execution_template_seeds_daily_and_hourly_with_snapshot():
     tpl = store.templates()["campaign_execution"]
     crons = [store.check_trigger(t["kind"], t["config"]) for t in tpl["triggers"] if t["kind"] == "cron"]
-    assert {c["cron"] for c in crons} == {"0 9 * * *", "15 10-23 * * *"}
+    assert {c["cron"] for c in crons} == {"0 9 * * *", "30 10-23 * * *"}
     assert all(c.get("snapshot") for c in crons)
-    hourly = next(c for c in crons if c["cron"] == "15 10-23 * * *")
+    hourly = next(c for c in crons if c["cron"] == "30 10-23 * * *")
     assert len(hourly["task"]) <= store.MAX_TASK_CHARS
     # D-276: both carry the plan config (kept through validation); figures come from the [[PLAN_*]] blocks
     assert {c["plan"]["mode"] for c in crons} == {"plan", "track"} and hourly["plan"]["cap_pct"] == 0.4
     assert all(m in tpl["instructions"] for m in ("[[PLAN_EXECUTION]]", "[[PLAN_DEMAND]]", "[[PLAN_CAMPAIGNS]]", "[[PLAN_FORECAST]]"))
+    # D-279: four pages only; decision tracking is email, not a PDF marker
+    assert "exactly four pages" in tpl["instructions"] and "[[DECISIONS]]" not in tpl["instructions"]
+    assert "nothing before them" in hourly["task"]
 
 
 def test_plan_config_is_checked():

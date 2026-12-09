@@ -317,41 +317,69 @@ async def execute(runtime: Any, run: dict[str, Any]) -> None:
     format_text, format_row = await _format_doc(mem, bot, trig)
     specs = ((trig or {}).get("config") or {}).get("snapshot") or []  # D-268: track the last brief's decisions live
     live = await tracking.snapshot(runtime.mcp, specs) if specs else {}
-    track, impact_data = "", {}
+    track, impact_data, dec_text = "", {}, ""
     if specs:
         with engine.begin() as conn:
             prev_brief = tracking.previous(conn, bot["bot_id"], run["run_id"])
         track = "\n\n" + tracking.block(prev_brief, live)
+        # D-279: tracking is no longer a PDF page; code appends this block to the email (report.with_tracking)
         if dec_text := tracking.decisions(prev_brief, live):  # status + summary line decided in code, not by the model
-            report_tools.PDF_INSERTS.set({**report_tools.PDF_INSERTS.get(), "[[DECISIONS]]": dec_text})
-            track += ("\n\nDECISIONS (computed in code; the system inserts this exact block, statuses and summary line "
-                      "included, at a line containing only [[DECISIONS]]; read it, never retype or recount it):\n" + dec_text)
+            track += ("\n\nDECISIONS (context only, computed in code; the system adds this block to the email itself: "
+                      "never copy it, and never put decision tracking in the PDF):\n" + dec_text)
         account = next((s["args"].get("account_id") for s in specs if s["args"].get("account_id")), "")
-        try:  # measured in code; a failure leaves the tracking without impact, never an invented one
-            impact_text, impact_data = await tracking.impact(runtime.mcp, prev_brief, live, account)
-            if impact_text:  # the PDF tool puts this exact block where the model writes [[IMPACT]]
-                report_tools.PDF_INSERTS.set({**report_tools.PDF_INSERTS.get(), "[[IMPACT]]": impact_text})
-                track += ("\n\nIMPACT (computed in code; the system inserts this exact block into the PDF at a line "
-                          "containing only [[IMPACT]]; read it, never retype it):\n" + impact_text)
-        except Exception as exc:
+        try:  # measured in code and kept on the run report for the UI; not in the PDF
+            _, impact_data = await tracking.impact(runtime.mcp, prev_brief, live, account)
+        except Exception:
             _log.warning("bot_impact_failed run=%s", run["run_id"], exc_info=True)
-            track += f"\n\nIMPACT: could not be computed ({type(exc).__name__}); write 'Impact not measured' on the page."
-    plan_cfg = ((trig or {}).get("config") or {}).get("plan")  # D-276: the day plan's figures, computed in code
+    plan_cfg = ((trig or {}).get("config") or {}).get("plan")  # D-276: day-plan figures; net-sales P50 from shared store
     plan_camps: list[dict[str, Any]] = []
+    plan_figs: dict[str, Any] = {}
     if plan_cfg:
         try:
-            plan_blocks, plan_figs = await plan.build(runtime.mcp, str(bot["brand_id"]), plan_cfg, live=live)
+            from seleric_swarm.services.bots import day_forecast
+
+            brand = str(bot["brand_id"])
+            # Shared store (same row the dashboard/meter use); refresh-on-read 1h TTL — CE does not own the fetch.
+            shared = await day_forecast.get_or_refresh(runtime, brand_id=brand)
+            plan_blocks, plan_figs = await plan.build(
+                runtime.mcp, brand, plan_cfg, live=live, tool_fc=day_forecast.as_tool_fc(shared),
+            )
+            # 5 p.m. decision = settled 4–5 p.m. data (through 17:00). If the clock is past 5 but coverage has not
+            # closed that hour, wait and retry rather than emailing a 4 p.m. pack as the 5 p.m. review.
+            if plan_figs.get("five_pm_pending") and int(run.get("attempt") or 0) < store.BOT_LLM_MAX_REQUEUES:
+                delay = 600.0  # 10 min — coverage usually lands shortly after the hour settles
+                cut = (plan_figs.get("today") or {}).get("cut")
+                why = f"5 p.m. decision waiting for settled 4–5 p.m. data (need through 17:00; have through {cut})"
+                with engine.begin() as conn:
+                    new_attempt = store.requeue_run(conn, run["run_id"], delay_s=delay, why=why)
+                    store.add_activity(
+                        conn, run["run_id"], bot["bot_id"], kind="note", outcome="failed",
+                        summary=f"Requeued: {why} (attempt {new_attempt}/{store.BOT_LLM_MAX_REQUEUES})",
+                        detail={"attempt": new_attempt, "delay_s": delay, "cut": cut},
+                    )
+                _log.warning("bot_run_requeued run=%s attempt=%s delay_s=%.1f why=%s",
+                             run["run_id"], new_attempt, delay, why)
+                return
             plan_camps = plan_figs.get("campaigns") or []
             report_tools.PDF_INSERTS.set({**report_tools.PDF_INSERTS.get(), **plan_blocks})
             cut = (plan_figs.get("today") or {}).get("cut")
+            src = plan_figs.get("forecast_source") or "forecast_metrics"
             track += (f"\n\nPLAN DAY (use it in the title as is): {plan.title_date(plan_figs['day'], cut)}"
-                      "\n\nPLAN FIGURES (computed in code from the data layer; the system inserts each block into the PDF "
-                      "at a line containing only its marker; read them, never retype or recompute them):\n\n"
-                      + "\n\n".join(f"{k}\n{v}" for k, v in plan_blocks.items()))
+                      f"\n\nPLAN FIGURES (metrics_query / build_dataset_query; net-sales forecast = shared "
+                      f"forecast_metrics P50 [{src}] already stored for the dashboard/meter; the system inserts each "
+                      "block into the PDF at a line containing only its marker; read them, never retype or invent "
+                      "numbers; for extra diagnosis beyond these blocks, call the tools — wording and decisions only):\n\n"
+                      + "\n\n".join(f"{k}\n{v}" for k, v in plan_blocks.items())
+                      + "\n\nALL CAMPAIGNS (for your decision list; the PDF table shows only the biggest; never put this "
+                      "list in the PDF):\n" + plan.campaign_list(plan_figs))
+            if plan_figs.get("five_pm_pending"):
+                track += ("\n\nNOTE: 5 p.m. decision data (settled 4–5 p.m., through 17:00) was still incomplete after "
+                          "retries — say so on page 1; this is not the 5 p.m. review pack.")
         except Exception as exc:  # no invented figures: the brief says what is missing instead
             _log.warning("bot_plan_failed run=%s", run["run_id"], exc_info=True)
-            track += (f"\n\nPLAN FIGURES: could not be computed ({type(exc).__name__}: {str(exc)[:200]}). Do not compute "
-                      "them yourself: write 'Plan figures not available' and this reason under each page heading.")
+            track += (f"\n\nPLAN FIGURES: could not be computed ({type(exc).__name__}: {str(exc)[:200]}). Do not invent "
+                      "them: write 'Plan figures not available' and this reason under each page heading. You may still "
+                      "call metrics_query / forecast_metrics for diagnosis, but do not rebuild the plan tables yourself.")
     if format_row:
         recall_rows.append(format_row)
     with engine.begin() as conn:  # before the run, so the sidebar shows it first
@@ -366,8 +394,9 @@ async def execute(runtime: Any, run: dict[str, Any]) -> None:
             owner_user_id=f"bot:{bot['bot_id']}", bot_brief=brief(bot, run, history, recalled, documents, findings),
             extra_tools=tuple(t for t in bot["run_tools"] if t != proposals.TOOL), policy=policy(bot), brand_id=brand,
             meta_account_id=default_meta_account_id(brand) or None,
+            # owner 2026-12-08: scheduled briefs advise; changes are filed from chat (or opened by the plan, below)
             local_tools=(*(proposals.build(bot, run["run_id"], default_meta_account_id(brand))
-                           if proposals.TOOL in bot["run_tools"] else ()),
+                           if proposals.TOOL in bot["run_tools"] and run["trigger_kind"] == "chat" else ()),
                          *finding_handoff.recommend_tool(findings, decisions),
                          *meter_tool.build(bot, meters_seen),
                          *settings_tools.document_tools(bot["bot_id"], run["run_id"], documents, mem=mem),
@@ -430,14 +459,22 @@ async def execute(runtime: Any, run: dict[str, Any]) -> None:
     calls = tool_activity(steps)
     signal_notes: list[str] = []
     if plan_camps and answer:  # every Reduce campaign listed; seen changes are not decisions (2026-12-08)
-        answer, signal_notes = report.enforce_signals(answer, plan_camps)
+        from seleric_swarm.services.live_monitor.config import meta_tenant
+
+        limits = (t := meta_tenant(int(bot["brand_id"]))) and t.actions
+        answer, signal_notes = report.enforce_signals(
+            answer, plan_camps, *((limits.budget_step_pct, limits.min_daily_budget_minor / 100) if limits else ()))
     run_report = await report.build(runtime, run, answer, steps)
+    if specs and dec_text and answer:  # after build: the decision parser reads the model's own list only
+        answer = report.with_tracking(answer, dec_text)
     if specs:  # the next brief diffs against this
         run_report = {**(run_report or {}), "live_state": live, "impact": json.loads(json.dumps(impact_data, default=str))}
     if run_report and decisions:
         run_report = {**run_report, "recommendations": list(decisions.values())}
     if run_report and meters_seen:
         run_report = {**run_report, "a06": json.loads(json.dumps(meters_seen[-1], default=str))}
+    if run_report and plan_figs:  # D-281: Today › On track shows the tool-backed forecast
+        run_report = {**run_report, "plan": json.loads(json.dumps(plan.summary(plan_figs), default=str))}
     memory_rows = await _retain(mem, bot, run, outcome, why)
     with engine.begin() as conn:
         for row in calls:
@@ -462,7 +499,9 @@ async def execute(runtime: Any, run: dict[str, Any]) -> None:
         store.finish_run(conn, run["run_id"], status=status, outcome=outcome, answer=answer, error=error,
                          mission_id=mission_id, instructions_version=bot["instructions_version"], tool_calls=len(calls),
                          report=run_report)
-        if outcome == "action_needed" and run_report:  # D-274: each recommendation gets its decision and thread
+        # D-274: each recommendation gets its decision and thread. Owner 2026-12-08: only the plan's brief (Campaign
+        # Execution) opens budget decisions; another bot's brief is advice, so Decide shows no "Bots disagree".
+        if outcome == "action_needed" and run_report and plan_cfg:
             ledger.recommend(conn, brand_id=bot["brand_id"], bot_name=bot["name"], run_id=run["run_id"], report=run_report)
         # B31: findings are the record — every finding this run covered gets its analysis on monitor.findings.diagnosis
         written = finding_handoff.write_back(

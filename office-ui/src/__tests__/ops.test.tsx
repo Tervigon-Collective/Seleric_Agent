@@ -5,6 +5,7 @@ import type { DomainView, MetricView, MonitoringState } from "../api/monitoring"
 import { monitoringApi } from "../api/monitoring";
 import { MonitoringConfig } from "../components/ops/MonitoringConfig";
 import { OpsDashboard } from "../components/ops/OpsDashboard";
+import { openPageHome } from "../components/AppFrame";
 import { formatMove, formatValue, thresholdUnit } from "../components/ops/format";
 import { draftFromConfig, isDirty, toBody, useMonitoringStore } from "../stores/monitoring";
 import { botsApi, type AdChangeRequest, type Bot, type BotRun, type Ledger, type LedgerDecision } from "../api/bots";
@@ -363,6 +364,59 @@ describe("screens", () => {
     expect(useShellStore.getState().opsPage).toBe("bots"); // AppFrame writes ops= from this
     expect(location.search).toContain("bot=bot_m");
     expect(location.search).toContain("settings=chat");
+    history.replaceState({}, "", "/");
+  });
+
+  it("the sidebar opens each page at its start: Bots shows the bot cards, Campaigns the list, never the one last open", async () => {
+    const bot = { bot_id: "bot_m", name: "Marketing", enabled: true, run_tools: [], triggers: [], skills: [], version: 1 } as unknown as Bot;
+    vi.spyOn(botsApi, "list").mockResolvedValue({ bots: [bot] });
+    vi.spyOn(botsApi, "templates").mockResolvedValue({ templates: [], read_tools: [] });
+    vi.spyOn(botsApi, "inbox").mockResolvedValue({ runs: [] });
+    vi.spyOn(botsApi, "get").mockResolvedValue(bot);
+    vi.spyOn(botsApi, "runs").mockResolvedValue({ runs: [] });
+    vi.spyOn(botsApi, "activity").mockResolvedValue({ activity: [] } as never);
+    useMonitoringStore.setState({ state: stateWith(domain()) });
+    useLedgerStore.setState({ ledger: ledgerWith([]) });
+    useBotsStore.setState({ bots: [bot], selectedId: null, bot: null });
+    history.replaceState({}, "", "/?ops=bots");
+    useShellStore.setState({ workspace: "ops", opsPage: "bots" });
+    await act(async () => root.render(<OpsDashboard />));
+    const h1 = () => container.querySelector("h1")?.textContent;
+    expect(h1()).toBe("Bots");
+
+    // Bots → open a bot (with its settings) → click Bots again: the cards
+    await act(async () => { await useBotsStore.getState().select("bot_m"); });
+    history.replaceState({}, "", "/?ops=bots&bot=bot_m&settings=goal&run=run_9");
+    expect(h1()).not.toBe("Bots");
+    await act(async () => openPageHome("bots"));
+    expect(h1()).toBe("Bots");
+    expect(useBotsStore.getState().selectedId).toBeNull();
+    expect(location.search).toBe("?ops=bots");
+
+    // the card's Open adds a history entry: Back returns to the cards
+    await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="Open Marketing"]')!.click());
+    expect(location.search).toContain("bot=bot_m");
+    await act(async () => { history.back(); await new Promise((r) => setTimeout(r, 20)); });
+    expect(location.search).toBe("?ops=bots");
+    expect(h1()).toBe("Bots");
+
+    // open a bot → Today → Bots: still the cards
+    await act(async () => { await useBotsStore.getState().select("bot_m"); });
+    await act(async () => openPageHome("dashboard"));
+    expect(useShellStore.getState().opsPage).toBe("dashboard");
+    await act(async () => openPageHome("bots"));
+    expect(h1()).toBe("Bots");
+
+    // a campaign, then the launch form → click Campaigns: the list
+    history.replaceState({}, "", "/?ops=campaigns&campaign=PAWTECH");
+    await act(async () => openPageHome("campaigns"));
+    expect(h1()).toBe("Campaigns");
+    history.replaceState({}, "", "/?ops=campaigns&launch=1");
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    await act(async () => { await Promise.resolve(); });
+    expect(h1()).toBe("Launch a campaign");
+    await act(async () => openPageHome("campaigns"));
+    expect(h1()).toBe("Campaigns");
     history.replaceState({}, "", "/");
   });
 

@@ -43,17 +43,19 @@
 domains:
   commerce:
     title: Commerce
-    description: Orders and sales as the store records them.
+    description: Orders and sales on the order-date cohort (returns attributed to the order, not the booking day).
     agent_id: commerce_agent
     metrics:
-      - { metric_id: net_sales, features: [period_delta_pct, rolling_mean_7d], anomaly: true }
-      - { metric_id: gross_sales, features: [period_delta_pct, rolling_mean_7d] }
+      # Order-date cohort (D-282). Keep metric_id net_sales so Today / headline keep matching; fetch switchable finance twin.
+      - { metric_id: net_sales, catalogue_metric: order_pnl_net_sales, date_axis: order_date, label: Net sales, features: [period_delta_pct, rolling_mean_7d], anomaly: true }
+      - { metric_id: gross_sales, catalogue_metric: order_pnl_gross_sales, date_axis: order_date, label: Gross sales, features: [period_delta_pct, rolling_mean_7d] }
       - { metric_id: orders, features: [period_delta_pct, rolling_mean_7d], anomaly: true }
       - { metric_id: returns_cancels, catalogue_metric: returned_or_cancelled_orders, features: [period_delta_pct] }
       - { metric_id: cancelled_orders, features: [period_delta_pct] }
       - { metric_id: new_customer_orders, catalogue_metric: new_customers, features: [period_delta_pct] }
       - { metric_id: total_sales, features: [period_delta_pct] }
-      - { metric_id: discounts, features: [period_delta_pct] }
+      - { metric_id: discounts, catalogue_metric: order_pnl_discounts, date_axis: order_date, label: Discounts, features: [period_delta_pct] }
+      - { metric_id: return_revenue_order, catalogue_metric: return_revenue, date_axis: order_date, label: Returns (order date), direction_bad: up, features: [period_delta_pct] }
     health_signals:
       # thresholds are in the same percent-scale as features.py's
       # period_delta_pct (e.g. -15 means -15%, not a -0.15 fraction).
@@ -65,7 +67,7 @@ domains:
     description: Profit, margin, MER and the cost lines behind them.
     agent_id: finance_agent
     metrics:
-      - { metric_id: net_profit, catalogue_metric: net_profit, date_axis: event_date, features: [period_delta_pct, rolling_mean_7d], anomaly: true }
+      - { metric_id: net_profit, catalogue_metric: net_profit, date_axis: event_date, label: Net profit (books), features: [period_delta_pct, rolling_mean_7d], anomaly: true }
       - { metric_id: mer, catalogue_metric: mer, date_axis: event_date, features: [period_delta_pct, rolling_mean_7d], anomaly: true }
       - { metric_id: contribution_margin, catalogue_metric: contribution_margin, date_axis: event_date, features: [period_delta_pct] }
       - { metric_id: contribution_margin_pct, catalogue_metric: contribution_margin_pct, date_axis: event_date, features: [period_delta_pct], anomaly: true }
@@ -76,10 +78,10 @@ domains:
       - { metric_id: shipping_cost, direction_bad: up, catalogue_metric: shipping_cost, date_axis: event_date, features: [period_delta_pct] }
       - { metric_id: packaging_cost, direction_bad: up, catalogue_metric: packaging_cost, date_axis: event_date, features: [period_delta_pct] }
       - { metric_id: payment_gateway_fees, direction_bad: up, catalogue_metric: payment_gateway_fees, date_axis: event_date, features: [period_delta_pct] }
-      # Order-date twins: the headline's basis (same as net sales and orders).
-      - { metric_id: net_profit_order, catalogue_metric: net_profit, features: [period_delta_pct, rolling_mean_7d], anomaly: true }
-      - { metric_id: mer_order, catalogue_metric: mer, features: [period_delta_pct, rolling_mean_7d], anomaly: true }
-      - { metric_id: contribution_margin_pct_order, catalogue_metric: contribution_margin_pct, features: [period_delta_pct], anomaly: true }
+      # Order-date twins for the headline (D-282). No switchable after-ads net_profit yet — contribution_margin is the certified order-date profit line.
+      - { metric_id: net_profit_order, catalogue_metric: contribution_margin, date_axis: order_date, label: Contribution before ads, features: [period_delta_pct, rolling_mean_7d], anomaly: true }
+      - { metric_id: mer_order, catalogue_metric: mer, date_axis: order_date, features: [period_delta_pct, rolling_mean_7d], anomaly: true }
+      - { metric_id: contribution_margin_pct_order, catalogue_metric: contribution_margin_pct, date_axis: order_date, features: [period_delta_pct], anomaly: true }
     health_signals:
       - { id: net_profit_drop, metric_id: net_profit, rule: period_delta_pct_below, threshold: -15 }
 
@@ -180,7 +182,7 @@ domains:
 # The 10 cross-domain headline metrics for "How's the business?" — assembled
 # post-resolve into a `business` snapshot by scheduler.build_headline_snapshot
 # (picked from the domain snapshots above, no re-fetch). Order = display order.
-# One date basis across the headline: order date, like net sales and orders.
+# Order-date cohort where a switchable twin exists (D-282). net_roas stays hybrid SSOT until Core exposes an order-date ROAS.
 headline_metrics:
   - net_sales
   - net_profit_order

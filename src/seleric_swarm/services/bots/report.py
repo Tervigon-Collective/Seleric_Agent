@@ -8,6 +8,7 @@ verdict; a failed extraction leaves only the code checks and the page falls back
 from __future__ import annotations
 
 import logging
+import math
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
@@ -158,14 +159,33 @@ async def build(runtime: Any, run: dict[str, Any], answer: str, steps: list[dict
     return out
 
 
+def with_tracking(answer: str, block: str) -> str:
+    """The email answer with the code's decision-tracking block added before its closing OUTCOME line (D-279: the
+    tracking left the PDF; the reader still sees what was done with the last brief's decisions)."""
+    if not block:
+        return answer
+    lines = answer.rstrip().splitlines()
+    at = len(lines)
+    if lines and lines[-1].strip().strip("*").strip().upper().startswith("OUTCOME:"):
+        at -= 1
+    return "\n".join([*lines[:at], "", "**Last brief's decisions: what was done**", "", block, "", *lines[at:]]).strip()
+
+
 def _bullet_name(line: str) -> str:
     return line.strip().replace("**", "")[2:].replace(" – ", " — ").split(" — ")[0].strip()
 
 
-def enforce_signals(answer: str, campaigns: list[dict[str, Any]]) -> tuple[str, list[str]]:
+def cut_to(cur: float, step_pct: float, floor: float) -> float:
+    """The lowest daily budget one approvable cut reaches: *step_pct* off the live budget, rounded up to ₹100 so the step
+    stays inside the limit, never below the floor."""
+    return max(floor, math.ceil(cur * (100 - step_pct) / 100 / 100) * 100)
+
+
+def enforce_signals(answer: str, campaigns: list[dict[str, Any]], step_pct: float = 20, floor: float = 100) -> tuple[str, list[str]]:
     """The "Decisions this hour" list checked against the plan's profit signals, in code (owner 2026-12-08 "do all"):
-    every Meta campaign whose signal is Reduce is on the list (the model skipped them on 12-07), and a bullet that only
-    restates a change already live (proposed budget = live budget) is dropped. Returns the answer and what changed."""
+    every Meta campaign whose signal is Reduce is on the list (the model skipped them on 12-07), a bullet that only
+    restates a change already live (proposed budget = live budget) is dropped, and every reduce is sized in code to one
+    approvable step (the model cut ₹4,200 → ₹2,500, past the 20% limit, on 12-08). Returns the answer and what changed."""
     lines = answer.splitlines()
     head = next((i for i, ln in enumerate(lines) if "decisions this hour" in ln.casefold()), None)
     if head is None:
@@ -186,12 +206,19 @@ def enforce_signals(answer: str, campaigns: list[dict[str, Any]]) -> tuple[str, 
         if d.get("action") in ("increase", "reduce") and d.get("proposed") and d["proposed"] == live.get(name):
             notes.append(f"Dropped '{name}': ₹{d['proposed']:,.0f} is already its live budget (a change seen, not a decision).")
             continue
+        cur = live.get(name)
+        new = cut_to(cur, step_pct, floor) if cur else None
+        if d.get("action") == "reduce" and new and new < cur and (d.get("proposed") is None or d["proposed"] < new):
+            parts = ln.strip().replace("**", "")[2:].replace(" – ", " — ").split(" — ")
+            ln = "- " + " — ".join([*parts[:2], f"daily budget ₹{cur:,.0f} → ₹{new:,.0f}", *parts[3:]])
+            notes.append(f"Resized '{name}': ₹{cur:,.0f} → ₹{new:,.0f}, one {step_pct:g}% step"
+                         + (f" (the model said ₹{d['proposed']:,.0f})." if d.get("proposed") else "."))
         listed.add(name)
         keep.append(ln)
     for name, c in meta.items():
         if c.get("signal") == "Reduce" and name not in listed:
             cur = live.get(name)
-            keep.append(f"- {name} — reduce — daily budget ₹{cur:,.0f} → ₹— — Reduce signal: modelled profit negative "
+            keep.append(f"- {name} — reduce — daily budget ₹{cur:,.0f} → ₹{cut_to(cur, step_pct, floor):,.0f} — Reduce signal: modelled profit negative "
                         f"yesterday and over the prior days (added in code)" if cur else
                         f"- {name} — reduce — Reduce signal: modelled profit negative yesterday and over the prior days "
                         f"(added in code; live budget {c.get('budget', '—')})")

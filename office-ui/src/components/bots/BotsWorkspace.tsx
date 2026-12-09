@@ -601,7 +601,12 @@ export function BotsPanel() {
     void loadList(false);
     void loadInbox();
     const id = window.setInterval(() => { if (!document.hidden) { void refresh(); void loadList(false); void loadInbox(); } }, POLL_MS);
-    const pop = () => { setSel(urlRun()); setSettings(urlSettings()); };
+    const pop = () => {
+      setSel(urlRun()); setSettings(urlSettings());
+      // Back / Forward between the cards and a bot: the open bot follows ?bot= (a ?run= link picks its own bot below).
+      const bot = new URL(location.href).searchParams.get("bot");
+      if (!urlRun() && bot !== useBotsStore.getState().selectedId) void useBotsStore.getState().select(bot);
+    };
     window.addEventListener("popstate", pop);
     return () => { window.clearInterval(id); window.removeEventListener("popstate", pop); };
   }, [loadList, loadInbox, refresh]);
@@ -614,7 +619,13 @@ export function BotsPanel() {
   // A link to another bot's run (?run=) opens that bot.
   const linked = selRun ? inbox.find((r) => r.run_id === selRun)?.bot_id : undefined;
   useEffect(() => { if (linked && linked !== useBotsStore.getState().selectedId) void select(linked); }, [linked, select]);
-  const openBot = (id: string) => { setSel(null); writeUrlRun(null, false); void select(id); };
+  const openBot = (id: string) => {
+    setSel(null);
+    const url = new URL(location.href);
+    url.searchParams.set("bot", id); url.searchParams.delete("run");
+    history.pushState({ bots: "bot" }, "", url); // a new entry, so Back returns to the cards
+    void select(id);
+  };
 
   const open = (runId: string) => { setSel(runId); writeUrlRun(runId, true); };
   const back = () => { if (history.state?.bots === "run") history.back(); else { setSel(null); writeUrlRun(null, false); } };

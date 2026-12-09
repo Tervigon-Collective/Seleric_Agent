@@ -16,6 +16,9 @@
 ``POST   /v1/bots/decisions/{id}/reject``         ``{"approver": ...}`` drops an open recommendation for the rest of the day
 ``GET    /v1/bots/decisions?days=3``              the decision ledger: open recommendations (with the run that can approve them),
                                                  taken and dropped changes with their follow-ups, and live campaign budgets
+``GET    /v1/bots/meter?level=campaign|ad``   D-281: Bad / Average / Good by profit per rupee against every Meta campaign (ad)
+``GET|PUT /v1/bots/meter/settings``           its window, cut points and minimum spend (``expected_version``; 409 on conflict)
+``GET    /v1/bots/forecast``                      shared day forecast (forecast_metrics P50 + order-date returns); refresh-on-read 1h TTL
 ``POST   /v1/bots/runs/{run_id}/dismiss``         a person dismisses a run from "Needs you" (``{"undo": true}`` brings it back)
 ``GET    /v1/bots/{id}/activity``                 the right-sidebar timeline
 ``GET    /v1/bots/{id}/proposals``                the bot's proposed ad changes (D-262) + who may approve
@@ -175,6 +178,75 @@ def get_decisions(days: int = 3, _: Principal = Depends(request_principal)) -> d
         return decisions.ledger(conn, days=min(max(days, 1), 14))
 
 
+class MeterSettings(BaseModel):
+    expected_version: int
+    value: dict[str, Any]
+
+
+@router.get("/meter/settings")
+def get_meter_settings(_: Principal = Depends(request_principal)) -> dict[str, Any]:
+    from seleric_swarm.services.bots import peer_meter
+
+    with store.engine().begin() as conn:
+        value, version = peer_meter.settings(conn)
+    return {"value": value, "version": version, "defaults": peer_meter.DEFAULTS}
+
+
+@router.put("/meter/settings")
+def put_meter_settings(body: MeterSettings, who: Principal = Depends(request_principal)) -> dict[str, Any]:
+    from seleric_swarm.services.bots import peer_meter
+
+    try:
+        with store.engine().begin() as conn:
+            value, version = peer_meter.save(conn, body.value, body.expected_version, str(getattr(who, "user_id", "") or ""))
+    except peer_meter.SettingsError as exc:
+        raise HTTPException(status_code=409 if isinstance(exc, peer_meter.Conflict) else 400, detail=str(exc)) from exc
+    return {"value": value, "version": version, "defaults": peer_meter.DEFAULTS}
+
+
+@router.get("/forecast")
+async def get_forecast(
+    brand_id: str = "20",
+    force: bool = False,
+    _: Principal = Depends(request_principal),
+) -> dict[str, Any]:
+    """Shared day forecast: Chronos P50 (+ P10/P90) and order-date estimated returns. Refresh-on-read, 1h TTL."""
+    from seleric_swarm.main import get_runtime
+    from seleric_swarm.services.bots import day_forecast
+
+    try:
+        return await day_forecast.get_or_refresh(get_runtime(), brand_id=brand_id, force=force)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"forecast not available: {type(exc).__name__}: {str(exc)[:200]}",
+        ) from exc
+
+
+@router.get("/meter")
+async def get_meter(level: Literal["campaign", "ad"] = "campaign", _: Principal = Depends(request_principal)) -> dict[str, Any]:
+    """D-281: every Meta campaign (or ad) graded against all of them over the last N complete days.
+
+    Basis (margin, return rate) comes from the shared day forecast store — refreshed on read with a 1h TTL.
+    """
+    from seleric_swarm.main import get_runtime
+    from seleric_swarm.services.bots import day_forecast, peer_meter
+
+    try:
+        await day_forecast.get_or_refresh(get_runtime(), brand_id=day_forecast.DEFAULT_BRAND)
+    except Exception:
+        pass  # meter may still work from a stored row or legacy brief
+    with store.engine().begin() as conn:
+        cfg, version = peer_meter.settings(conn)
+        plan = peer_meter.latest_plan(conn, day_forecast.DEFAULT_BRAND)
+    if not plan or plan.get("margin") is None or plan.get("return_rate") is None:
+        return {"level": level, "status": "no_plan", "settings": cfg, "version": version}
+    try:
+        return await peer_meter.read(level, cfg, version, plan)
+    except Exception as exc:  # the data layer is down or refused: say so, never a made-up grade
+        raise HTTPException(status_code=502, detail=f"meter not available: {type(exc).__name__}: {str(exc)[:200]}") from exc
+
+
 @router.post("/decisions/{decision_id}/reject")
 def reject_decision(decision_id: str, body: Decision, _: Principal = Depends(request_principal)) -> dict[str, Any]:
     """D-278: turn an open recommendation down by name; briefs do not reopen it for the rest of the IST day."""
@@ -291,8 +363,13 @@ def start_run(bot_id: str, body: NewRun, who: Principal = Depends(request_princi
         raise HTTPException(status_code=400, detail="a chat message is required")
     try:
         with store.engine().begin() as conn:
-            if not store.get_bot(conn, bot_id)["enabled"]:
+            bot = store.get_bot(conn, bot_id)
+            if not bot["enabled"]:
                 raise store.BotError("this bot is paused; turn it on first")
+            # A bare Run now repeats the latest schedule (its plan figures, tracking, format and email); without the
+            # schedule the brief has nothing to verify against.
+            if body.kind == "manual" and not body.message.strip() and (trig_id := store.latest_schedule(conn, bot_id)):
+                return schedule.run_now(conn, bot, store.get_trigger(conn, trig_id), who=who.user_id)
             reason = (f"asked by {who.user_id}" if body.kind == "chat"
                       else f"run now by {who.user_id}" + (f": {body.message.strip()}" if body.message.strip() else ""))
             return store.enqueue_run(conn, bot_id, kind=body.kind, reason=reason, query=body.message.strip(),

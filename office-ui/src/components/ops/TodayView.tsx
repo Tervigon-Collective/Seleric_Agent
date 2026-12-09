@@ -12,6 +12,7 @@ import { KIND_LABEL, runLine, stamp } from "../bots/BotsWorkspace";
 import { InfoIcon, MessageIcon } from "../icons";
 import { ApproverPicker, card, FollowUpRow, GroupView, openCampaign, openInBots, Pill, SectionHead } from "../marketing/parts";
 import { collectAnomalies, type Anomaly } from "./anomalies";
+import { ForecastMeter } from "./ForecastMeter";
 import { formatValue } from "./format";
 import { askSeleric, investigate } from "./investigate";
 import { Answers, PlanInputs } from "./PlanPanel";
@@ -50,6 +51,15 @@ function findOne(domains: DomainView[], pred: (text: string) => boolean) {
   return listed(domains).find((row) => pred(named(row)));
 }
 
+/** Prefer order-date twins (metric_id …_order / labelled order date) over hybrid books lines. */
+function findPrefer(domains: DomainView[], preds: Array<(text: string) => boolean>) {
+  for (const pred of preds) {
+    const hit = findOne(domains, pred);
+    if (hit) return hit;
+  }
+  return undefined;
+}
+
 function countOf(domains: DomainView[], status: MetricStatus): number {
   return listed(domains).filter((row) => row.domain.enabled && row.domain.snapshot && row.metric.status === status).length;
 }
@@ -57,8 +67,14 @@ function countOf(domains: DomainView[], status: MetricStatus): number {
 
 /** The sentence under "Where you stand". Only claims a figure the monitor actually returned. */
 export function standLine(domains: DomainView[]): string {
-  const profit = findOne(domains, (text) => text.includes("net profit") && !text.includes("margin"));
-  const sales = findOne(domains, (text) => text.includes("net sales") && !text.includes("profit"));
+  const profit = findPrefer(domains, [
+    (text) => text.includes("net_profit_order") || (text.includes("contribution before ads") && text.includes("order")),
+    (text) => text.includes("net profit") && !text.includes("margin"),
+  ]);
+  const sales = findPrefer(domains, [
+    (text) => text.includes("net sales") && !text.includes("profit") && !text.includes("books"),
+    (text) => text.includes("net_sales") && !text.includes("profit"),
+  ]);
   const spend = findOne(domains, (text) => text.includes("ad spend"));
   const alerts = countOf(domains, "alert");
   const bits: string[] = [];
@@ -205,10 +221,19 @@ function DailyBars({ series, goal, label }: { series: { ts: string; value: numbe
 function OnTrack({ domains, body }: { domains: DomainView[]; body: PlanBody | null }) {
   const critical = useOpenCritical();
   const advice = useAdvice();
-  const sales = findOne(domains, (text) => text.includes("net sales") && !text.includes("profit"));
-  const profit = findOne(domains, (text) => text.includes("net profit") && !text.includes("margin"));
+  const sales = findPrefer(domains, [
+    (text) => text.includes("net sales") && !text.includes("profit") && !text.includes("books"),
+    (text) => text.includes("net_sales") && !text.includes("profit"),
+  ]);
+  const profit = findPrefer(domains, [
+    (text) => text.includes("net_profit_order") || text.includes("contribution before ads"),
+    (text) => text.includes("net profit") && !text.includes("margin"),
+  ]);
   const spend = findOne(domains, (text) => text.includes("ad spend"));
-  const roas = findOne(domains, (text) => text.includes("net roas"));
+  const roas = findPrefer(domains, [
+    (text) => text.includes("mer_order") || (text.includes(" mer") && text.includes("order")),
+    (text) => text.includes("net roas"),
+  ]);
   const goal = body && body.goal.net_sales > 0 ? body.goal.net_sales : null;
   const value = sales?.metric.value ?? null;
   const pct = goal && value != null ? Math.round((value / goal) * 100) : null;
@@ -240,6 +265,7 @@ function OnTrack({ domains, body }: { domains: DomainView[]; body: PlanBody | nu
             {sales.metric.series.length > 1 && <DailyBars series={sales.metric.series} goal={goal} label={sales.metric.label || "Net sales"} />}
           </div>
         )}
+        <ForecastMeter />
         {tiles.length > 0 && (
           <div data-slot="ops-headline" className="grid border-t sm:grid-cols-2 lg:grid-cols-4">
             {tiles.map((t, i) => (

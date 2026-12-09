@@ -51,9 +51,27 @@ def test_cap_opening_and_scenarios():
     assert abs(p["forecast"] - 90_000.0) < 1e-6  # 1,00,000 x (1 − 10%)
     assert abs(p["cap"] - 36_000.0) < 1e-6 and abs(p["opening"] - 28_800.0) < 1e-6 and abs(p["reserve"] - 7_200.0) < 1e-6
     assert abs(p["k"] - 100_000 / 120_000) < 1e-9
+    assert p["forecast_source"] == "sunday_weights"
     blocks = plan.blocks(p, _data(_daily()), DAY, CFG)
     # central / reserve used: 55% x 90,000 − 36,000 = 13,500
     assert "| Central / reserve used | ₹90,000 | ₹36,000 | ₹13,500 |" in blocks["[[PLAN_FORECAST]]"]
+
+
+def test_tool_forecast_metrics_drives_net_and_cap():
+    """Production path: forecast_metrics day P50 is the plan number (not mean)."""
+    tool_fc = {"net": 80_000.0, "p50": 80_000.0, "p10": 60_000.0, "p90": 1_00_000.0,
+               "downside": 60_000.0, "strong": 1_00_000.0, "mae": 20_000.0,
+               "engine": "chronos-2", "source": "forecast_metrics"}
+    p = plan.compute(_data(_daily()), DAY, CFG, tool_fc=tool_fc)
+    assert p["forecast_source"] == "forecast_metrics" and p["forecast_engine"] == "chronos-2"
+    assert abs(p["forecast"] - 80_000.0) < 1e-6  # P50
+    assert abs(p["sales_forecast"] - 80_000.0 / 0.9) < 1e-6  # implied before returns at 10% rate
+    assert abs(p["cap"] - 32_000.0) < 1e-6 and abs(p["opening"] - 25_600.0) < 1e-6
+    assert abs(p["downside"] - 60_000.0) < 1e-6 and abs(p["strong"] - 1_00_000.0) < 1e-6
+    text = plan.blocks(p, _data(_daily()), DAY, CFG)["[[PLAN_FORECAST]]"]
+    assert "Chronos P50" in text and "chronos-2" in text
+    s = plan.summary(p)
+    assert s["forecast"] == s["p50"] == 80_000.0 and s["forecast_source"] == "forecast_metrics"
 
 
 def test_hour_share_reforecast_and_release():
@@ -152,6 +170,53 @@ def test_live_budgets_by_exact_name_only():
              {"name": "TH-487-COMFY", "channel": "meta"}, {"name": "PMax", "channel": "google"},
              {"name": "Unattributed", "channel": "—"}]
     plan.live_budgets(camps, live)
-    assert [c["budget"] for c in camps] == ["₹3,000/day", "₹2,500/day (no active ad)", "not active", "—", "—"]
+    assert [c["budget"] for c in camps] == ["₹3,000", "₹2,500", "not active", "—", "—"]
+    assert [c.get("no_ad") for c in camps[:2]] == [False, True]
     plan.live_budgets(camps, {"meta_campaigns_list": {"rows": None}})
     assert camps[0]["budget"] == "not read"
+
+
+def test_blocks_follow_the_reference_layout():
+    """D-279: page 1 = three tiles; campaigns = 5 columns without Unattributed; pace on page 4."""
+    p = plan.compute(_data(_daily()), DAY, CFG)
+    b = plan.blocks(p, _data(_daily()), DAY, {**CFG, "actions": plan.DEFAULTS["actions"]})
+    assert b["[[PLAN_EXECUTION]]"].splitlines()[0] == "| Central net-sales forecast | Opening spend ceiling | Conditional maximum |"
+    assert "Checkpoint" not in b["[[PLAN_EXECUTION]]"]
+    assert "Back-test day" not in b["[[PLAN_FORECAST]]"] and "Pacing:" in b["[[PLAN_FORECAST]]"]
+    head = next(line for line in b["[[PLAN_CAMPAIGNS]]"].splitlines() if line.startswith("| Campaign"))
+    assert head.count("|") == 5 and "| Unattributed |" not in b["[[PLAN_CAMPAIGNS]]"]
+    many = [{"name": f"C{i}", "channel": "meta", "signal": "Fund first" if i == 0 else "Reduce", "y_spend": float(i),
+             "y_profit": -1.0, "p_profit": -1.0, "y_orders": 3.0, "budget": "₹1", "no_ad": i == 14} for i in range(15)]
+    text = plan._campaigns({**p, "campaigns": many, "actions": plan.DEFAULTS["actions"]}, DAY, 10)
+    rows = [line for line in text.splitlines() if line.startswith("| C") and not line.startswith("| Campaign")]
+    assert rows[0] == "| C0 | −₹1 | −₹1 | First priority. 3 orders yesterday. |"
+    assert rows[1].startswith("| C7 / C8 | −₹1 / −₹1 |") and rows[1].endswith("| Reduce first; keep outside the priority budget. |")
+    assert "| C14 | −₹1 |" in text and "Pause: budget set but no active ad." in text
+    assert "6 smaller campaigns (6 Reduce;" in text and "each is in the email's decision list" in text
+
+
+def test_sku_timing_and_control_recheck():
+    assert plan._sku_action({"recent": [1, 1, 1, 1, 1], "weekdays": [0] * 5}, "Sunday") == "Too few orders to time"
+    assert plan._sku_action({"recent": [10, 9, 3, 3, 4], "weekdays": [2, 6, 1, 1, 0]}, "Sunday") == "Push 11–14"
+    assert plan._sku_action({"recent": [5, 3, 3, 9, 4], "weekdays": [2, 9, 1, 1, 0]}, "Sunday") == "Push 17–20; Sundays lean 11–14"
+    a = {"signal": "Control", "y_profit": -5.0, "y_orders": 1.0}
+    assert plan._action(a, False, "2 p.m.", plan.DEFAULTS["actions"]) == "Control budget. Recheck at 2 p.m."
+    assert plan._action({**a, "no_ad": True}, False, "2 p.m.", plan.DEFAULTS["actions"]).endswith("2 p.m. No active ad.")
+    with __import__("pytest").raises(ValueError, match="actions"):
+        plan.check_config({"actions": {"scale": "x"}})
+
+
+def test_tracking_goes_before_the_outcome_line():
+    from seleric_swarm.services.bots import report
+
+    out = report.with_tracking("Head\n\nOUTCOME: action_needed — x", "| a | b |")
+    assert out.splitlines()[-1] == "OUTCOME: action_needed — x" and "| a | b |" in out
+    assert report.with_tracking("Head", "") == "Head"
+
+
+def test_five_pm_decision_needs_settled_4_to_5_data():
+    # Clock before 5 p.m.: any cut is fine. At/after 5 p.m.: need report cut through 17:00 (settled 4–5 p.m.).
+    assert plan.five_pm_cut_ready(16, now_hour=16, release_hour=17) is True
+    assert plan.five_pm_cut_ready(16, now_hour=17, release_hour=17) is False
+    assert plan.five_pm_cut_ready(17, now_hour=17, release_hour=17) is True
+    assert plan.five_pm_cut_ready(None, now_hour=17, release_hour=17) is False

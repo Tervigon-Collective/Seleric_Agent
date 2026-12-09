@@ -19,6 +19,8 @@ promotion:
   coverage_80_band: [0.70, 0.90]
   min_feature_gain: 0.02
 targets:
+  # date_basis declares intent (order cohort). Live catalogue id net_sales is still hybrid SSOT;
+  # Ops Today / domain health use order_pnl_net_sales (D-282). Chronos target id unchanged.
   net_sales:
     drivers: [ad_spend]
     eligibility:

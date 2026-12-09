@@ -406,6 +406,12 @@ def _has_task(conn: Connection, trigger_id: str | None) -> bool:
         "SELECT COALESCE(config->>'task', '') <> '' FROM bots.triggers WHERE trigger_id = :t"), {"t": trigger_id}).scalar())
 
 
+def latest_schedule(conn: Connection, bot_id: str) -> str | None:
+    """The bot's enabled schedule that fired last: a bare Run now repeats that report (its plan, tracking, format)."""
+    return conn.execute(text("""SELECT trigger_id FROM bots.triggers WHERE bot_id = :b AND kind = 'cron' AND enabled
+                               ORDER BY last_fired_at DESC NULLS LAST, created_at LIMIT 1"""), {"b": bot_id}).scalar()
+
+
 def get_trigger(conn: Connection, trigger_id: str | None) -> dict[str, Any] | None:
     if not trigger_id:
         return None

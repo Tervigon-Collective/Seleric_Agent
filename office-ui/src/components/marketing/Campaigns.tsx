@@ -15,6 +15,8 @@ import { FindingCard } from "../notifications/NotificationCenter";
 import { askSeleric } from "../ops/investigate";
 import { ApproverPicker, card, changeValues, GroupView, openCampaign, PageHeader, Pill, setParam, useParam } from "./parts";
 import { LaunchPage } from "./Launch";
+import { EntityGauge, meterBasis } from "./meter";
+import { useMeterStore } from "../../stores/meter";
 
 /**
  * D-278 Campaigns: every live Meta campaign with what is going on with it (open alerts, a change waiting for approval,
@@ -114,7 +116,9 @@ function CampaignList({ rows }: { rows: CampaignRow[] }) {
     .sort((a, b) => rank(a) - rank(b) || (b.live?.daily_budget ?? 0) - (a.live?.daily_budget ?? 0) || a.name.localeCompare(b.name));
   const checked = rows.find((r) => r.live?.checked_at)?.live?.checked_at;
   const tabs: { v: Filter; label: string }[] = [{ v: "attention", label: "Needs attention" }, { v: "alerts", label: "Has alerts" }, { v: "all", label: "All" }];
-  const cols = "md:grid-cols-[minmax(0,1.4fr)_100px_150px_minmax(0,0.9fr)_minmax(0,1.3fr)]";
+  const cols = "md:grid-cols-[minmax(0,1.25fr)_76px_132px_minmax(0,0.95fr)_minmax(0,0.75fr)_minmax(0,1.1fr)]";
+  const meter = useMeterStore((m) => m.campaign);
+  const graded = new Map((meter?.entities ?? []).map((e) => [squash(e.name), e]));
   return (
     <>
       <PageHeader title="Campaigns" sub="Meta · alerts, bot notes and changes live on each campaign"
@@ -142,8 +146,10 @@ function CampaignList({ rows }: { rows: CampaignRow[] }) {
         </p>
       ) : (
         <div className={cn(card, "overflow-hidden")}>
-          <div className={cn("hidden gap-4 border-b px-[22px] py-2.5 text-xs text-muted-foreground md:grid", cols)}>
-            <span>Campaign</span><span className="text-right">Daily budget</span><span>Waiting for you</span><span>Open alerts</span><span>Latest</span>
+          <div className={cn("hidden gap-3 border-b px-4 py-2 text-[11.5px] text-muted-foreground md:grid", cols)}>
+            <span>Campaign</span><span className="text-right">Daily budget</span>
+            <span title={meter?.entities ? meterBasis(meter) : undefined}>Last {meter?.settings.days ?? ""} days</span>
+            <span>Waiting for you</span><span>Open alerts</span><span>Latest</span>
           </div>
           <ul className="m-0 list-none p-0">
             {shown.map((r) => {
@@ -152,20 +158,22 @@ function CampaignList({ rows }: { rows: CampaignRow[] }) {
               return (
                 <li key={r.name} className="border-t first:border-t-0">
                   <Button variant="ghost" onClick={() => openCampaign(r.name)}
-                    className={cn("grid h-auto w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-2 rounded-none px-[22px] py-3.5 text-left font-normal whitespace-normal max-md:px-4", cols)}>
-                    <span className="flex min-w-0 items-center gap-2.5 text-[14px] font-semibold">
+                    className={cn("grid h-auto w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1.5 rounded-none px-4 py-2 text-left font-normal whitespace-normal", cols)}>
+                    <span className="flex min-w-0 items-center gap-2 text-[13px] font-medium">
                       <span aria-hidden className={cn("size-1.5 shrink-0 rounded-full", sev ? SEV_DOT[sev] : "bg-transparent")} />
                       <span className="wrap-anywhere">{r.name}</span>
                       {r.live && r.live.status !== "ACTIVE" && <span className="text-xs font-normal text-muted-foreground">{r.live.status?.toLowerCase().replaceAll("_", " ")}</span>}
                     </span>
-                    <span className="text-right text-[14px] tabular-nums">{r.live?.daily_budget != null ? inr(r.live.daily_budget) : "—"}</span>
-                    <span className="flex flex-wrap gap-1.5 max-md:col-span-2">
-                      {r.decide?.options.map((o, i) => <WaitingPill key={i} o={o} />)}
+                    <span className="text-right text-[13px] tabular-nums">{r.live?.daily_budget != null ? inr(r.live.daily_budget) : "—"}</span>
+                    <span className="max-md:col-span-2">{meter?.entities && (graded.get(squash(r.name))
+                      ? <EntityGauge e={graded.get(squash(r.name))!} m={meter} size="xs" /> : <span className="text-[11.5px] text-muted-foreground">No spend in the window</span>)}</span>
+                    <span className="flex flex-wrap gap-1 max-md:col-span-2">
+                      {r.decide && <WaitingPill o={r.decide.options[0]} />}
                       {(r.decide?.options.length ?? 0) > 1 && <Pill tone="amber">Bots disagree</Pill>}
                     </span>
                     <span className="max-md:col-span-2"><SeverityPills alerts={r.alerts} /></span>
-                    <span className="min-w-0 text-[12.5px] max-md:col-span-2">
-                      {last && <><span className="block truncate">{last.text}</span><span className="text-muted-foreground tabular-nums">{stamp(last.at)}</span></>}
+                    <span className="flex min-w-0 gap-1.5 text-[12px] max-md:col-span-2">
+                      {last && <><span className="truncate">{last.text}</span><span className="shrink-0 text-muted-foreground tabular-nums">{stamp(last.at)}</span></>}
                     </span>
                   </Button>
                 </li>
@@ -274,6 +282,7 @@ function CampaignDetail({ row }: { row: CampaignRow }) {
               <div className="flex flex-wrap justify-end gap-2"><ApproverPicker botId={row.decide!.options[0].botId} /></div>
             </section>
           )}
+          <CampaignAds name={row.name} />
           <section aria-label="Open alerts">
             <h2 className="m-0 mb-3 text-[15px] font-semibold">Open alerts <span className="font-medium text-muted-foreground tabular-nums">{row.alerts.length}</span></h2>
             {row.alerts.length === 0 ? <p className={cn(card, "m-0 px-4 py-3.5 text-[13.5px] text-muted-foreground")}>No open alert on this campaign.</p>
@@ -285,6 +294,32 @@ function CampaignDetail({ row }: { row: CampaignRow }) {
   );
 }
 
+/** D-281: the campaign's ads, each graded against every Meta ad over the same window. */
+function CampaignAds({ name }: { name: string }) {
+  const m = useMeterStore((s) => s.ad);
+  useEffect(() => { void useMeterStore.getState().load("ad"); }, []);
+  const ads = (m?.entities ?? []).filter((e) => squash(e.campaign) === squash(name));
+  if (!m?.entities) return null;
+  return (
+    <section aria-label="Ads">
+      <h2 className="m-0 mb-1 text-[15px] font-semibold">Ads <span className="font-medium text-muted-foreground tabular-nums">{ads.length}</span></h2>
+      <p className="m-0 mb-3 text-[12px] text-muted-foreground">Bad, average and good = {meterBasis(m)}.</p>
+      {ads.length === 0 ? <p className={cn(card, "m-0 px-4 py-3.5 text-[13.5px] text-muted-foreground")}>No ad spent in the window.</p> : (
+        <ul className={cn(card, "m-0 list-none overflow-hidden p-0")}>
+          {ads.map((e) => (
+            <li key={e.id} className="grid grid-cols-[minmax(0,1fr)_164px] items-center gap-3 border-t px-4 py-3 first:border-t-0">
+              <span className="min-w-0"><span className="block truncate text-[13.5px] font-medium" title={`${e.name} · ad ${e.id}`}>{e.name}</span>
+                <span className="block text-[12px] text-muted-foreground tabular-nums">{inr(e.spend)} spent</span>
+                {ads.filter((x) => x.name === e.name).length > 1 && <span className="block text-[12px] whitespace-nowrap text-muted-foreground tabular-nums">ad …{e.id.slice(-6)}</span>}</span>
+              <EntityGauge e={e} m={m} />
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
 export function CampaignsPage() {
   const rows = useCampaignRows();
   const open = useParam("campaign");
@@ -292,6 +327,7 @@ export function CampaignsPage() {
   const ledger = useLedgerStore((s) => s.ledger);
   // Launch needs the bots that can file changes; the list carries their run tools once loaded.
   useEffect(() => { if (!useBotsStore.getState().bots.length) void useBotsStore.getState().loadList(false); }, []);
+  useEffect(() => { void useMeterStore.getState().load("campaign"); }, []);
   if (launch) return <LaunchPage />;
   const row = open ? rows.find((r) => squash(r.name) === squash(open)) : undefined;
   if (open && row) return <CampaignDetail row={row} />;
