@@ -36,6 +36,14 @@ export const useLedgerStore = create<LedgerStore>((set) => ({
 /** Letters and digits only: how campaign names from alerts, briefs and Meta are matched. */
 export const squash = (s: string) => [...s.toLowerCase()].filter((c) => (c >= "a" && c <= "z") || (c >= "0" && c <= "9")).join("");
 
+/** True when the campaign can spend: prefer D-274 ``delivering``; fall back to ACTIVE only when delivering is unknown. */
+export function isDelivering(c: Pick<LiveCampaign, "status" | "delivering"> | null | undefined): boolean {
+  if (!c) return false;
+  if (c.delivering === false) return false;
+  if (c.delivering === true) return true;
+  return c.status === "ACTIVE";
+}
+
 /** A change the named approver can run on Meta from here: open, from a run Seleric can still approve, a budget or status. */
 export function approvable(d: LedgerDecision): boolean {
   if (d.state !== "recommended" || !d.source) return false;

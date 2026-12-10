@@ -6,7 +6,7 @@ import type { LedgerDecision, LiveCampaign } from "../../api/bots";
 import type { NotificationItem, Severity } from "../../api/notifications";
 import { useBotsStore } from "../../stores/bots";
 import { alertCampaign, type DecideGroup, type DecideOption, useDecideGroups } from "../../stores/decisions";
-import { squash, splitLead, useLedgerStore } from "../../stores/ledger";
+import { squash, splitLead, useLedgerStore, isDelivering } from "../../stores/ledger";
 import { useNotificationsStore } from "../../stores/notifications";
 import { useShellStore } from "../../stores/shell";
 import { inr, stamp } from "../bots/BotsWorkspace";
@@ -105,7 +105,7 @@ type Filter = "attention" | "alerts" | "all";
 function CampaignList({ rows }: { rows: CampaignRow[] }) {
   const [filter, setFilter] = useState<Filter>("attention");
   const [query, setQuery] = useState("");
-  const live = rows.filter((r) => r.live?.status === "ACTIVE" || waits(r) || r.alerts.length);
+  const live = rows.filter((r) => isDelivering(r.live) || waits(r) || r.alerts.length);
   const sets: Record<Filter, CampaignRow[]> = {
     attention: live.filter((r) => waits(r) || worst(r) === "critical"),
     alerts: live.filter((r) => r.alerts.length > 0),
@@ -162,7 +162,11 @@ function CampaignList({ rows }: { rows: CampaignRow[] }) {
                     <span className="flex min-w-0 items-center gap-2 text-[13px] font-medium">
                       <span aria-hidden className={cn("size-1.5 shrink-0 rounded-full", sev ? SEV_DOT[sev] : "bg-transparent")} />
                       <span className="wrap-anywhere">{r.name}</span>
-                      {r.live && r.live.status !== "ACTIVE" && <span className="text-xs font-normal text-muted-foreground">{r.live.status?.toLowerCase().replaceAll("_", " ")}</span>}
+                      {r.live && !isDelivering(r.live) && (
+                        <span className="text-xs font-normal text-muted-foreground">
+                          {r.live.delivering === false ? "not delivering" : (r.live.status?.toLowerCase().replaceAll("_", " ") || "off")}
+                        </span>
+                      )}
                     </span>
                     <span className="text-right text-[13px] tabular-nums">{r.live?.daily_budget != null ? inr(r.live.daily_budget) : "—"}</span>
                     <span className="max-md:col-span-2">{meter?.entities && (graded.get(squash(r.name))
@@ -265,7 +269,9 @@ function CampaignDetail({ row }: { row: CampaignRow }) {
       <PageHeader title={row.name} crumb={{ label: "Campaigns", onClick: () => setParam("campaign", null) }}
         sub={<>
           <span>Meta campaign{live?.daily_budget != null ? ` · daily budget ${inr(live.daily_budget)}` : ""}</span>
-          {live?.status && live.status !== "ACTIVE" && <Pill tone="muted">{live.status.toLowerCase().replaceAll("_", " ")}</Pill>}
+          {live && !isDelivering(live) && (
+            <Pill tone="muted">{live.delivering === false ? "not delivering" : (live.status?.toLowerCase().replaceAll("_", " ") || "off")}</Pill>
+          )}
           {live?.checked_at && <span className="tabular-nums">· read {stamp(live.checked_at)}</span>}
         </>}
         actions={<Button className="bg-foreground text-background hover:bg-foreground/85" onClick={() => void askSeleric(row.name, `How is the Meta campaign ${row.name} doing today against its usual, and what should I do about it? Show the evidence.`)}><MessageIcon />Ask about this campaign</Button>} />

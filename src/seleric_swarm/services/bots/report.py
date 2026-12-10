@@ -137,11 +137,19 @@ def decision_list(answer: str) -> list[dict[str, Any]] | None:
             break
         parts = [x.strip() for x in line[2:].replace(" – ", " — ").split(" — ")]
         word = parts[1].split()[0].casefold().strip("(:,.") if len(parts) > 1 and parts[1] else ""
+        action = word if word in ACTIONS else "other"
         value = parts[2] if len(parts) > 2 else ""
         left, _, right = value.partition("→")
-        out.append({"entity": parts[0], "action": word if word in ACTIONS else "other",
-                    "field": "daily budget" if "budget" in value else "", "current": _rupees(left),
-                    "proposed": _rupees(right) if right else None, "condition": "",
+        # pause/resume are status changes (D-274); never record them as daily-budget moves.
+        if action in ("pause", "resume"):
+            field, proposed = "status", ("PAUSED" if action == "pause" else "ACTIVE")
+            current = _rupees(left)  # live budget kept for context when the line still quotes it
+        else:
+            field = "daily budget" if "budget" in value.casefold() else ""
+            proposed = _rupees(right) if right else None
+            current = _rupees(left)
+        out.append({"entity": parts[0], "action": action, "field": field, "current": current,
+                    "proposed": proposed, "condition": "",
                     "reason": " — ".join(parts[3:]) or parts[1]})  # D-280: the why after the budget, else the action
     return out if inside else None
 

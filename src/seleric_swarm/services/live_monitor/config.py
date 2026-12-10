@@ -83,6 +83,10 @@ class TenantActions(_Strict):
     min_daily_budget_minor: int = Field(default=10000, ge=100, le=100_000_000)
     # A person approves every change; these bound what Seleric will file for approval at all (D-274).
     min_hours_between_changes: int = Field(default=3, ge=0, le=72)
+    # Auto-apply only (bot limit auto_apply=1): each hourly source must reach within this many minutes of now, or the
+    # change waits for a person. Every source listed must answer. Commerce is looser: orders are sparse, so its latest
+    # order can be an hour old on a healthy pipeline.
+    max_data_age_minutes: dict[str, int] = Field(default_factory=lambda: {"commerce": 180, "paid_media_hourly": 120, "web_sessions": 120})
 
 
 class Tenant(_Strict):

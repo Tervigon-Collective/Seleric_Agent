@@ -204,17 +204,21 @@ def put_meter_settings(body: MeterSettings, who: Principal = Depends(request_pri
 
 
 @router.get("/meter")
-async def get_meter(level: Literal["campaign", "ad"] = "campaign", _: Principal = Depends(request_principal)) -> dict[str, Any]:
+async def get_meter(level: Literal["campaign", "ad"] = "campaign", brand_id: str = "20",
+                    _: Principal = Depends(request_principal)) -> dict[str, Any]:
     """D-281: every Meta campaign (or ad) graded against all of them over the last N complete days."""
     from seleric_swarm.services.bots import peer_meter
 
+    brand = str(brand_id or "20")
     with store.engine().begin() as conn:
         cfg, version = peer_meter.settings(conn)
-        plan = peer_meter.latest_plan(conn)
+        plan = peer_meter.latest_plan(conn, brand)
     if not plan or plan.get("margin") is None or plan.get("return_rate") is None:
-        return {"level": level, "status": "no_plan", "settings": cfg, "version": version}
+        return {"level": level, "status": "no_plan", "settings": cfg, "version": version, "brand_id": brand}
     try:
-        return await peer_meter.read(level, cfg, version, plan)
+        out = await peer_meter.read(level, cfg, version, plan)
+        out["brand_id"] = brand
+        return out
     except Exception as exc:  # the data layer is down or refused: say so, never a made-up grade
         raise HTTPException(status_code=502, detail=f"meter not available: {type(exc).__name__}: {str(exc)[:200]}") from exc
 

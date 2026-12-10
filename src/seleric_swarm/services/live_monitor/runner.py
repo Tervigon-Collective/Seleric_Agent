@@ -156,10 +156,16 @@ def finding_row(f: Finding, old_diag: dict[str, Any] | None) -> dict[str, Any]:
 
 
 def frozen_rules(snap: Snapshot) -> set[str]:
-    """A missing metric window would read as 'no problem' and resolve real findings; freeze performance rules then."""
+    """A missing metric window would read as 'no problem' and resolve real findings; freeze performance rules then.
+
+    Structure levels served from differently aged caches also freeze performance (deliverability may be wrong).
+    """
     account = snap.account()
     missing = set(WINDOWS) - set(account.metrics if account else {})
-    return {rid for rid, r in RULES.items() if r.tier == "performance"} if missing else set()
+    skew = any("structure levels" in e for e in (snap.partial_errors or []))
+    if missing or skew:
+        return {rid for rid, r in RULES.items() if r.tier == "performance"}
+    return set()
 
 
 def pulse(snap: Snapshot, ctx: RuleContext) -> dict[str, Any]:

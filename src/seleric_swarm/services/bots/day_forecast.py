@@ -20,7 +20,6 @@ from seleric_swarm.services.bots import plan, store
 IST = ZoneInfo("Asia/Kolkata")
 TTL_S = 3600
 DEFAULT_BRAND = "20"
-SETTLED_DAYS = [31, 60]
 _log = logging.getLogger("seleric.bots.day_forecast")
 
 
@@ -87,24 +86,28 @@ def is_fresh(row: dict[str, Any] | None, *, ttl_s: int = TTL_S) -> bool:
 
 
 def public(row: dict[str, Any]) -> dict[str, Any]:
-    """API / UI shape."""
+    """API / UI shape. Marketing leads on gross; ``p50`` stays Chronos net for CE (gross − returns)."""
     age = _age_s(row.get("computed_at"))
     computed = row.get("computed_at")
     if hasattr(computed, "isoformat"):
         computed = computed.isoformat()
     day = row["day"]
+    net = float(row["p50"])
+    sales_br = float(row["sales_before_returns"]) if row.get("sales_before_returns") is not None else None
     return {
         "brand_id": str(row["brand_id"]),
         "day": day.isoformat() if hasattr(day, "isoformat") else str(day),
-        "p50": float(row["p50"]),
-        "forecast": float(row["p50"]),  # alias: On track headline
+        "p50": net,  # Chronos net = forecasted gross − forecasted returns (CE spend basis)
+        "forecast": net,
+        "net_sales": net,
         "p10": float(row["p10"]) if row.get("p10") is not None else None,
         "p90": float(row["p90"]) if row.get("p90") is not None else None,
         "downside": float(row["p10"]) if row.get("p10") is not None else None,
         "strong": float(row["p90"]) if row.get("p90") is not None else None,
         "return_rate": float(row["return_rate"]) if row.get("return_rate") is not None else None,
         "estimated_returns": float(row["estimated_returns"]) if row.get("estimated_returns") is not None else None,
-        "sales_before_returns": float(row["sales_before_returns"]) if row.get("sales_before_returns") is not None else None,
+        "sales_before_returns": sales_br,  # gross for performance marketing
+        "gross_sales": sales_br,
         "margin": float(row["margin"]) if row.get("margin") is not None else None,
         "engine": row.get("engine"),
         "model_id": row.get("model_id"),
@@ -118,11 +121,11 @@ def public(row: dict[str, Any]) -> dict[str, Any]:
 
 
 def as_tool_fc(row: dict[str, Any]) -> dict[str, Any]:
-    """Shape plan.compute expects as ``tool_fc``."""
+    """Shape plan.compute expects as ``tool_fc`` (gross + returns → net for the spend cap)."""
     p50 = float(row["p50"])
     p10 = float(row["p10"]) if row.get("p10") is not None else p50
     p90 = float(row["p90"]) if row.get("p90") is not None else p50
-    return {
+    out: dict[str, Any] = {
         "net": p50,
         "p50": p50,
         "p10": p10,
@@ -134,6 +137,13 @@ def as_tool_fc(row: dict[str, Any]) -> dict[str, Any]:
         "model_id": row.get("model_id"),
         "source": "forecast_metrics",
     }
+    if row.get("sales_before_returns") is not None:
+        out["sales_before_returns"] = float(row["sales_before_returns"])
+    if row.get("estimated_returns") is not None:
+        out["estimated_returns"] = float(row["estimated_returns"])
+    if row.get("return_rate") is not None:
+        out["return_rate"] = float(row["return_rate"])
+    return out
 
 
 def meter_basis(row: dict[str, Any]) -> dict[str, Any] | None:
@@ -154,10 +164,14 @@ def meter_basis(row: dict[str, Any]) -> dict[str, Any] | None:
     }
 
 
-async def _settled_basis(mcp: Any, brand_id: str, day: date) -> tuple[float | None, float | None, dict[str, Any]]:
-    """Order-date return rate + contribution margin (same window as the CE plan)."""
-    s_lo = day - timedelta(days=SETTLED_DAYS[1])
-    s_hi = day - timedelta(days=SETTLED_DAYS[0])
+async def _settled_basis(mcp: Any, brand_id: str, day: date,
+                         settled_days: list[int] | None = None,
+                         sales_platform: str | None = None) -> tuple[float | None, float | None, dict[str, Any]]:
+    """Order-date return rate + contribution margin (same window / platform as the CE plan defaults)."""
+    sd = list(settled_days or plan.DEFAULTS["settled_days"])
+    scope = sales_platform or plan.DEFAULTS["sales_platform"]
+    s_lo = day - timedelta(days=sd[1])
+    s_hi = day - timedelta(days=sd[0])
     settled_pnl, settled_ret = await __import__("asyncio").gather(
         plan._query(mcp, brand_id, ["gross_sales", "discounts", "cancels", "net_sales", "contribution_before_ads"],
                     s_lo, s_hi, "month", dims=["sales_platform"]),
@@ -167,7 +181,7 @@ async def _settled_basis(mcp: Any, brand_id: str, day: date) -> tuple[float | No
     settled = {
         "from": s_lo.isoformat(),
         "to": s_hi.isoformat(),
-        "shopify": plan._sum_rows([r for r in settled_pnl if r.get("sales_platform") == plan.SCOPE], keys),
+        scope: plan._sum_rows([r for r in settled_pnl if r.get("sales_platform") == scope], keys),
         **plan._sum_rows(settled_ret, ["return_revenue", "rto_revenue"]),
     }
     rate, margin = plan.settled_rates(settled)
@@ -175,15 +189,19 @@ async def _settled_basis(mcp: Any, brand_id: str, day: date) -> tuple[float | No
 
 
 async def compute(runtime: Any, brand_id: str, day: date) -> dict[str, Any]:
-    """Call forecast_metrics for today's net_sales P50 and attach order-date return basis."""
+    """Chronos net_sales P50 + settled return rate → gross, expected returns, net (= gross − returns).
+
+    Chronos is still trained on ``net_sales`` (validated bundle). Gross is implied at the settled
+    order-date return rate so marketing can pace on gross and CE can cap on net = gross − returns.
+    """
     chronos = (getattr(getattr(runtime, "settings", None), "chronos_base_url", "") or "").strip() or None
     deps = await plan.deps_for_forecast(runtime, str(brand_id), mission_id=f"day-forecast-{brand_id}-{day.isoformat()}")
     fc = await plan.tool_forecast_net_sales(deps, day, chronos_url=chronos)
     rate, margin, settled = await _settled_basis(runtime.mcp, str(brand_id), day)
-    p50 = float(fc["p50"])
+    p50 = float(fc["p50"])  # net
     keep = (1.0 - rate) if rate is not None and rate < 1 else None
-    sales_br = (p50 / keep) if keep and keep > 0 else None
-    estimated_returns = (sales_br - p50) if sales_br is not None else None
+    sales_br = (p50 / keep) if keep and keep > 0 else None  # forecasted gross
+    estimated_returns = (sales_br - p50) if sales_br is not None else None  # forecasted returns
     return {
         "brand_id": str(brand_id),
         "day": day,

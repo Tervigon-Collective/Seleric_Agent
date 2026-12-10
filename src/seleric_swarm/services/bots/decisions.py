@@ -43,8 +43,11 @@ def _num(v: Any) -> float | None:
 def kind_of(p: dict[str, Any]) -> str | None:
     """The kind of change a report proposal asks for, or None when it changes nothing on one campaign."""
     field = " ".join(str(p.get("field") or "").casefold().split())
+    action = str(p.get("action") or "").casefold().strip()
     cur, new = _num(p.get("current")), _num(p.get("proposed"))
-    if field == "status":
+    if field == "status" or action in ("pause", "resume"):
+        if action in ("pause", "resume"):
+            return action
         status = str(p.get("proposed") or "").upper()
         return "pause" if status == "PAUSED" else "resume" if status == "ACTIVE" else None
     if "budget" in field and new is not None:
@@ -181,10 +184,16 @@ def taken(conn: Connection, *, brand_id: int, key: str, name: str, change: str, 
 
 
 def observe(conn: Connection, *, brand_id: int, tool: str, before: dict[str, Any], after: dict[str, Any],
-            names: dict[str, str], now: datetime | None = None) -> int:
-    """A watch saw the account change: record each budget move, launch, pause or restart as a taken decision."""
+            names: dict[str, str], now: datetime | None = None,
+            known: dict[str, str] | None = None) -> int:
+    """A watch saw the account change: record each budget move, launch, pause or restart as a taken decision.
+
+    ``known`` = names remembered before this check (paused campaigns stay listed). A key that returns to ACTIVE
+    after being known is a resume; a brand-new key is a launch.
+    """
     now = now or datetime.now(UTC)
     seen = f"seen on Meta by the {_hm(now)} IST check"
+    prior = known if known is not None else {}
     if tool == live_state.ADS:  # the ads read names ads; the decision names the campaign
         names = (live_state.latest(conn, brand_id).get(live_state.CAMPAIGNS) or {}).get("names") or {}
     found: list[tuple[str, str, float | None, float | None, str]] = []  # key, change, before, after, line
@@ -193,8 +202,10 @@ def observe(conn: Connection, *, brand_id: int, tool: str, before: dict[str, Any
         for key in set(before) | set(after):
             b, a = before.get(key), after.get(key)
             if b is None:
-                found.append((key, "launch", None, _num((a or {}).get("daily_budget")),
-                              f"**Live**: now active with {_rs(_num(a.get('daily_budget')) or 0)} a day, new or switched back on ({seen})."))
+                change = "resume" if key in prior else "launch"
+                how = "switched back on" if change == "resume" else "new"
+                found.append((key, change, None, _num((a or {}).get("daily_budget")),
+                              f"**Live**: now active with {_rs(_num(a.get('daily_budget')) or 0)} a day, {how} ({seen})."))
             elif a is None:
                 found.append((key, "pause", _num(b.get("daily_budget")), None,
                               f"**Paused** or switched off on Meta ({seen})."))
@@ -329,10 +340,13 @@ async def measure(mcp: Any, d: dict[str, Any], account: str, now: datetime | Non
     try:
         want = tracking._norm(d["campaign_name"])
         for r in await tracking._cube_hourly(mcp, ["total_sales", "payment_orders"], since, until,
-                                             ["campaign_name", "ad_platform"]):
+                                             ["campaign_name", "ad_platform"], brand_id=d["brand_id"]):
             when = tracking._hour_key(r["order_created_at.hour"])
+            # Watermark: any platform (Meta-only would mark hours done while organic is still landing).
             if tracking._f(r.get("payment_orders")) > 0:
                 newest = max(newest or when, when)
+            if str(r.get("ad_platform") or "").casefold() != "meta":
+                continue
             if want and tracking._norm(r.get("campaign_name") or "") == want:
                 add(when, sales=tracking._f(r.get("total_sales")), orders=tracking._f(r.get("payment_orders")))
     except Exception as exc:  # orders unread: say pending rather than zero
@@ -415,7 +429,7 @@ def ledger(conn: Connection, days: int = 3, now: datetime | None = None) -> dict
             for key, row in (read.get("rows") or {}).items():
                 campaigns[key] = {"key": key, "name": (read.get("names") or {}).get(key, ""), "brand_id": d["brand_id"],
                                   "daily_budget": _num(row.get("daily_budget")), "status": row.get("effective_status"),
-                                  "checked_at": read.get("checked_at")}
+                                  "delivering": row.get("delivering"), "checked_at": read.get("checked_at")}
         names = (live.get(live_state.CAMPAIGNS) or {}).get("names") or {}
         item = {k: d[k] for k in ("decision_id", "brand_id", "campaign_key", "campaign_name", "change", "state",
                                   "taken_by", "thread_id", "events", "recommended_by")}
@@ -435,5 +449,5 @@ def ledger(conn: Connection, days: int = 3, now: datetime | None = None) -> dict
             for key, row in (read.get("rows") or {}).items():
                 campaigns[key] = {"key": key, "name": (read.get("names") or {}).get(key, ""), "brand_id": bid,
                                   "daily_budget": _num(row.get("daily_budget")), "status": row.get("effective_status"),
-                                  "checked_at": read.get("checked_at")}
+                                  "delivering": row.get("delivering"), "checked_at": read.get("checked_at")}
     return {"decisions": out, "campaigns": list(campaigns.values()), "server_time": now.isoformat()}

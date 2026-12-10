@@ -23,13 +23,16 @@ def test_public_and_tool_fc_use_p50():
         "payload": {},
     }
     pub = day_forecast.public(row)
-    assert pub["p50"] == pub["forecast"] == 80_000.0
+    assert pub["p50"] == pub["forecast"] == pub["net_sales"] == 80_000.0
+    assert pub["gross_sales"] == pub["sales_before_returns"] == 80_000.0 / 0.9
     assert pub["downside"] == 50_000.0 and pub["strong"] == 1_10_000.0
     assert pub["fresh"] is True and pub["ttl_s"] == day_forecast.TTL_S
     assert abs(pub["estimated_returns"] - (80_000.0 / 0.9 - 80_000.0)) < 1e-6
 
     fc = day_forecast.as_tool_fc(row)
     assert fc["p50"] == fc["net"] == 80_000.0
+    assert abs(fc["sales_before_returns"] - 80_000.0 / 0.9) < 1e-6
+    assert abs(fc["estimated_returns"] - (80_000.0 / 0.9 - 80_000.0)) < 1e-6
     assert fc["source"] == "forecast_metrics"
 
     basis = day_forecast.meter_basis(row)

@@ -249,11 +249,11 @@ async def _meta_hourly(mcp: Any, account: str, since: str, until: str, ids: list
 
 
 async def _cube_hourly(mcp: Any, measures: list[str], since: str, until: str, dims: list[str] | None = None,
-                       filters: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+                       filters: list[dict[str, Any]] | None = None, *, brand_id: str | int) -> list[dict[str, Any]]:
     from seleric_swarm.agent.mcp_toolset import _execute
 
     args: dict[str, Any] = {"measures": measures, "time_range": {"start": since, "end": until}, "granularity": "hour",
-                            "brand_id": "20"}
+                            "brand_id": str(brand_id)}
     args |= {k: v for k, v in (("dimensions", dims), ("filters", filters)) if v}
     payload, err = await _execute(mcp, "metrics_query", args)
     if err or not isinstance(payload, dict) or not isinstance(payload.get("rows"), list):
@@ -289,7 +289,7 @@ def _changed_keys(before: dict[str, Any] | None, after: dict[str, Any] | None) -
 
 
 async def impact(mcp: Any, prev: dict[str, Any] | None, live: dict[str, Any], account: str,
-                 now: datetime | None = None) -> tuple[str, dict[str, Any]]:
+                 now: datetime | None = None, *, brand_id: str | int) -> tuple[str, dict[str, Any]]:
     """PDF-ready markdown impact block (Meta only) for the previous brief's decisions and every live change since,
     plus its data. A failed Meta read raises: the caller writes 'Impact not measured' rather than zeros."""
     if prev is None:
@@ -327,12 +327,13 @@ async def impact(mcp: Any, prev: dict[str, Any] | None, live: dict[str, Any], ac
             add(entity or f"id={r['campaign_id']}", when, spend=_f(r.get("spend")),
                 impressions=_f(r.get("impressions")), clicks=_f(r.get("clicks")))
     sales_ok, notes = True, []
-    # Orders load in late batches. The newest order seen today (any platform) is the watermark: only hours before its
-    # hour are complete. shortcut: a true lull also reads pending; use a load timestamp once the MCP exposes one.
+    # Orders load in late batches. Watermark = newest order hour today across *all* platforms (Meta-only would mark
+    # hours complete while Shopify organic is still landing). Series values stay Meta-attributed.
     newest = -1
     by_name = {_norm(names[k]): k for k in keys}
     try:
-        for r in await _cube_hourly(mcp, ["total_sales", "payment_orders"], since, until, ["campaign_name", "ad_platform"]):
+        for r in await _cube_hourly(mcp, ["total_sales", "payment_orders"], since, until,
+                                    ["campaign_name", "ad_platform"], brand_id=brand_id):
             when = _hour_key(r["order_created_at.hour"])
             if when[0] == until and _f(r.get("payment_orders")) > 0:
                 newest = max(newest, when[1])
@@ -370,8 +371,10 @@ async def impact(mcp: Any, prev: dict[str, Any] | None, live: dict[str, Any], ac
         start = start_default
         if key in changed and (meta_now.get("times") or {}).get(key):
             try:
-                start = max(start_default - timedelta(hours=3),
-                            datetime.strptime(meta_now["times"][key], "%Y-%m-%dT%H:%M:%S%z"))
+                # Never start before the previous brief (that pulled in up to 3h of pre-decision spend). If Meta's
+                # updated_time is after the brief, measure from the change; otherwise from the brief.
+                when = datetime.strptime(meta_now["times"][key], "%Y-%m-%dT%H:%M:%S%z")
+                start = max(start_default, when)
             except ValueError:
                 pass
         one(key, names.get(key) or key, changed.get(key, "none"), picked[key], start)
@@ -472,24 +475,45 @@ def decisions(prev: dict[str, Any] | None, live: dict[str, Any]) -> str:
     names = {**(snap_then.get("names") or {}), **(snap_now.get("names") or {})}
     changed = _changed_keys(snap_then, snap_now) if rows_then is not None and rows_now is not None else {}
     table, seen, counts = [], set(), {s: 0 for s in STATUSES}
+
+    def _account_status(action: str) -> tuple[str, str]:
+        """Account-level Meta spend call: judge by whether any campaign still delivers (not a single campaign row)."""
+        if rows_then is None or rows_now is None:
+            return "Cannot verify", "snapshot not read"
+        then_on = any(_delivering(r) for r in rows_then.values())
+        now_on = any(_delivering(r) for r in rows_now.values())
+        n_then = sum(1 for r in rows_then.values() if _delivering(r))
+        n_now = sum(1 for r in rows_now.values() if _delivering(r))
+        live_change = (f"delivering campaigns {n_then}→{n_now}" if n_then != n_now else
+                       f"still {n_now} delivering" if now_on else "no campaigns delivering")
+        if action == "pause":
+            return ("Implemented" if not now_on else "Not implemented"), live_change
+        if action == "resume":
+            return ("Implemented" if now_on else "Not implemented"), live_change
+        if action in ("keep", "watch"):
+            return ("Hold kept" if then_on == now_on else "Overtaken"), live_change
+        return "Cannot verify", live_change
+
     for d in rep.get("proposals") or []:
         entity = str(d.get("entity") or "")
-        if _norm(entity).startswith("account"):
-            continue  # the account call is read on the "All Meta campaigns" impact row
         action, cur, prop = _action(d), d.get("current"), d.get("proposed")
         rec = action + (f" {_rs(_f(cur))}→{_rs(_f(prop))}" if cur is not None and prop is not None else
                         f" to {_rs(_f(prop))}" if prop is not None else "")
-        key = matched(entity, names)
-        if rows_then is None or rows_now is None:
-            status, live_change = "Cannot verify", "snapshot not read"
-        elif key is None:
-            status, live_change = "Cannot verify", "no single Meta campaign by this name"
+        if _norm(entity).startswith("account"):
+            status, live_change = _account_status(action)
+            key = None
         else:
-            seen.add(key)
-            then_row, now_row = rows_then.get(key), rows_now.get(key)
-            status = status_of(action, then_row, now_row,
-                               None if prop is None else _f(prop), None if cur is None else _f(cur))
-            live_change = _live_label(then_row, now_row, changed.get(key))
+            key = matched(entity, names)
+            if rows_then is None or rows_now is None:
+                status, live_change = "Cannot verify", "snapshot not read"
+            elif key is None:
+                status, live_change = "Cannot verify", "no single Meta campaign by this name"
+            else:
+                seen.add(key)
+                then_row, now_row = rows_then.get(key), rows_now.get(key)
+                status = status_of(action, then_row, now_row,
+                                   None if prop is None else _f(prop), None if cur is None else _f(cur))
+                live_change = _live_label(then_row, now_row, changed.get(key))
         counts[status] += 1
         label = ((names.get(key) if key else None) or entity).replace("|", "/")  # a '|' would split the cell
         table.append(f"| {label} | {rec} | {live_change} | {status} |")

@@ -40,6 +40,10 @@ _INSIGHT_FIELDS = ["ad_id", "adset_id", "campaign_id", "spend", "impressions", "
                    "inline_link_clicks", "actions", "action_values"]
 # How long a window's insights stay fresh before the next tick refetches them.
 WINDOW_TTL_S = {"3d": 3600, "7d": 3600, "prev7d": 86400}
+# Past this age a failed refresh must not serve the cached window (would freeze rules on ancient zeros).
+WINDOW_STALE_MAX_S = 6 * 3600
+# Structure levels (campaign/adset/ad) farther apart than this must not mix into one deliverability tree.
+STRUCTURE_SKEW_S = 15 * 60
 _LEVEL_TOOL = {"campaign": "campaigns", "adset": "adsets", "ad": "ads"}
 
 
@@ -189,18 +193,21 @@ class MetaAdapter:
         args = {"object_id": tenant.account_id, "brand_id": str(tenant.brand_id), "fields": kw.pop("fields", _INSIGHT_FIELDS), **kw}
         return await self.client.paginate("meta_insights_live", args, page_size=500)
 
-    async def _list(self, tenant: Any, tool: str, errors: list[str]) -> list[dict[str, Any]]:
+    async def _list(self, tenant: Any, tool: str, errors: list[str]) -> tuple[list[dict[str, Any]], float]:
+        """Return (rows, fetched_at_monotonic). ``fetched_at`` is when these rows were obtained (cache or now)."""
         key = (tenant.tenant_id, tool)
         args: dict[str, Any] = {"account_id": tenant.account_id, "status": ["ACTIVE"] if tool == "meta_campaigns_list" else WATCH_STATUSES}
         try:
             rows = await self.client.paginate(tool, args)
-            self._structure[key] = (time.monotonic(), rows)
-            return rows
+            at = time.monotonic()
+            self._structure[key] = (at, rows)
+            return rows, at
         except Exception as exc:
             cached = self._structure.get(key)
-            if cached and time.monotonic() - cached[0] < tenant.structure_cache_ttl_min * 60:
+            ttl = tenant.structure_cache_ttl_min * 60
+            if cached and time.monotonic() - cached[0] < ttl:
                 errors.append(f"{tool}: {exc} (using the list from {int((time.monotonic() - cached[0]) / 60)} min ago)")
-                return cached[1]
+                return cached[1], cached[0]
             raise
 
     async def _window(self, tenant: Any, window: str, errors: list[str]) -> list[dict[str, Any]] | None:
@@ -211,17 +218,26 @@ class MetaAdapter:
         try:
             rows = await self._insights(tenant, level="ad", time_range=self._range(tenant, window))
         except Exception as exc:
-            errors.append(f"insights {window}: {exc}")
-            return cached[1] if cached else None
+            if cached and time.monotonic() - cached[0] < WINDOW_STALE_MAX_S:
+                errors.append(
+                    f"insights {window}: {exc} (using the list from {int((time.monotonic() - cached[0]) / 60)} min ago)")
+                return cached[1]
+            errors.append(f"insights {window}: {exc}" + (" (cache too old, omitted)" if cached else ""))
+            return None
         self._windows[key] = (time.monotonic(), rows)
         return rows
 
     async def discover(self, tenant: Any) -> Snapshot:
         errors: list[str] = []
-        campaigns, adsets, ads = await asyncio.gather(
+        (campaigns, c_at), (adsets, s_at), (ads, a_at) = await asyncio.gather(
             self._list(tenant, "meta_campaigns_list", errors), self._list(tenant, "meta_adsets_list", errors),
             self._list(tenant, "meta_ads_list", errors),
         )
+        # Independently aged structure trees invent false deliverability — refuse the mix.
+        ages = (c_at, s_at, a_at)
+        if max(ages) - min(ages) > STRUCTURE_SKEW_S:
+            errors.append(
+                f"structure levels {int((max(ages) - min(ages)) / 60)} min apart; deliverability may be wrong")
         today_rows, hourly_rows = await asyncio.gather(
             self._insights(tenant, level="ad", date_preset="today"),
             self._insights(tenant, level="adset", date_preset="today", hourly=True,

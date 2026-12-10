@@ -328,7 +328,8 @@ async def execute(runtime: Any, run: dict[str, Any]) -> None:
                       "never copy it, and never put decision tracking in the PDF):\n" + dec_text)
         account = next((s["args"].get("account_id") for s in specs if s["args"].get("account_id")), "")
         try:  # measured in code and kept on the run report for the UI; not in the PDF
-            _, impact_data = await tracking.impact(runtime.mcp, prev_brief, live, account)
+            _, impact_data = await tracking.impact(runtime.mcp, prev_brief, live, account,
+                                                     brand_id=bot["brand_id"])
         except Exception:
             _log.warning("bot_impact_failed run=%s", run["run_id"], exc_info=True)
     plan_cfg = ((trig or {}).get("config") or {}).get("plan")  # D-276: day-plan figures; net-sales P50 from shared store
@@ -365,10 +366,11 @@ async def execute(runtime: Any, run: dict[str, Any]) -> None:
             cut = (plan_figs.get("today") or {}).get("cut")
             src = plan_figs.get("forecast_source") or "forecast_metrics"
             track += (f"\n\nPLAN DAY (use it in the title as is): {plan.title_date(plan_figs['day'], cut)}"
-                      f"\n\nPLAN FIGURES (metrics_query / build_dataset_query; net-sales forecast = shared "
-                      f"forecast_metrics P50 [{src}] already stored for the dashboard/meter; the system inserts each "
-                      "block into the PDF at a line containing only its marker; read them, never retype or invent "
-                      "numbers; for extra diagnosis beyond these blocks, call the tools — wording and decisions only):\n\n"
+                      f"\n\nPLAN FIGURES (metrics_query / build_dataset_query; gross + returns → net = shared "
+                      f"forecast [{src}] already stored for the dashboard/meter; spend caps use net = gross − returns; "
+                      "the system inserts each block into the PDF at a line containing only its marker; read them, "
+                      "never retype or invent numbers; for extra diagnosis beyond these blocks, call the tools — "
+                      "wording and decisions only):\n\n"
                       + "\n\n".join(f"{k}\n{v}" for k, v in plan_blocks.items())
                       + "\n\nALL CAMPAIGNS (for your decision list; the PDF table shows only the biggest; never put this "
                       "list in the PDF):\n" + plan.campaign_list(plan_figs))

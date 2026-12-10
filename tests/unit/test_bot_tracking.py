@@ -88,10 +88,10 @@ def test_impact_never_reports_unloaded_hours_as_zero_orders(monkeypatch) -> None
     monkeypatch.setattr(tracking, "_cube_hourly", cube)
     prev = {"finished_at": datetime(2026, 12, 4, 16, 5, tzinfo=tracking.IST), "report": {}}
     now = datetime(2026, 12, 4, 17, 15, tzinfo=tracking.IST)
-    text, _ = asyncio.run(tracking.impact(None, prev, {}, "act_1", now))
+    text, _ = asyncio.run(tracking.impact(None, prev, {}, "act_1", now, brand_id=20))
     assert "| pending | pending |" in text  # 16:00 is after the newest loaded order (15:00)
     newest["hour"] = 17
-    text, _ = asyncio.run(tracking.impact(None, prev, {}, "act_1", now))
+    text, _ = asyncio.run(tracking.impact(None, prev, {}, "act_1", now, brand_id=20))
     assert "| 0 (0.0) | ₹0 |" in text  # 16:00 is loaded: a real zero
 
 
@@ -135,8 +135,9 @@ def test_decisions_block_counts_its_own_rows():
     out = decisions(prev, now)
     assert "| Alpha Sale | reduce ₹4,000→₹3,000 | daily budget ₹4,000→₹3,000 | Implemented |" in out
     assert "| Beta Toy | keep | still ₹2,000 | Hold kept |" in out and "| Nobody | pause |" in out
+    assert "| Account | keep |" in out  # account-level call is counted, not skipped
     assert "- Gamma Bed: paused / removed" in out  # a change no decision asked for
-    assert "**1 of 3 decisions implemented; 0 partly; 0 not; 1 cannot verify; 1 hold kept; 0 overtaken.**" in out
+    assert "**1 of 4 decisions implemented; 0 partly; 0 not; 1 cannot verify; 2 hold kept; 0 overtaken.**" in out
     assert decisions(None, now) == ""
 
 

@@ -196,7 +196,9 @@ def record_watch(conn: Connection, trig: dict[str, Any], payload: Any, error: st
         error = "the result has more pages than one call returns; narrow the arguments (e.g. status) or raise limit"
     rows = None if error else project(payload, cfg["fields"])
     if rows is None:
-        state |= {"checked_at": now.isoformat(), "error": error or "the tool did not return a row list"}
+        # Keep the last good rows and their checked_at; only record the failure. Bumping checked_at here made stale
+        # rows look fresh and poisoned delivering (campaigns + ads watches mixed ages).
+        state = {**state, "error": error or "the tool did not return a row list", "error_at": now.isoformat()}
         conn.execute(text("UPDATE bots.triggers SET state = CAST(:s AS jsonb) WHERE trigger_id = :t"),
                      {"s": json.dumps(state, default=str), "t": trig["trigger_id"]})
         return "error"
@@ -205,7 +207,8 @@ def record_watch(conn: Connection, trig: dict[str, Any], payload: Any, error: st
     names = {_row_key(r): str(r.get("name") or r.get("campaign_name") or r.get("adset_name") or "")
              for r in payload["data"] if isinstance(r, dict)}
     # names are kept for every row seen, so a row that has since dropped out (paused) still has its name
-    known = dict(list({**(state.get("names") or {}), **{k: n for k, n in names.items() if k in kept and n}}.items())[-2000:])
+    prior_names = dict(state.get("names") or {})  # before this check — distinguishes resume vs launch
+    known = dict(list({**prior_names, **{k: n for k, n in names.items() if k in kept and n}}.items())[-2000:])
     conn.execute(text("UPDATE bots.triggers SET state = CAST(:s AS jsonb) WHERE trigger_id = :t"),
                  {"s": json.dumps({"fingerprint": fp, "rows": kept, "names": known, "checked_at": now.isoformat(),
                                    "error": None}, default=str),
@@ -220,7 +223,7 @@ def record_watch(conn: Connection, trig: dict[str, Any], payload: Any, error: st
         from seleric_swarm.services.bots import decisions
 
         decisions.observe(conn, brand_id=int(trig["brand_id"]), tool=cfg["tool"], before=before, after=rows, names=names,
-                          now=now)
+                          now=now, known=prior_names)
     shown = "; ".join(moved[:WATCH_SHOWN_CHANGES]) + (f"; and {len(moved) - WATCH_SHOWN_CHANGES} more"
                                                       if len(moved) > WATCH_SHOWN_CHANGES else "")
     conn.execute(text("UPDATE bots.triggers SET last_fired_at = :now WHERE trigger_id = :t"), {"now": now, "t": trig["trigger_id"]})

@@ -41,6 +41,25 @@ def test_a_paused_campaign_is_found_by_the_name_it_had_when_the_advice_was_writt
     assert live_state.verdict(pause, now, names={CAT: "CAT SCRATCHER-3DEC-CS"})["state"] == "done"
 
 
+def test_resume_is_open_when_off_and_done_when_delivering():
+    off = live({}, active_ads=[])
+    resume = {"entity": "CAT SCRATCHER-3DEC-CS", "field": "status", "proposed": "ACTIVE", "action": "resume"}
+    assert live_state.verdict(resume, off, names={CAT: "CAT SCRATCHER-3DEC-CS"})["state"] == "open"
+    ads_off = live({CAT: dict(ON)}, active_ads=[])
+    assert live_state.verdict(resume, ads_off, names={CAT: "CAT SCRATCHER-3DEC-CS"})["state"] == "open"
+    on = live({CAT: dict(ON)}, active_ads=["222"])
+    assert live_state.verdict(resume, on, names={CAT: "CAT SCRATCHER-3DEC-CS"})["state"] == "done"
+
+
+def test_missing_delivering_fails_closed():
+    """ACTIVE row without delivering (skew / unpaired ads) must not approve as open."""
+    when = "2026-12-05T11:07:00+00:00"
+    snap = {live_state.CAMPAIGNS: {"rows": {PAW: dict(ON)}, "names": dict(NAMES), "checked_at": when}}
+    cut_p = cut("TH-336-PAWTECH-2DEC-UGC", 4000, 3600)
+    assert live_state.verdict(cut_p, snap)["state"] == "not_running"
+    assert "out of sync" in live_state.verdict(cut_p, snap)["note"]
+
+
 def test_a_budget_already_moved_is_done_or_changed_never_offered_again():
     at = lambda b: live({PAW: {**ON, "daily_budget": b}}, ["111"])
     assert live_state.verdict(cut("TH-336-PAWTECH-2DEC-UGC", 4000, 3600), at(3600.0))["state"] == "done"

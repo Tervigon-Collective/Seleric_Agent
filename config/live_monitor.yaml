@@ -24,6 +24,7 @@ tenants:
       max_daily_budget_minor: 100000
       min_daily_budget_minor: 50000
       min_hours_between_changes: 3
+      max_data_age_minutes: {commerce: 180, paid_media_hourly: 120, web_sessions: 120}
 
 guardrails:
   # auto: recomputed nightly from finance (contribution margin, net AOV) and Meta AOV; manual: use the values below.

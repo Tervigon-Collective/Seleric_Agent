@@ -462,7 +462,8 @@ async def fresh_live(client: Any, account_id: str) -> dict[str, Any]:
     return live_state.annotate(out)
 
 
-def guardrail(proposal: dict[str, Any], live: dict[str, Any], names: dict[str, str], brand_id: Any) -> None:
+def guardrail(proposal: dict[str, Any], live: dict[str, Any], names: dict[str, str], brand_id: Any,
+              key: str | None = None) -> None:
     """The brand's limits on a budget change, on the live value: step size, floor, and time since the last change."""
     from seleric_swarm.services.bots.tracking import _rs, matched
     from seleric_swarm.services.live_monitor.config import meta_tenant
@@ -470,7 +471,7 @@ def guardrail(proposal: dict[str, Any], live: dict[str, Any], names: dict[str, s
     field = " ".join(str(proposal.get("field") or "").casefold().split())
     tenant = meta_tenant(int(brand_id)) if brand_id is not None else None
     camps = live.get(live_state.CAMPAIGNS) or {}
-    key = matched(str(proposal.get("entity") or ""), {**names, **(camps.get("names") or {})})
+    key = key or matched(str(proposal.get("entity") or ""), {**names, **(camps.get("names") or {})})
     row = (camps.get("rows") or {}).get(key or "") or {}
     if tenant is None or "budget" not in field or not row:
         return
@@ -596,8 +597,46 @@ async def approve_report_proposal(client: Any, bot: dict[str, Any], run: dict[st
     return out
 
 
-async def maybe_auto_apply(client: Any, bot: dict[str, Any], run_id: str | None, filed: dict[str, Any]) -> dict[str, Any]:
-    """When auto_apply is on and actions are enabled, approve a just-filed proposal without a person."""
+async def auto_hold(client: Any, bot: dict[str, Any], account_id: str, calls: list[dict[str, Any]]) -> str | None:
+    """Why a change must wait for a person instead of auto-applying, or None. Auto-apply covers only campaign
+    daily-budget changes and pauses, on fresh hourly data, inside the brand's step / floor / gap limits."""
+    from seleric_swarm.services.bots import plan
+    from seleric_swarm.services.live_monitor.config import meta_tenant
+
+    tenant = meta_tenant(int(bot["brand_id"])) if bot.get("brand_id") is not None else None
+    if tenant is None:
+        return "this brand has no action limits configured"
+    for c in calls:
+        a = c.get("arguments") or {}
+        budget = c.get("tool") == "meta_campaigns_update_budget" and a.get("daily_budget") is not None and "lifetime_budget" not in a
+        pause = c.get("tool") == "meta_campaigns_set_status" and a.get("status") == "PAUSED"
+        if not a.get("campaign_id") or not (budget or pause) or c.get("from_steps"):
+            return "only campaign daily-budget changes and pauses run without a person"
+    now = datetime.now(UTC)
+    env = await client.raw("build_dataset_query", plan.coverage_args(str(bot["brand_id"]), now.astimezone(IST).date()))
+    body = env.get("data") if isinstance(env.get("data"), dict) else env
+    if why := plan.stale_sources(body.get("sources") or [], now, tenant.actions.max_data_age_minutes):
+        return "data is not fresh enough to act on: " + "; ".join(why)
+    live = await fresh_live(client, account_id)
+    names = (live.get(live_state.CAMPAIGNS) or {}).get("names") or {}
+    for c in calls:
+        a = c["arguments"]
+        key = next((k for k in names if f"id={a['campaign_id']}" in k.split(",")), None)
+        if key is None:
+            return f"campaign {a['campaign_id']} is not active on Meta right now"
+        if c["tool"] == "meta_campaigns_update_budget":
+            try:
+                guardrail({"entity": names[key], "field": "daily budget", "proposed": int(a["daily_budget"]) / 100},
+                          live, {}, bot["brand_id"], key=key)
+            except ProposalError as exc:
+                return str(exc)
+    return None
+
+
+async def maybe_auto_apply(client: Any, bot: dict[str, Any], run_id: str | None, filed: dict[str, Any],
+                           account_id: str = "", calls: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """When auto_apply is on and actions are enabled, approve a just-filed proposal without a person — unless
+    auto_hold finds a reason it must wait; then it stays awaiting approval with that reason recorded."""
     from seleric_swarm.services.live_monitor import actions
 
     if filed.get("status") != "awaiting_approval" or not auto_apply_on(bot) or not actions.actions_enabled():
@@ -605,6 +644,17 @@ async def maybe_auto_apply(client: Any, bot: dict[str, Any], run_id: str | None,
     request_id = filed.get("request_id")
     if not request_id:
         return filed
+    try:
+        hold = await auto_hold(client, bot, account_id, calls or [])
+    except Exception as exc:  # a failed freshness or live read never auto-applies
+        hold = f"could not check data freshness or live state ({type(exc).__name__}: {exc})"[:300]
+    if hold:
+        if run_id:
+            with store.engine().begin() as conn:
+                store.add_activity(conn, run_id, bot["bot_id"], kind="note", tool="approve_ad_change", target=request_id,
+                                   outcome="completed", scope="meta_ads:write", decision="auto-apply held for a person",
+                                   summary=hold, detail={"held": hold})
+        return {**filed, "auto_apply": {"status": "held", "reason": hold}}
     who = f"bot:{bot['bot_id']}:auto"
     try:
         out = await actions.approve(client, request_id, who, bot_id=bot["bot_id"])
@@ -683,7 +733,7 @@ def build(bot: dict[str, Any], run_id: str | None, account_id: str, client_facto
         try:
             out = await propose(client, bot, run_id, account_id, calls, summary, reason,
                                 thread_id=thread_id, requested_by=requested_by)
-            out = await maybe_auto_apply(client, bot, run_id, out)
+            out = await maybe_auto_apply(client, bot, run_id, out, account_id, calls)
         except ProposalError as exc:
             return json.dumps({"status": "refused", "message": str(exc)})
         finally:

@@ -1,7 +1,7 @@
 # Campaign execution plan (D-268, D-276, D-279): Sunday-reference 4-page PDF.
 # 09:00 IST = today's plan; hourly 10:30-23:30 = today so far against that plan. Figures come from tools
-# (metrics_query / build_dataset_query + shared forecast_metrics P50 via services/bots/plan.py) and are inserted at
-# the [[PLAN_*]] markers; the model writes the analysis and the decisions only — never invents numbers.
+# (metrics_query / build_dataset_query + shared forecast: gross + returns → net via services/bots/plan.py) and are
+# inserted at the [[PLAN_*]] markers; the model writes the analysis and the decisions only — never invents numbers.
 # Decision tracking is email-only (D-279), never a PDF page.
 template: campaign_execution
 name: Campaign Execution
@@ -20,10 +20,10 @@ triggers:
         Title: "Tilting Heads · Campaign execution plan · <PLAN DAY>". Attach it with build_report_pdf, and keep the
         email body to the summary.
       email: [tripti@seleric.ai, gaurav@seleric.ai, parveen@seleric.ai, pawan@tervigon.com]
-      # D-276: plan structure + caps; net-sales forecast itself is forecast_metrics (Chronos)
+      # D-276: plan structure + caps; net = forecasted gross − forecasted returns (Chronos net_sales + settled rate)
       plan: &plan
         mode: plan
-        cap_pct: 0.40          # spend cap = 40% x net-sales forecast (owner 2026-12-07)
+        cap_pct: 0.40          # spend cap = 40% x (forecasted gross − forecasted returns)
         opening_share: 0.80    # opening ceiling = 80% of the cap; the rest is the reserve
         cushion: 5000          # profit cushion in the reserve rule (Sunday template)
         weights: {same_weekday_4: 0.5, same_weekday_8: 0.25, last_7: 0.25}  # legacy blend (tests / fallback only)
@@ -74,7 +74,7 @@ instructions: |
   Read-only: propose changes, never claim one was made.
 
   FIGURES (tools only — you write wording and behaviour): every number on the plan pages comes from tool calls
-  (metrics_query / build_dataset_query, and forecast_metrics for today's net-sales forecast) and is given to you as
+  (metrics_query / build_dataset_query, and forecast_metrics for today's gross + returns forecast) and is given to you as
   PLAN FIGURES blocks, one per marker: [[PLAN_EXECUTION]], [[PLAN_DEMAND]], [[PLAN_CAMPAIGNS]], [[PLAN_FORECAST]].
   Put each marker on a line of its own; the system replaces the line with the block. Never retype, recompute, round or
   invent a block's table; in your text, quote a figure exactly as the block shows it. For any extra forecast, drill-down
@@ -83,11 +83,20 @@ instructions: |
   FIGURES blocks, or says they could not be computed, write "Plan figures not available" and the reason under each
   heading; you may still call tools for context, but do not rebuild the plan tables yourself.
 
-  Basis (owner 2026-12-07 / 2026-12-08, stated in the blocks): the plan's net-sales number is forecast_metrics Chronos
-  P50 for today (never mean / estimate); downside / strong are P10 / P90. Returns are analysed separately (settled
-  order-date return rate; bulk return postings are a risk line, not demand). Spend cap = 40% of that P50; opening
-  ceiling = 80% of the cap; the reserve is released at the reserve rule only. Campaigns are ranked by modelled profit
-  per rupee; budget inside the cap goes to "Fund first" campaigns first. Placement sales incl. GST pace the day by hour.
+  READERS are business people, not analysts: write every sentence (PDF and email) so a manager can act on it in one
+  read. Say what is happening, what it means and what to do; one or two key figures per sentence, never a chain of
+  numbers. Never name tools, models or engines (forecast_metrics, Chronos, metrics_query …), never write P10 / P50 /
+  P90, formulas, ratios like "0.833 per rupee", marker names or D-numbers. Use the blocks' plain words: "gross sales",
+  "expected returns", "expected net sales", "weak day / strong day", "ad spend limit until <release hour>", "maximum
+  ad spend", "reserve", "where we should be by now", "net sales if today's pace holds", "website visits", "value of
+  orders placed".
+
+  Basis (owner 2026-12-07 / 2026-12-10, stated in the blocks — for you, not for the reader): marketing paces on
+  forecasted gross sales; expected returns come from the settled order-date return rate; net sales for spend limits =
+  forecasted gross − forecasted returns (Chronos net P50). Downside / strong are the weak / strong net band. Bulk
+  return postings are a risk line, not demand. Spend cap = 40% of that net; opening ceiling = 80% of the cap; the
+  reserve is released at the reserve rule only. Campaigns are ranked by modelled profit per rupee; budget inside the
+  cap goes to "Fund first" campaigns first. Placement sales incl. GST pace the day by hour.
 
   The PDF is exactly four pages (D-279, owner's reference: the Sunday 29 Nov brief), in this order and nothing else.
   Each page fits on one A4 page: keep your text to the paragraphs listed, two to four sentences each.
@@ -99,12 +108,15 @@ instructions: |
     uncommitted (the reserve), and that every figure for today is a forecast or a decision threshold.
     Hourly runs: instead, say plainly whether today is ahead or behind pace, what the reforecast means for spend, and
     whether the reserve conditions are met (the rule applies only from its hour).
-  - ### When to release or stop spend — a table: Review | Execution decision. Rows: Opening, 11 a.m., 2 p.m., 5 p.m.,
-    8 p.m., 10 p.m. Each decision names what to check against the pace reference for that hour (quote the rupee figure
-    from the Pacing line of [[PLAN_FORECAST]]; at 11 a.m. also the sessions figure), what to cut, and when the reserve
-    may be released (the reserve rule). Opening: the opening ceiling as the combined Meta + Google limit. 10 p.m.: record
-    the closing result. Hourly runs: drop the rows already past.
-  - One closing line: the monitoring window (hourly through 5 p.m., then 8 and 10 p.m.) and the main risk to watch.
+  - ### When to release or stop spend — a table: Review | Execution decision. Rows: Opening, then one row per plan
+    checkpoint hour from [[PLAN_FORECAST]] / the PLAN FIGURES (the configured checkpoints, e.g. 11 a.m., 2 p.m., 5 p.m.,
+    8 p.m.). Each decision names what to check against the pace reference for that hour (quote the rupee figure from the
+    Pacing line of [[PLAN_FORECAST]]; at the first checkpoint also the sessions figure), what to cut, and when the reserve
+    may be released (the reserve rule — only from the release hour, and only once that hour's data is settled). Opening:
+    the opening ceiling as the combined Meta + Google limit. Last checkpoint: record the closing result. Hourly runs:
+    drop the rows already past. A checkpoint at hour H needs settled data through H:00 — if the run note says that hour
+    is incomplete, say so and do not call this that checkpoint's review.
+  - One closing line: the monitoring window (the checkpoint hours above) and the main risk to watch.
 
   Page 2 — ## Demand and funnel forecast
   - [[PLAN_DEMAND]]
@@ -120,8 +132,8 @@ instructions: |
 
   Page 4 — ## Forecast, returns and profit limits
   - [[PLAN_FORECAST]]
-  - One short paragraph: how far to trust the forecast_metrics band (P10–P90), the downside to plan for, and the
-    returns risk.
+  - One short paragraph: how far to trust the forecast (its weak-day to strong-day range), the weak day to plan for,
+    and the returns risk.
 
   Colour by meaning in the PDF body (never in the email answer). Wrap the text or a whole table cell:
   - ==action== (yellow marker): each action to take, e.g. "==Hold the ₹8,652 reserve until 5 p.m.==".
@@ -137,15 +149,17 @@ instructions: |
   Build the PDF with build_report_pdf. Use Indian digit grouping with ₹ as the blocks do.
 
   After the PDF is built, the answer (the email body) is short: the bold headline decision, 4–6 bullets with the key
-  figures quoted from the blocks (net-sales forecast, opening ceiling and cap, today so far vs pace on hourly runs,
+  figures quoted from the blocks (gross sales, expected returns, net sales, opening ceiling and cap, today so far vs pace on hourly runs,
   the best Fund-first and the worst Reduce campaign), and "Full plan attached (PDF)". Then a list titled "Decisions this hour": one bullet per concrete decision on a META campaign
-  (every Meta campaign to fund more or reduce, every Meta pause, and the account-level Meta spend call; Google
+  (every Meta campaign to fund more or reduce, every Meta pause or resume, and the account-level Meta spend call; Google
   campaigns are reported, not decided here), each as "<campaign> — <action> — daily budget ₹<current> → ₹<proposed> — <why>"
-  (or "keep at ₹<current> — <why>"), where <why> is one short clause with the figure behind the decision, taken from
-  the blocks (e.g. "spent 90.8% of credited sales over the prior 7 days", "profit ₹4,120 yesterday, Fund first"),
-  never only the action word; and where <action> is exactly one of increase, reduce, pause, resume, keep, watch and
-  ₹<current> is the campaign's live daily budget from the ALL CAMPAIGNS list. The next brief tracks exactly this list,
-  so <campaign> (and the entity of every proposal) is the campaign's exact live name as the data returns it (e.g.
-  "TH-284-CRABDASH TOY-1DEC", typos included), or "Account" for the account call. Proposals (propose_change)
+  (or "keep at ₹<current> — <why>"; for pause/resume still quote the live daily budget as ₹<current> → ₹0 / keep the
+  budget figure — the system records pause/resume as status, not a budget cut), where <why> is one short clause with the
+  figure behind the decision, taken from the blocks (e.g. "spent 90.8% of credited sales over the prior 7 days",
+  "profit ₹4,120 yesterday, Fund first"), never only the action word; and where <action> is exactly one of increase,
+  reduce, pause, resume, keep, watch and ₹<current> is the campaign's live daily budget from the ALL CAMPAIGNS list.
+  The next brief tracks exactly this list, so <campaign> (and the entity of every proposal) is the campaign's exact live
+  name as the data returns it (e.g. "TH-284-CRABDASH TOY-1DEC", typos included), or "Account" for the account call.
+  Proposals (propose_change)
   likewise cover Meta campaigns and the account only.
   Then the OUTCOME line.

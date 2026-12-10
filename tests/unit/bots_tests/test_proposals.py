@@ -276,7 +276,67 @@ async def test_maybe_auto_apply_runs_approve(monkeypatch):
     monkeypatch.setattr(proposals.store, "add_activity", lambda *a, **k: None)
 
     filed = {"status": "awaiting_approval", "request_id": "lar_1", "message": "wait"}
-    out = await proposals.maybe_auto_apply(None, {"bot_id": "bot_1", "limits": {"auto_apply": 1}}, "run_1", filed)
+    bot = {"bot_id": "bot_1", "limits": {"auto_apply": 1}}
+
+    async def hold(why):
+        return why
+
+    monkeypatch.setattr(proposals, "auto_hold", lambda *a: hold("data is not fresh enough to act on: x"))
+    out = await proposals.maybe_auto_apply(None, bot, "run_1", filed)
+    assert calls == [] and out["status"] == "awaiting_approval" and out["auto_apply"]["status"] == "held"
+
+    monkeypatch.setattr(proposals, "auto_hold", lambda *a: hold(None))
+    out = await proposals.maybe_auto_apply(None, bot, "run_1", filed)
     assert calls == [("lar_1", "bot:bot_1:auto", "bot_1")]
     assert out["status"] == "executed"
     assert "Auto-applied" in out["message"]
+
+
+def test_stale_sources_fails_closed():
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    from seleric_swarm.services.bots import plan
+
+    now = datetime(2026, 12, 10, 16, 10, tzinfo=ZoneInfo("Asia/Kolkata"))
+    src = lambda v, at: {"view": v, "coverage": {"data_reaches": at}}
+    limits = {"commerce": 180, "paid_media_hourly": 120}
+    assert plan.stale_sources([src("commerce", "2026-12-10 15:17"), src("paid_media_hourly", "2026-12-10 15:56")], now, limits) == []
+    why = plan.stale_sources([src("commerce", "2026-12-10 15:17"), src("paid_media_hourly", "2026-12-10 11:00")], now, limits)
+    assert len(why) == 1 and "paid_media_hourly" in why[0] and "310 min" in why[0]
+    assert plan.stale_sources([src("commerce", "2026-12-10 15:17")], now, limits) == ["paid_media_hourly: no coverage reading"]
+
+
+@pytest.mark.asyncio
+async def test_auto_hold_scope_freshness_and_limits(monkeypatch):
+    from datetime import UTC, datetime, timedelta
+
+    from seleric_swarm.services.live_monitor.config import TenantActions
+
+    tenant = type("T", (), {"actions": TenantActions(budget_step_pct=20, min_daily_budget_minor=50000,
+                                                       min_hours_between_changes=3,
+                                                       max_data_age_minutes={"paid_media_hourly": 120})})()
+    monkeypatch.setattr("seleric_swarm.services.live_monitor.config.meta_tenant", lambda brand: tenant)
+    reach = {"at": datetime.now(UTC)}
+
+    class Client:
+        async def raw(self, tool, args):
+            at = reach["at"].astimezone(proposals.IST).strftime("%Y-%m-%d %H:%M")
+            return {"sources": [{"view": "paid_media_hourly", "coverage": {"data_reaches": at}}]}
+
+    old = (datetime.now(UTC) - timedelta(hours=5)).strftime("%Y-%m-%dT%H:%M:%S%z")
+
+    async def fresh_live(client, account_id):
+        return {proposals.live_state.CAMPAIGNS: {"names": {"id=111": "TH-1"},
+                "rows": {"id=111": {"daily_budget": 4000.0, "updated_time": old}}}}
+
+    monkeypatch.setattr(proposals, "fresh_live", fresh_live)
+    bot = {"bot_id": "b", "brand_id": 20}
+    budget = lambda paise: [{"tool": "meta_campaigns_update_budget", "arguments": {"campaign_id": "111", "daily_budget": paise}}]
+    assert await proposals.auto_hold(Client(), bot, "act", budget(360000)) is None  # 10 % cut, fresh data
+    assert "20%" in await proposals.auto_hold(Client(), bot, "act", budget(200000))
+    assert "only campaign" in await proposals.auto_hold(Client(), bot, "act", [{"tool": "meta_campaigns_create", "arguments": {}}])
+    assert "not active" in await proposals.auto_hold(Client(), bot, "act", [
+        {"tool": "meta_campaigns_set_status", "arguments": {"campaign_id": "999", "status": "PAUSED"}}])
+    reach["at"] = datetime.now(UTC) - timedelta(hours=4)
+    assert "not fresh" in await proposals.auto_hold(Client(), bot, "act", budget(360000))

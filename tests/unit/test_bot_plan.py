@@ -54,24 +54,30 @@ def test_cap_opening_and_scenarios():
     assert p["forecast_source"] == "sunday_weights"
     blocks = plan.blocks(p, _data(_daily()), DAY, CFG)
     # central / reserve used: 55% x 90,000 − 36,000 = 13,500
-    assert "| Central / reserve used | ₹90,000 | ₹36,000 | ₹13,500 |" in blocks["[[PLAN_FORECAST]]"]
+    assert "| Expected day, reserve spent | ₹90,000 | ₹36,000 | ₹13,500 |" in blocks["[[PLAN_FORECAST]]"]
 
 
 def test_tool_forecast_metrics_drives_net_and_cap():
-    """Production path: forecast_metrics day P50 is the plan number (not mean)."""
+    """Production path: net = forecasted gross − returns; spend cap uses that net."""
+    gross = 80_000.0 / 0.9
     tool_fc = {"net": 80_000.0, "p50": 80_000.0, "p10": 60_000.0, "p90": 1_00_000.0,
                "downside": 60_000.0, "strong": 1_00_000.0, "mae": 20_000.0,
+               "sales_before_returns": gross, "estimated_returns": gross - 80_000.0,
                "engine": "chronos-2", "source": "forecast_metrics"}
     p = plan.compute(_data(_daily()), DAY, CFG, tool_fc=tool_fc)
     assert p["forecast_source"] == "forecast_metrics" and p["forecast_engine"] == "chronos-2"
-    assert abs(p["forecast"] - 80_000.0) < 1e-6  # P50
-    assert abs(p["sales_forecast"] - 80_000.0 / 0.9) < 1e-6  # implied before returns at 10% rate
+    assert abs(p["sales_forecast"] - gross) < 1e-6  # forecasted gross
+    assert abs(p["forecast"] - 80_000.0) < 1e-6  # net = gross − returns
     assert abs(p["cap"] - 32_000.0) < 1e-6 and abs(p["opening"] - 25_600.0) < 1e-6
     assert abs(p["downside"] - 60_000.0) < 1e-6 and abs(p["strong"] - 1_00_000.0) < 1e-6
     text = plan.blocks(p, _data(_daily()), DAY, CFG)["[[PLAN_FORECAST]]"]
-    assert "Chronos P50" in text and "chronos-2" in text
+    assert "gross sales" in text and "Net sales = gross − returns = ₹80,000" in text
+    assert "₹60,000 on a weak day to ₹1,00,000 on a strong day" in text
+    # the report is for business readers: no tool, engine or quantile names
+    assert not any(w in text for w in ("Chronos", "chronos", "forecast_metrics", "P10", "P50", "P90", "Tool call"))
     s = plan.summary(p)
     assert s["forecast"] == s["p50"] == 80_000.0 and s["forecast_source"] == "forecast_metrics"
+    assert abs(s["sales_before_returns"] - gross) < 1e-6
 
 
 def test_hour_share_reforecast_and_release():
@@ -91,10 +97,13 @@ def test_hour_share_reforecast_and_release():
     assert t["release_ok"] is (0.55 * re_net - 36_000 >= 5_000)
     assert abs(t["allowance"] - min(36_000 - 4_000, 0.55 * re_net - 4_000 - 5_000)) < 1e-6
     assert abs(p["checkpoints"][0]["target"] - 120_000 * 11 / 24) < 1e-6
-    assert t["released"] is False and t["allowed_now"] == 28_800.0 - 4_000.0  # before 5 p.m.: opening ceiling only
+    assert t["released"] is False and t["allowed_now"] == 28_800.0 - 4_000.0  # before release hour: opening ceiling only
     hourly[(DAY.isoformat(), 9)] = (150_000.0, 9.0)  # a strong day: reforecast 1,50,000 net at an 18:00 cut
-    late = plan.compute(data, DAY, CFG, cut_hour=17)
+    late = plan.compute(data, DAY, CFG, cut_hour=17)  # complete through 17 → cut label 18
     assert late["today"]["released"] is True and late["today"]["allowed_now"] == late["today"]["allowance"]
+    # Clock past release but settled cut still short of it → reserve stays closed
+    early_cut = plan.compute(data, DAY, CFG, cut_hour=15, now_hour=17)  # cut label 16
+    assert early_cut["today"]["released"] is False
 
 
 def test_campaign_signals_rank_by_profit_per_rupee():
@@ -134,14 +143,17 @@ def test_title_date():
     assert plan.title_date("2026-12-07", 12) == "Monday 7 December 2026, to 12:00 IST"
 
 
-def test_release_is_gated_on_the_run_clock_not_the_lagging_data():
+def test_release_needs_clock_and_settled_cut():
+    # D-289: reserve opens only when clock AND cut through release_hour (17:00) are both ready.
     hourly = {((DAY - timedelta(days=i)).isoformat(), h): (5_000.0, 1.0) for i in range(1, 91) for h in range(24)}
-    hourly[(DAY.isoformat(), 9)] = (150_000.0, 9.0)  # strong day; data complete only to 15:00 at the 17:15 run
+    hourly[(DAY.isoformat(), 9)] = (150_000.0, 9.0)  # strong day
     data = _data(_daily(), hourly=hourly, spend_h={9: 4_000.0})
-    at_5 = plan.compute(data, DAY, CFG, cut_hour=14, now_hour=17)["today"]
-    assert at_5["release_ok"] and at_5["released"] and at_5["allowed_now"] == at_5["allowance"]
-    at_4 = plan.compute(data, DAY, CFG, cut_hour=14, now_hour=16)["today"]
-    assert not at_4["released"] and at_4["allowed_now"] == 28_800.0 - 4_000.0
+    lagging = plan.compute(data, DAY, CFG, cut_hour=14, now_hour=17)["today"]  # cut through 15:00 only
+    assert lagging["release_ok"] and not lagging["released"] and lagging["allowed_now"] == 28_800.0 - 4_000.0
+    ready = plan.compute(data, DAY, CFG, cut_hour=16, now_hour=17)["today"]  # cut through 17:00
+    assert ready["release_ok"] and ready["released"] and ready["allowed_now"] == ready["allowance"]
+    early = plan.compute(data, DAY, CFG, cut_hour=16, now_hour=16)["today"]
+    assert not early["released"] and early["allowed_now"] == 28_800.0 - 4_000.0
 
 
 def test_bad_inputs_fail_clearly_not_midway():
@@ -171,7 +183,7 @@ def test_live_budgets_by_exact_name_only():
              {"name": "Unattributed", "channel": "—"}]
     plan.live_budgets(camps, live)
     assert [c["budget"] for c in camps] == ["₹3,000", "₹2,500", "not active", "—", "—"]
-    assert [c.get("no_ad") for c in camps[:2]] == [False, True]
+    assert [c.get("no_ad") for c in camps[:3]] == [False, True, True]  # absent from ACTIVE list = no_ad
     plan.live_budgets(camps, {"meta_campaigns_list": {"rows": None}})
     assert camps[0]["budget"] == "not read"
 
@@ -180,7 +192,7 @@ def test_blocks_follow_the_reference_layout():
     """D-279: page 1 = three tiles; campaigns = 5 columns without Unattributed; pace on page 4."""
     p = plan.compute(_data(_daily()), DAY, CFG)
     b = plan.blocks(p, _data(_daily()), DAY, {**CFG, "actions": plan.DEFAULTS["actions"]})
-    assert b["[[PLAN_EXECUTION]]"].splitlines()[0] == "| Central net-sales forecast | Opening spend ceiling | Conditional maximum |"
+    assert b["[[PLAN_EXECUTION]]"].splitlines()[0] == "| Expected net sales today | Ad spend limit until 5 p.m. | Maximum ad spend today |"
     assert "Checkpoint" not in b["[[PLAN_EXECUTION]]"]
     assert "Back-test day" not in b["[[PLAN_FORECAST]]"] and "Pacing:" in b["[[PLAN_FORECAST]]"]
     head = next(line for line in b["[[PLAN_CAMPAIGNS]]"].splitlines() if line.startswith("| Campaign"))
@@ -193,6 +205,12 @@ def test_blocks_follow_the_reference_layout():
     assert rows[1].startswith("| C7 / C8 | −₹1 / −₹1 |") and rows[1].endswith("| Reduce first; keep outside the priority budget. |")
     assert "| C14 | −₹1 |" in text and "Pause: budget set but no active ad." in text
     assert "6 smaller campaigns (6 Reduce;" in text and "each is in the email's decision list" in text
+
+
+def test_hour_windows_follow_checkpoints():
+    assert plan.hour_windows([11, 14, 17, 20]) == ((0, 11), (11, 14), (14, 17), (17, 20), (20, 24))
+    assert plan.hour_windows([12, 18]) == ((0, 12), (12, 18), (18, 24))
+    assert plan.WINDOWS == plan.hour_windows()
 
 
 def test_sku_timing_and_control_recheck():

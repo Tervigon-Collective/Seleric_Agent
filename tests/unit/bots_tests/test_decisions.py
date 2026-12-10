@@ -12,6 +12,9 @@ def test_kind_of_reads_cuts_raises_pauses_and_ignores_advice():
     assert decisions.kind_of({"field": "daily budget", "current": 7098, "proposed": 7808}) == "raise"
     assert decisions.kind_of({"field": "daily budget", "current": 2000, "proposed": 0}) == "pause"
     assert decisions.kind_of({"field": "status", "proposed": "PAUSED"}) == "pause"
+    assert decisions.kind_of({"field": "status", "proposed": "ACTIVE"}) == "resume"
+    assert decisions.kind_of({"action": "resume", "field": "status", "proposed": "ACTIVE"}) == "resume"
+    assert decisions.kind_of({"action": "pause", "field": "daily budget", "current": 3000, "proposed": 0}) == "pause"
     assert decisions.kind_of({"field": "", "current": None, "proposed": None}) is None
     assert decisions.kind_of({"field": "daily budget", "current": 3000, "proposed": 3000}) is None
 

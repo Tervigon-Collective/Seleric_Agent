@@ -37,23 +37,45 @@ def delivering(ad_rows: dict[str, dict[str, Any]]) -> set[str]:
             if str(r.get("effective_status") or "ACTIVE").upper() in SERVING}
 
 
+WATCH_SKEW_S = 15 * 60  # campaign + ads reads farther apart than this must not invent delivering
+
+
 def annotate(snap: dict[str, Any]) -> dict[str, Any]:
-    """Add ``delivering`` to each campaign row of a snapshot that also read the account's active ads."""
-    camps, ads = (snap.get(CAMPAIGNS) or {}).get("rows"), (snap.get(ADS) or {}).get("rows")
-    if camps is not None and ads is not None:
-        live = delivering(ads)
-        for key, row in camps.items():
-            row["delivering"] = campaign_id(key) in live
+    """Add ``delivering`` to each campaign row when the ads read is present and fresh enough to pair with it."""
+    camp, ad = snap.get(CAMPAIGNS) or {}, snap.get(ADS) or {}
+    camps, ads = camp.get("rows"), ad.get("rows")
+    if camps is None or ads is None:
+        return snap
+    # Watch-store ages only: a single brief snapshot has no checked_at and always pairs. Mismatched watch ages
+    # leave delivering unset rather than mix a fresh ACTIVE list with stale ads (or vice versa).
+    c_at, a_at = camp.get("checked_at"), ad.get("checked_at")
+    if c_at and a_at:
+        try:
+            from datetime import datetime
+            t0 = datetime.fromisoformat(str(c_at).replace("Z", "+00:00"))
+            t1 = datetime.fromisoformat(str(a_at).replace("Z", "+00:00"))
+            if abs((t0 - t1).total_seconds()) > WATCH_SKEW_S:
+                return snap
+        except (TypeError, ValueError):
+            return snap
+    live = delivering(ads)
+    for key, row in camps.items():
+        row["delivering"] = campaign_id(key) in live
     return snap
 
 
 def latest(conn: Connection, brand_id: int) -> dict[str, Any]:
-    """The newest good watch reads of this brand's campaigns and ads: {tool: {rows, names, checked_at}}."""
+    """The newest *good* watch reads of this brand's campaigns and ads: {tool: {rows, names, checked_at}}.
+
+    Skips failed checks (error set): those keep stale rows but bump checked_at, which would look fresh and wrong.
+    """
     out: dict[str, Any] = {}
     for r in conn.execute(text("""
             SELECT t.config->>'tool' AS tool, t.state FROM bots.triggers t JOIN bots.bots b ON b.bot_id = t.bot_id
             WHERE t.kind = 'watch' AND t.enabled AND b.brand_id = :b AND t.config->>'tool' IN (:c, :a)
-              AND t.state ? 'rows' ORDER BY t.state->>'checked_at'"""),
+              AND t.state ? 'rows'
+              AND (t.state->>'error' IS NULL OR t.state->>'error' = '')
+            ORDER BY t.state->>'checked_at'"""),
             {"b": brand_id, "c": CAMPAIGNS, "a": ADS}).mappings():
         out[r["tool"]] = {"rows": r["state"].get("rows") or {}, "names": r["state"].get("names") or {},
                           "checked_at": r["state"].get("checked_at")}
@@ -69,15 +91,23 @@ def _num(v: Any) -> float | None:
 
 def _is_pause(p: dict[str, Any]) -> bool:
     field, proposed = " ".join(str(p.get("field") or "").casefold().split()), p.get("proposed")
-    return (field == "status" and str(proposed or "").upper() == "PAUSED") or ("budget" in field and _num(proposed) == 0)
+    action = str(p.get("action") or "").casefold()
+    return action == "pause" or (field == "status" and str(proposed or "").upper() == "PAUSED") \
+        or ("budget" in field and _num(proposed) == 0)
+
+
+def _is_resume(p: dict[str, Any]) -> bool:
+    field = " ".join(str(p.get("field") or "").casefold().split())
+    action = str(p.get("action") or "").casefold()
+    return action == "resume" or (field == "status" and str(p.get("proposed") or "").upper() == "ACTIVE")
 
 
 def verdict(p: dict[str, Any], live: dict[str, Any], names: dict[str, str] | None = None) -> dict[str, Any] | None:
     """Where one recommendation stands against the live state, or None when it names no campaign we can see.
 
     ``state``: open (still applies), done (live already shows it), changed (the value moved since it was written),
-    not_running (the campaign delivers nothing now). ``names`` = the campaign names known when it was written, so a
-    campaign paused since (gone from the ACTIVE list) is still found.
+    not_running (the campaign delivers nothing now / delivery unknown). ``names`` = the campaign names known when it
+    was written, so a campaign paused since (gone from the ACTIVE list) is still found.
     """
     camps = live.get(CAMPAIGNS) or {}
     rows = camps.get("rows")
@@ -91,13 +121,32 @@ def verdict(p: dict[str, Any], live: dict[str, Any], names: dict[str, str] | Non
 
 
 def _judge(p: dict[str, Any], row: dict[str, Any] | None, at: Any) -> dict[str, Any]:
-    is_on = row is not None and (row.get("delivering") if "delivering" in row else True)
+    # Absent from ACTIVE = fully off. Resume is open; pause is done; anything else is pointless.
+    if row is None:
+        if _is_pause(p):
+            return {"state": "done", "note": "Already not running on Meta: the campaign is no longer active.",
+                    "checked_at": at}
+        if _is_resume(p):
+            return {"state": "open", "checked_at": at}
+        return {"state": "not_running",
+                "note": "Not running now: the campaign is no longer active, so this change would do nothing.",
+                "checked_at": at}
+    # ACTIVE row without ``delivering`` (ads read missing / age skew): fail closed — never invent "on".
+    if "delivering" not in row:
+        return {"state": "not_running",
+                "note": "Cannot tell if ads are delivering (campaign/ads reads out of sync); try again.",
+                "checked_at": at}
+    is_on = bool(row["delivering"])
     if not is_on:
-        why = ("the campaign is no longer active" if row is None else "none of its ads is active")
+        why = "none of its ads is active"
         if _is_pause(p):
             return {"state": "done", "note": f"Already not running on Meta: {why}.", "checked_at": at}
+        if _is_resume(p):
+            return {"state": "open", "checked_at": at}
         return {"state": "not_running", "note": f"Not running now: {why}, so this change would do nothing.",
                 "checked_at": at}
+    if _is_resume(p):
+        return {"state": "done", "note": "Already delivering on Meta.", "checked_at": at}
     field = " ".join(str(p.get("field") or "").casefold().split())
     if "budget" in field:
         now = _num(row.get("lifetime_budget" if field.startswith("lifetime") else "daily_budget"))
