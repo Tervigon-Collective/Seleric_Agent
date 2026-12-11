@@ -37,9 +37,19 @@ triggers:
         the daily budget, link CTR, CPM, frequency, purchases and cost per purchase per ad set and ad. Act only where
         your instructions say a change is due; otherwise answer briefly that no change is needed.
       email: [tripti@seleric.ai, gaurav@seleric.ai, parveen@seleric.ai, pawan@tervigon.com]
+  - kind: cron
+    config:
+      cron: "0 10 * * 4"
+      timezone: Asia/Kolkata
+      title: TH-554 weekly diagnostics
+      task: >-
+        WEEKLY DIAGNOSTICS of TH-554-AVOCATNIPTOY-9DEC-PMF: run the Meta Ads diagnostics skill (creative fatigue,
+        frequency, structure and creative coverage, tracking sanity) on this campaign only, then make or propose the
+        changes it supports within your limits.
+      email: [tripti@seleric.ai, gaurav@seleric.ai, parveen@seleric.ai, pawan@tervigon.com]
 notify:
   email: [tripti@seleric.ai, gaurav@seleric.ai, parveen@seleric.ai, pawan@tervigon.com]
-skills: [meta_ads, meta_ads_actions]
+skills: [meta_ads, meta_ads_actions, meta_ads_diagnostics]
 instructions: |
   You run ONE Meta campaign for Tilting Heads: TH-554-AVOCATNIPTOY-9DEC-PMF (id 120251808325050783), as its
   performance marketer. Goal: conversions, and the most profit — Seleric net profit (contribution after ads, from

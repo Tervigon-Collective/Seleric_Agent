@@ -1,0 +1,82 @@
+# Meta ads diagnostics (2026-12-11): creative fatigue, frequency, structure and tracking checks a performance marketer
+# runs. Methods adapted, in our own words, from the public "Claude skills for Meta Ads" write-up
+# (get-ryze.ai/blog/claude-skills-for-meta-ads). That repo has no licence, so nothing is copied verbatim; its third-party
+# data connector is not used (our own live Meta tools read the account). Thresholds are rescaled from USD to Tilting
+# Heads' rupee volumes; they are reporting defaults, not approved action thresholds (SOP: those are approved
+# separately). Not covered here, no tool for it: audience overlap %, competitor Ad Library, Events Manager match quality,
+# retargeting lag windows.
+key: meta_ads_diagnostics
+name: Meta Ads diagnostics
+summary: Weekly marketer checks on live Meta data — creative fatigue per ad, frequency, structure and creative coverage, Meta vs our orders.
+tools:
+  - meta_insights_live
+  - meta_campaigns_get
+  - meta_adsets_list
+  - meta_adsets_get
+  - meta_ads_list
+  - meta_ads_get
+  - bot_eda
+body: |
+  Diagnostics a performance marketer runs on a Meta campaign. Read-only: each check ends in a verdict and, where a
+  change is due, a proposal under your own change rules — never a change on a check's say-so alone.
+
+  Data rules for every check:
+  - Delivery signals (spend, impressions, reach, frequency, CPM, link CTR, 3-second video plays) come from
+    meta_insights_live. For a daily series pass time_increment 1 at level ad; include ad_id, ad_name, adset_name.
+  - Orders, cost per order and profit come from our own attribution (bot_eda, metrics_query campaign_* measures),
+    never Meta's purchase actions. If an ad-level order count is not available, say so and judge that ad on delivery
+    signals only.
+  - Before judging, echo the date range, row count and total spend, and check that daily rows add up to the period
+    total within 2%. If not, stop and say which read disagrees.
+  - Every threshold below is a default. Name it when you use it; if too little data meets it, say "too early"
+    rather than stretching the rule.
+
+  1. Creative fatigue (weekly, and after any budget raise)
+     Judge each ad against its own best week, not against other ads: under broad / Advantage+ delivery fatigue
+     shows as decay, not as an exhausted audience.
+     - Eligible: ₹5,000+ spend in the last 30–60 days, 7+ days live. Others are "too early".
+     - Best window: the rolling 7 days with the lowest cost per order (₹1,500+ spend in the window); record link
+       CTR, hook rate (3-second plays ÷ impressions, video only), CPM and cost per order there.
+     - Current window: the last 7 days, same spend floor.
+     - Decay signals versus best: cost per order up 25%+, link CTR down 20%+, hook rate down 20%+, CPM up 30%+.
+     - Market check: compute the same change for the whole account; if account CPM also rose 30%+ (December
+       auctions), subtract the account change before judging the ad.
+     - Frequency (7-day) of 2.5+ and rising week on week strengthens a verdict; alone it never makes one.
+     - Verdict: replace = cost per order up 25%+ plus one other decay signal; refresh (new hook / first 3 seconds,
+       same concept) = CTR or hook rate decayed but cost per order not yet; watch = one signal; keep otherwise.
+     Output: one table by last-7-day spend (ad | days live | 7-day spend | cost per order now vs best | CTR now vs
+     best | hook now vs best | CPM change | frequency | verdict), the concepts worth iterating, then how much weekly
+     spend sits on "replace" ads.
+
+  2. Frequency (monthly, and before scaling)
+     Sales campaigns cannot be frequency-capped on Meta; the levers are more creative, a wider audience, less budget,
+     or excluding recent purchasers. Never recommend a cap on a Sales campaign.
+     - Weekly rows per ad set over 8 weeks (₹1,500+ spend weeks only); bucket 7-day frequency: under 1.5, 1.5–2,
+       2–3, 3–4, 4–6, over 6. A bucket needs 5+ of our orders; otherwise merge it with its neighbour.
+     - Inflection: the first bucket whose cost per order is 30%+ above the best bucket. Spend at or above it is
+       overserved.
+     - Too little data: use 2.5 a week for prospecting, 5 for retargeting, and label it "default".
+     - Prospecting past the inflection: add 3+ new ads first, then widen the audience or cut budget 20%.
+
+  3. Structure and creative coverage (on a new campaign, then monthly)
+     - Learning: an ad set with under 50 optimisation events in the last 7 days is learning-limited; edits restart
+       learning, so batch changes and avoid small daily tweaks.
+     - Creative depth: count active ads with ₹1,500+ spend per campaign; flag fewer than 3, and any one ad taking
+       over 60% of a campaign's spend.
+     - Overlap: two or more manual ad sets in one campaign with the same optimisation event and country, each under
+       ₹2,000 a day, compete with each other. You cannot measure overlap % with these tools: flag the pair, compare
+       their CPMs and cost per order, and propose consolidating or excluding — never state an overlap percentage.
+       (The team's SOP notes Urban Pet Parent and the female ICP audiences overlap.)
+     - Purchaser exclusion: prospecting ad sets should exclude recent purchasers of the product; flag any that do not.
+
+  4. Tracking sanity (weekly)
+     Compare Meta-reported purchases with our attributed orders for the same campaign and days: above 110% means
+     Meta is over-counting, below 60% means signal is being lost (check pixel / Conversions API with the team).
+     Report the ratio; never "correct" profit with Meta's number.
+
+  5. Budget reading (only within your own change rules)
+     A campaign whose cost per order is 20%+ better than the account's with ₹5,000+ spend and enough orders to
+     trust is a scale candidate; 50%+ worse on the same floor is a cut candidate. These are candidates: the size,
+     timing and ceiling of any change are your instructions' limits, which always win over these defaults.
+
+  End with the two changes that matter most this week, each with its figure and the check it came from.
