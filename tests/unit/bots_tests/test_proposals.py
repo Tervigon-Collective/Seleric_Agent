@@ -331,6 +331,7 @@ async def test_auto_hold_scope_freshness_and_limits(monkeypatch):
                 "rows": {"id=111": {"daily_budget": 4000.0, "updated_time": old}}}}
 
     monkeypatch.setattr(proposals, "fresh_live", fresh_live)
+    monkeypatch.setattr(proposals, "owned_elsewhere", lambda bot: {})
     bot = {"bot_id": "b", "brand_id": 20}
     budget = lambda paise: [{"tool": "meta_campaigns_update_budget", "arguments": {"campaign_id": "111", "daily_budget": paise}}]
     assert await proposals.auto_hold(Client(), bot, "act", budget(360000)) is None  # 10 % cut, fresh data
@@ -360,6 +361,7 @@ async def test_auto_execute_applies_only_cuts_and_pauses(monkeypatch):
 
     held = []
     monkeypatch.setattr(proposals, "approve_report_proposal", approve_report)
+    monkeypatch.setattr(proposals, "owned_elsewhere", lambda bot: {})
     monkeypatch.setattr(proposals.store, "engine", lambda: type("E", (), {"begin": lambda self: FakeConn()})())
     monkeypatch.setattr(proposals.store, "add_activity", lambda *a, **k: held.append(k["summary"]))
     run = {"run_id": "r", "report": {"proposals": [

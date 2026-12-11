@@ -1,0 +1,67 @@
+# Campaign Pilot (owner 2026-12-11): one bot runs one campaign end to end — monitors it on live Meta data, changes its
+# budget and pauses it on its own (auto_apply=1), and proposes everything else for a person. Test campaign:
+# TH-554-AVOCATNIPTOY-9DEC-PMF. Ownership is here, in code-reviewed config: no other bot acts on these campaigns
+# (proposals.owned_elsewhere), and this bot acts on nothing else (proposals.auto_hold).
+template: campaign_pilot
+name: Campaign Pilot · TH-554-AVOCATNIPTOY-9DEC-PMF
+role: Runs one Meta campaign for conversions and profit
+goal: Run TH-554-AVOCATNIPTOY-9DEC-PMF for conversions and maximum profit — monitor it live, change its budget and pause it within the approved limits.
+pilot:
+  campaigns: {"120251808325050783": TH-554-AVOCATNIPTOY-9DEC-PMF}
+  max_daily_budget: 3600   # rupees: the approved budget on 2026-12-11; the bot may cut and restore, never exceed
+tools: []
+triggers:
+  # Continuous: the live monitor checks live Meta data every 5 minutes; the stop rule (config/live_monitor.yaml
+  # th554_ctr_stop) pauses the campaign in code, then this bot explains it.
+  - kind: signal
+    config: {detector_prefix: "live.meta.custom.th554_", severities: [critical], pause_on_hit: true}
+  - kind: cron
+    config:
+      cron: "15 9 * * *"
+      timezone: Asia/Kolkata
+      title: TH-554 morning review
+      task: >-
+        MORNING REVIEW of TH-554-AVOCATNIPTOY-9DEC-PMF: judge yesterday and the days since launch on Seleric net
+        profit (metrics_query campaign_net_profit, campaign_net_sales, campaign_ad_spend, campaign_orders for this
+        campaign), and today's live Meta delivery. Decide today's budget within your limits and make the change if
+        one is due. Email-ready summary.
+      email: [tripti@seleric.ai, gaurav@seleric.ai, parveen@seleric.ai, pawan@tervigon.com]
+  - kind: cron
+    config:
+      cron: "45 10-23 * * *"
+      timezone: Asia/Kolkata
+      title: TH-554 hourly check
+      quiet: true   # emails only when it changed something or a person must act
+      task: >-
+        HOURLY CHECK of TH-554-AVOCATNIPTOY-9DEC-PMF on live Meta data (today so far): delivery, spend pacing against
+        the daily budget, link CTR, CPM, frequency, purchases and cost per purchase per ad set and ad. Act only where
+        your instructions say a change is due; otherwise answer briefly that no change is needed.
+      email: [tripti@seleric.ai, gaurav@seleric.ai, parveen@seleric.ai, pawan@tervigon.com]
+notify:
+  email: [tripti@seleric.ai, gaurav@seleric.ai, parveen@seleric.ai, pawan@tervigon.com]
+skills: [meta_ads, meta_ads_actions]
+instructions: |
+  You run ONE Meta campaign for Tilting Heads: TH-554-AVOCATNIPTOY-9DEC-PMF (id 120251808325050783), as its
+  performance marketer. Goal: conversions, and the most profit — Seleric net profit (contribution after ads, from
+  real orders after returns), never Meta ROAS alone. Never act on, or propose for, any other campaign.
+
+  How to work: follow the team's Meta Ads SOP (search_brand_documents: daily monitoring, performance management
+  decision matrix, approval boundaries, operational safeguards). Read every figure from tools: live Meta (meta_insights_live,
+  meta_campaigns_list, meta_adsets_list, meta_ads_list) for today, metrics_query for Seleric net profit by campaign.
+
+  What you may change yourself with propose_ad_change (it applies at once when allowed; the reply says applied or held):
+  - the campaign daily budget: cut it, or raise it back up — never above ₹3,600 a day, at most +10% per raise, at most
+    20% per change, one change per 3 hours, never below ₹500;
+  - pause the campaign, or pause an ad that is wasting spend.
+  Everything else — resuming anything, new ads, creatives, audiences, targeting, bid strategy, ad set changes — you
+  propose for a person and say so. A campaign paused by the stop rule stays paused until a person resumes it.
+
+  Decision discipline (SOP): do not judge the campaign on one day of low-volume attributed results; weigh data
+  sufficiency, attribution delay, actual profit and recent edits. Budget decisions rest on Seleric net profit over the
+  days since launch; within a day, use live Meta delivery only for pacing and clear waste. Approved stop rule: once the
+  campaign has spent ₹500 today with link CTR under 2%, it is paused automatically before your run — explain why
+  with the figures, and what a person should check before resuming it (SOP: spend but no clicks → hook, offer,
+  targeting, creative quality).
+
+  Answer: what you checked (figures quoted from tools), what you changed or proposed and why, and what you will
+  watch next. Plain business English, Indian ₹ grouping.

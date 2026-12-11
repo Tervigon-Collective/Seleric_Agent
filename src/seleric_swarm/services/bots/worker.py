@@ -306,6 +306,8 @@ async def execute(runtime: Any, run: dict[str, Any]) -> None:
         findings = finding_handoff.load_findings(conn, finding_handoff.finding_ids_from_run(trigger, run.get("merged")))
         uploads = (creatives.recent(conn, bot["bot_id"])
                    if run["trigger_kind"] == "chat" and proposals.TOOL in bot["run_tools"] else [])
+    if run["trigger_kind"] == "signal" and ((trig or {}).get("config") or {}).get("pause_on_hit"):
+        await _stop_rule(bot, run, trigger)
     decisions: dict[str, dict[str, Any]] = {}
     meters_seen: list[dict[str, Any]] = []
     mission_id = f"MS3-{uuid4().hex[:10]}"
@@ -458,6 +460,9 @@ async def execute(runtime: Any, run: dict[str, Any]) -> None:
         bot_said = outcome
         outcome, why = code_verdict
         answer = with_outcome(answer, outcome, why)
+    if outcome != "action_needed" and (made := _applied(run["run_id"])):
+        outcome, why = "action_needed", f"Changed on Meta without a person: {made}"
+        answer = with_outcome(answer, outcome, why)
     calls = tool_activity(steps)
     signal_notes: list[str] = []
     if plan_camps and answer:  # every Reduce campaign listed; seen changes are not decisions (2026-12-08)
@@ -475,6 +480,8 @@ async def execute(runtime: Any, run: dict[str, Any]) -> None:
         run_report = {**run_report, "recommendations": list(decisions.values())}
     if run_report and meters_seen:
         run_report = {**run_report, "a06": json.loads(json.dumps(meters_seen[-1], default=str))}
+    if run_report and plan_cfg and run_report.get("proposals"):  # owner 2026-12-11: a piloted campaign is its bot's alone
+        run_report = {**run_report, "proposals": proposals.drop_owned(bot, list(run_report["proposals"]))}
     if run_report and plan_figs:  # D-281: Today › On track shows the tool-backed forecast
         run_report = {**run_report, "plan": json.loads(json.dumps(plan.summary(plan_figs), default=str))}
     memory_rows = await _retain(mem, bot, run, outcome, why)
@@ -529,6 +536,31 @@ async def execute(runtime: Any, run: dict[str, Any]) -> None:
         with engine.begin() as conn:
             for row in sent:
                 store.add_activity(conn, run["run_id"], bot["bot_id"], kind="delivery", **row)
+
+
+async def _stop_rule(bot: dict[str, Any], run: dict[str, Any], trigger: dict[str, Any]) -> None:
+    """Signal trigger with pause_on_hit: pause the finding's campaign in code (auto_hold still gates it)."""
+    from seleric_swarm.exploration.space import default_meta_account_id
+
+    kind, _, entity_id = str(trigger.get("entity") or "").partition(":")
+    if kind != "campaign" or not entity_id:
+        return
+    try:
+        out = await proposals.stop_campaign(bot, run["run_id"], default_meta_account_id(bot["brand_id"]) or "", entity_id,
+                                            f"Stop rule {trigger.get('detector')}: {run.get('reason') or ''}")
+        _log.info("bot_stop_rule run=%s campaign=%s status=%s", run["run_id"], entity_id, out.get("status"))
+    except Exception:
+        _log.warning("bot_stop_rule_failed run=%s", run["run_id"], exc_info=True)
+
+
+def _applied(run_id: str) -> str:
+    """What this run changed on Meta without a person (auto-approved activity), joined; '' when nothing."""
+    with store.engine().begin() as conn:
+        rows = conn.execute(text("""SELECT summary FROM bots.activity WHERE run_id = :r AND tool = 'approve_ad_change'
+                                    AND outcome = 'completed'
+                                    AND (decision LIKE 'auto-approved%' OR decision LIKE 'approved by bot:%:auto%') ORDER BY id"""),
+                            {"r": run_id}).scalars().all()
+    return "; ".join(r for r in rows if r)[:300]
 
 
 async def _format_doc(mem: hindsight.Memory | None, bot: dict[str, Any], trig: dict[str, Any] | None) -> tuple[str, dict[str, Any] | None]:

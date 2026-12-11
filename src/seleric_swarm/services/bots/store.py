@@ -111,7 +111,8 @@ def check_trigger(kind: str, config: dict[str, Any]) -> dict[str, Any]:
     prefix = str(config.get("detector_prefix") or "").strip()
     if not prefix or not sev:
         raise BotError("signal trigger needs detector_prefix and at least one severity")
-    return {"detector_prefix": prefix, "severities": sev}
+    # pause_on_hit: a stop rule — the finding's campaign is paused in code before the run (Campaign Pilot)
+    return {"detector_prefix": prefix, "severities": sev, **({"pause_on_hit": True} if config.get("pause_on_hit") else {})}
 
 
 def check_schedule(config: dict[str, Any]) -> dict[str, Any]:
@@ -147,6 +148,8 @@ def check_schedule(config: dict[str, Any]) -> dict[str, Any]:
             raise BotError(str(exc)) from exc
     if config.get("email"):
         out["email"] = check_notify({"email": list(config["email"])})["email"]
+    if config.get("quiet"):  # Campaign Pilot: an hourly check emails only when it needs or made a change
+        out["quiet"] = True
     return out
 
 

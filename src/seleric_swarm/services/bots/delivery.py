@@ -149,6 +149,8 @@ async def deliver(bot: dict[str, Any], run: dict[str, Any], outcome: str | None,
                   attachments: list[Attachment] | None = None, status: str | None = None) -> list[dict[str, Any]]:
     """Activity rows (kind ``delivery``) for this run: none when the B20 rule keeps it on the Bots page."""
     reason = why_notify(run["trigger_kind"], outcome, previous_outcome)
+    if outcome != "action_needed" and ((trigger or {}).get("config") or {}).get("quiet"):
+        reason = None
     if reason is None:
         return []
     rows = [{"tool": "notification_center", "outcome": "completed", "decision": outcome,

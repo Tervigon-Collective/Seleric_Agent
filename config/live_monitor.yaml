@@ -69,7 +69,21 @@ stats:
   learning_min_age_days: 3
 
 rules: {}
-custom_rules: []
+custom_rules:
+  # Campaign Pilot stop rule (owner 2026-12-11): once TH-554-AVOCATNIPTOY-9DEC-PMF has spent ₹500 today and its link CTR
+  # is under 2%, the pilot bot pauses the whole campaign in code (signal trigger pause_on_hit). A person resumes it.
+  - id: th554_ctr_stop
+    title: "TH-554 stop rule: ₹500 spent today and link CTR under 2%"
+    platform: meta
+    level: campaign
+    match: all
+    severity: critical
+    conditions:
+      - {field: name, op: eq, value: TH-554-AVOCATNIPTOY-9DEC-PMF}
+      - {field: metrics.today.spend, op: gte, value: 500}
+      - {field: metrics.today.ctr_link, op: lt, value: 2}
+    actions: [open_agent]
+    explain_hint: "Approved stop threshold for the Campaign Pilot test; the pilot bot pauses the campaign."
 
 notify:
   quiet_hours: {start: "23:00", end: "08:00"}

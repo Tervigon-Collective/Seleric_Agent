@@ -604,37 +604,82 @@ async def approve_report_proposal(client: Any, bot: dict[str, Any], run: dict[st
     return out
 
 
-async def auto_hold(client: Any, bot: dict[str, Any], account_id: str, calls: list[dict[str, Any]]) -> str | None:
+def pilot(bot: dict[str, Any]) -> dict[str, Any]:
+    """The template's ``pilot`` block (Campaign Pilot): {"campaigns": {id: name}, "max_daily_budget": rupees}, else {}."""
+    return dict(store.templates().get(str(bot.get("template") or ""), {}).get("pilot") or {})
+
+
+def owned_elsewhere(bot: dict[str, Any]) -> dict[str, str]:
+    """Campaigns {id: name} another enabled bot of this brand pilots: no other bot acts on them (owner 2026-12-11)."""
+    with store.engine().begin() as conn:
+        others = [b for b in store.list_bots(conn) if b["bot_id"] != bot.get("bot_id") and b.get("enabled")
+                  and str(b.get("brand_id")) == str(bot.get("brand_id"))]
+    return {str(k): str(v) for b in others for k, v in (pilot(b).get("campaigns") or {}).items()}
+
+
+def drop_owned(bot: dict[str, Any], items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Report decisions minus those on a campaign another bot pilots (by its exact live name)."""
+    from seleric_swarm.services.bots.tracking import _squash
+
+    names = {_squash(n) for n in owned_elsewhere(bot).values()}
+    return [p for p in items if _squash(str(p.get("entity") or "")) not in names]
+
+
+async def auto_hold(client: Any, bot: dict[str, Any], account_id: str, calls: list[dict[str, Any]],
+                    fresh: bool = True) -> str | None:
     """Why a change must wait for a person instead of auto-applying, or None. Auto-apply covers only campaign
     daily-budget cuts and pauses, on fresh hourly data, inside the brand's step / floor / gap limits."""
     from seleric_swarm.services.bots import plan
+    from seleric_swarm.services.bots.tracking import _rs
     from seleric_swarm.services.live_monitor.config import meta_tenant
 
     tenant = meta_tenant(int(bot["brand_id"])) if bot.get("brand_id") is not None else None
     if tenant is None:
         return "this brand has no action limits configured"
+    own = {str(k) for k in (pilot(bot).get("campaigns") or {})}
+    cap = float(pilot(bot).get("max_daily_budget") or 0)
     for c in calls:
         a = c.get("arguments") or {}
         budget = c.get("tool") == "meta_campaigns_update_budget" and a.get("daily_budget") is not None and "lifetime_budget" not in a
         pause = c.get("tool") == "meta_campaigns_set_status" and a.get("status") == "PAUSED"
-        if not a.get("campaign_id") or not (budget or pause) or c.get("from_steps"):
-            return "only campaign daily-budget changes and pauses run without a person"
+        ad_pause = own and c.get("tool") == "meta_ads_set_status" and a.get("status") == "PAUSED" and a.get("ad_id")
+        if not (a.get("campaign_id") or ad_pause) or not (budget or pause or ad_pause) or c.get("from_steps"):
+            return ("only budget changes and pauses on its own campaign run without a person" if own
+                    else "only campaign daily-budget changes and pauses run without a person")
     now = datetime.now(UTC)
-    env = await client.raw("build_dataset_query", plan.coverage_args(str(bot["brand_id"]), now.astimezone(IST).date()))
+    # fresh=False: a stop rule decided on live Meta data, so warehouse lag must not block the pause
+    env = await client.raw("build_dataset_query", plan.coverage_args(str(bot["brand_id"]), now.astimezone(IST).date())) if fresh else {}
     body = env.get("data") if isinstance(env.get("data"), dict) else env
-    if why := plan.stale_sources(body.get("sources") or [], now, tenant.actions.max_data_age_minutes):
+    if fresh and (why := plan.stale_sources(body.get("sources") or [], now, tenant.actions.max_data_age_minutes)):
         return "data is not fresh enough to act on: " + "; ".join(why)
     live = await fresh_live(client, account_id)
     names = (live.get(live_state.CAMPAIGNS) or {}).get("names") or {}
+    ads = (live.get(live_state.ADS) or {}).get("rows") or {}
+    taken = owned_elsewhere(bot)
     for c in calls:
         a = c["arguments"]
-        key = next((k for k in names if f"id={a['campaign_id']}" in k.split(",")), None)
+        if c["tool"] == "meta_ads_set_status":
+            ad = next((r for k, r in ads.items() if f"id={a['ad_id']}" in k.split(",")), None)
+            if ad is None or str(ad.get("campaign_id")) not in own:
+                return f"ad {a['ad_id']} is not serving in a campaign this bot pilots"
+            continue
+        cid = str(a["campaign_id"])
+        if own and cid not in own:
+            return f"campaign {cid} is not one this bot pilots"
+        if cid in taken:
+            return f"{taken[cid]} is piloted by another bot; it decides changes there"
+        key = next((k for k in names if f"id={cid}" in k.split(",")), None)
         if key is None:
-            return f"campaign {a['campaign_id']} is not active on Meta right now"
+            return f"campaign {cid} is not active on Meta right now"
         if c["tool"] == "meta_campaigns_update_budget":
             live_budget = float(((live[live_state.CAMPAIGNS].get("rows") or {}).get(key) or {}).get("daily_budget") or 0)
-            if not live_budget or int(a["daily_budget"]) / 100 > live_budget:
+            new = int(a["daily_budget"]) / 100
+            if not live_budget or (new > live_budget and not cap):
                 return "budget raises wait for a person; only cuts and pauses run on their own"
+            if new > live_budget and new > cap:
+                return f"{_rs(new)} is above this bot's approved {_rs(cap)} a day"
+            if new > live_budget * 1.10:  # Seleric MCP refuses a raise over +10 %
+                return f"a raise from {_rs(live_budget)} to {_rs(new)} is over the 10% Meta-write limit"
             try:
                 guardrail({"entity": names[key], "field": "daily budget", "proposed": int(a["daily_budget"]) / 100},
                           live, {}, bot["brand_id"], key=key)
@@ -644,7 +689,8 @@ async def auto_hold(client: Any, bot: dict[str, Any], account_id: str, calls: li
 
 
 async def maybe_auto_apply(client: Any, bot: dict[str, Any], run_id: str | None, filed: dict[str, Any],
-                           account_id: str = "", calls: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+                           account_id: str = "", calls: list[dict[str, Any]] | None = None,
+                           fresh: bool = True) -> dict[str, Any]:
     """When auto_apply is on and actions are enabled, approve a just-filed proposal without a person — unless
     auto_hold finds a reason it must wait; then it stays awaiting approval with that reason recorded."""
     from seleric_swarm.services.live_monitor import actions
@@ -655,7 +701,7 @@ async def maybe_auto_apply(client: Any, bot: dict[str, Any], run_id: str | None,
     if not request_id:
         return filed
     try:
-        hold = await auto_hold(client, bot, account_id, calls or [])
+        hold = await auto_hold(client, bot, account_id, calls or [], fresh)
     except Exception as exc:  # a failed freshness or live read never auto-applies
         hold = f"could not check data freshness or live state ({type(exc).__name__}: {exc})"[:300]
     if hold:
@@ -696,8 +742,9 @@ async def auto_execute(bot: dict[str, Any], run: dict[str, Any], account_id: str
     from seleric_swarm.services.bots import decisions
     from seleric_swarm.services.live_monitor import actions
 
+    mine = drop_owned(bot, list((run.get("report") or {}).get("proposals") or []))
     todo = [(i, p) for i, p in enumerate((run.get("report") or {}).get("proposals") or [])
-            if decisions.kind_of(p) in ("cut", "pause")]
+            if decisions.kind_of(p) in ("cut", "pause") and p in mine]
     if not todo or not auto_apply_on(bot) or not actions.actions_enabled() or not account_id:
         return []
     if client is None:
@@ -723,6 +770,24 @@ async def auto_execute(bot: dict[str, Any], run: dict[str, Any], account_id: str
         if own:
             await client.aclose()
     return out
+
+
+async def stop_campaign(bot: dict[str, Any], run_id: str, account_id: str, campaign_id: str, why: str,
+                        client: Any = None) -> dict[str, Any]:
+    """A stop rule fired (signal trigger with pause_on_hit): file the campaign pause in code, and with auto_apply on
+    run it now through auto_hold. The model never decides whether a stop rule applies."""
+    calls = [{"tool": "meta_campaigns_set_status", "arguments": {"campaign_id": str(campaign_id), "status": "PAUSED"}}]
+    own = client is None
+    if own:
+        from seleric_swarm.services.live_monitor.mcp import McpClient
+        client = McpClient()
+    try:
+        filed = await propose(client, bot, run_id, account_id, calls, f"Pause {pilot(bot).get('campaigns', {}).get(str(campaign_id), campaign_id)} (stop rule)"[:300],
+                              why[:1000], requested_by=f"bot:{bot['bot_id']}:stop-rule")
+        return await maybe_auto_apply(client, bot, run_id, filed, account_id, calls, fresh=False)
+    finally:
+        if own:
+            await client.aclose()
 
 
 def build(bot: dict[str, Any], run_id: str | None, account_id: str, client_factory: Callable[[], Any] | None = None,
