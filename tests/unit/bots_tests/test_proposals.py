@@ -335,8 +335,109 @@ async def test_auto_hold_scope_freshness_and_limits(monkeypatch):
     budget = lambda paise: [{"tool": "meta_campaigns_update_budget", "arguments": {"campaign_id": "111", "daily_budget": paise}}]
     assert await proposals.auto_hold(Client(), bot, "act", budget(360000)) is None  # 10 % cut, fresh data
     assert "20%" in await proposals.auto_hold(Client(), bot, "act", budget(200000))
+    assert "raises wait" in await proposals.auto_hold(Client(), bot, "act", budget(420000))  # +5 %: a person decides
     assert "only campaign" in await proposals.auto_hold(Client(), bot, "act", [{"tool": "meta_campaigns_create", "arguments": {}}])
     assert "not active" in await proposals.auto_hold(Client(), bot, "act", [
         {"tool": "meta_campaigns_set_status", "arguments": {"campaign_id": "999", "status": "PAUSED"}}])
     reach["at"] = datetime.now(UTC) - timedelta(hours=4)
     assert "not fresh" in await proposals.auto_hold(Client(), bot, "act", budget(360000))
+
+
+@pytest.mark.asyncio
+async def test_auto_execute_applies_only_cuts_and_pauses(monkeypatch):
+    monkeypatch.setattr("seleric_swarm.services.live_monitor.actions.actions_enabled", lambda: True)
+    seen = []
+
+    async def approve_report(client, bot, run, index, approver, account_id, auto=False):
+        seen.append((index, auto))
+        if index == 1:
+            raise proposals.ProposalError("data is not fresh enough to act on: x")
+        return {"status": "executed"}
+
+    class FakeConn:
+        def __enter__(self): return self
+        def __exit__(self, *a): pass
+
+    held = []
+    monkeypatch.setattr(proposals, "approve_report_proposal", approve_report)
+    monkeypatch.setattr(proposals.store, "engine", lambda: type("E", (), {"begin": lambda self: FakeConn()})())
+    monkeypatch.setattr(proposals.store, "add_activity", lambda *a, **k: held.append(k["summary"]))
+    run = {"run_id": "r", "report": {"proposals": [
+        {"entity": "A", "field": "daily budget", "current": 3000, "proposed": 2500},   # cut
+        {"entity": "B", "field": "status", "action": "pause"},                       # pause, held by the gate
+        {"entity": "C", "field": "daily budget", "current": 3000, "proposed": 3300},   # raise: never
+        {"entity": "D", "field": "status", "action": "resume"},                      # resume: never
+        {"entity": "Account", "field": ""}]}}
+    off = await proposals.auto_execute({"bot_id": "b", "limits": {"auto_apply": 0}}, run, "act", client=object())
+    assert off == [] and seen == []
+    out = await proposals.auto_execute({"bot_id": "b", "limits": {"auto_apply": 1}}, run, "act", client=object())
+    assert seen == [(0, True), (1, True)]
+    assert [o["status"] for o in out] == ["executed", "held"] and held == ["B: data is not fresh enough to act on: x"]
+
+
+@pytest.mark.asyncio
+async def test_auto_approval_of_a_report_cut_must_pass_the_gate(monkeypatch):
+    calls = {"propose": 0, "approve": 0}
+
+    async def resolve(client, account_id, entity):
+        return {"id": "c1", "status": "ACTIVE", "name": entity}
+
+    async def propose(*_a, **_k):
+        calls["propose"] += 1
+        return {"status": "awaiting_approval", "request_id": "lar_1"}
+
+    async def approve(client, request_id, who, bot_id=None):
+        calls["approve"] += 1
+        calls["who"] = who
+        return {"status": "executed"}
+
+    async def nothing_live(*_a):
+        return {"meta_campaigns_list": {"rows": {}, "names": {}}}
+
+    class FakeConn:
+        def __enter__(self): return self
+        def __exit__(self, *a): pass
+
+    hold = {"why": "budget raises wait for a person; only cuts and pauses run on their own"}
+
+    async def auto_hold(*_a):
+        return hold["why"]
+
+    monkeypatch.setattr(proposals, "resolve_campaign", resolve)
+    monkeypatch.setattr(proposals, "fresh_live", nothing_live)
+    monkeypatch.setattr(proposals, "propose", propose)
+    monkeypatch.setattr(proposals, "auto_hold", auto_hold)
+    monkeypatch.setattr(proposals, "match_pending", lambda *a, **k: None)
+    monkeypatch.setattr(proposals, "_record_taken", lambda *a, **k: None)
+    monkeypatch.setattr("seleric_swarm.services.live_monitor.actions.approve", approve)
+    monkeypatch.setattr(store, "engine", lambda: type("E", (), {"begin": lambda self: FakeConn()})())
+    monkeypatch.setattr(store, "add_activity", lambda *a, **k: None)
+    bot = {"bot_id": "bot_1", "name": "Campaign Execution", "brand_id": 20, "limits": {"auto_apply": 1}}
+    run = {"run_id": "run_1", "report": {"proposals": [
+        {"entity": "TH-1", "field": "daily budget", "current": 3000, "proposed": 2700}]}}
+    with pytest.raises(proposals.ProposalError, match="raises wait"):
+        await proposals.approve_report_proposal(None, bot, run, 0, "", "act_1", auto=True)
+    assert calls["propose"] == 0 and calls["approve"] == 0
+    hold["why"] = None
+    out = await proposals.approve_report_proposal(None, bot, run, 0, "", "act_1", auto=True)
+    assert out["status"] == "executed" and calls["who"] == "bot:bot_1:auto"
+
+
+@pytest.mark.asyncio
+async def test_chat_filed_changes_never_auto_apply(monkeypatch):
+    applied = []
+
+    async def propose(*_a, **_k):
+        return {"status": "awaiting_approval", "request_id": "lar_1"}
+
+    async def maybe(client, bot, run_id, out, *a):
+        applied.append(run_id)
+        return out
+
+    monkeypatch.setattr(proposals, "propose", propose)
+    monkeypatch.setattr(proposals, "maybe_auto_apply", maybe)
+    bot = {"bot_id": "b", "limits": {"auto_apply": 1}}
+    for requested_by, run_id in (("chat:u1", None), (None, "run_1")):
+        tool = proposals.build(bot, run_id, "act", client_factory=lambda: None, requested_by=requested_by)[0]
+        await tool(None, [{"tool": "meta_campaigns_set_status", "arguments": {}}], "s", "r")
+    assert applied == ["run_1"]

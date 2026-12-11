@@ -513,6 +513,13 @@ async def execute(runtime: Any, run: dict[str, Any]) -> None:
         if written:
             store.add_activity(conn, run["run_id"], bot["bot_id"], kind="note", outcome="completed",
                                summary=f"Wrote diagnosis onto finding(s): {', '.join(written)}")
+    if plan_cfg and run_report:  # owner 2026-12-11: Campaign Execution's cuts and pauses run when auto_apply is on
+        try:
+            from seleric_swarm.exploration.space import default_meta_account_id
+
+            await proposals.auto_execute(bot, {**run, "report": run_report}, default_meta_account_id(bot["brand_id"]) or "")
+        except Exception:
+            _log.warning("bot_auto_execute_failed run=%s", run["run_id"], exc_info=True)
     try:
         sent = await delivery.deliver(bot, run, outcome, why, answer, previous, trig, attachments=run_attachments, status=status)
     except Exception:

@@ -521,14 +521,15 @@ def _record_taken(conn: Any, bot: dict[str, Any], proposal: dict[str, Any], live
 
 
 async def approve_report_proposal(client: Any, bot: dict[str, Any], run: dict[str, Any], index: int, approver: str,
-                                  account_id: str) -> dict[str, Any]:
+                                  account_id: str, auto: bool = False) -> dict[str, Any]:
     """Approve the decision at report.proposals[index]: reuse a pending request, or file from the report then approve.
 
-    A pause that is already live on Meta is recorded as executed without another write.
+    A pause that is already live on Meta is recorded as executed without another write. ``auto``: the bot approves
+    itself (auto_execute) — every call must pass auto_hold, and a request already waiting is left to its person.
     """
     from seleric_swarm.services.live_monitor import actions
 
-    who = check_approver(approver)
+    who = f"bot:{bot['bot_id']}:auto" if auto else check_approver(approver)
     report = run.get("report") or {}
     proposals_list = list(report.get("proposals") or [])
     if index < 0 or index >= len(proposals_list):
@@ -551,6 +552,8 @@ async def approve_report_proposal(client: Any, bot: dict[str, Any], run: dict[st
     if seen and seen["state"] != "open":
         raise ProposalError(seen["note"])
     guardrail(proposal, now, names, bot.get("brand_id"))
+    if auto and request_id is not None:
+        raise ProposalError("a change for this campaign is already waiting for a person's approval")
     if request_id is None:
         entity = str(proposal.get("entity") or "").strip()
         if not entity:
@@ -576,10 +579,14 @@ async def approve_report_proposal(client: Any, bot: dict[str, Any], run: dict[st
                                    decision=f"approved by {who} (already paused)",
                                    summary=out["message"], detail=out)
             return out
+        if auto and (hold := await auto_hold(client, bot, account_id, calls)):
+            raise ProposalError(hold)
         reason = str(proposal.get("reason") or proposal.get("condition") or "Approved from the Needs action card.")
         filed = await propose(client, bot, run["run_id"], account_id, calls, summary[:300], reason[:1000],
                               requested_by=f"approve-report:{who}")
         if filed.get("status") == "already_pending":
+            if auto:
+                raise ProposalError("a change for this campaign is already waiting for a person's approval")
             request_id = filed["request_id"]
         elif filed.get("status") == "awaiting_approval":
             request_id = filed["request_id"]
@@ -599,7 +606,7 @@ async def approve_report_proposal(client: Any, bot: dict[str, Any], run: dict[st
 
 async def auto_hold(client: Any, bot: dict[str, Any], account_id: str, calls: list[dict[str, Any]]) -> str | None:
     """Why a change must wait for a person instead of auto-applying, or None. Auto-apply covers only campaign
-    daily-budget changes and pauses, on fresh hourly data, inside the brand's step / floor / gap limits."""
+    daily-budget cuts and pauses, on fresh hourly data, inside the brand's step / floor / gap limits."""
     from seleric_swarm.services.bots import plan
     from seleric_swarm.services.live_monitor.config import meta_tenant
 
@@ -625,6 +632,9 @@ async def auto_hold(client: Any, bot: dict[str, Any], account_id: str, calls: li
         if key is None:
             return f"campaign {a['campaign_id']} is not active on Meta right now"
         if c["tool"] == "meta_campaigns_update_budget":
+            live_budget = float(((live[live_state.CAMPAIGNS].get("rows") or {}).get(key) or {}).get("daily_budget") or 0)
+            if not live_budget or int(a["daily_budget"]) / 100 > live_budget:
+                return "budget raises wait for a person; only cuts and pauses run on their own"
             try:
                 guardrail({"entity": names[key], "field": "daily budget", "proposed": int(a["daily_budget"]) / 100},
                           live, {}, bot["brand_id"], key=key)
@@ -677,6 +687,42 @@ async def maybe_auto_apply(client: Any, bot: dict[str, Any], run_id: str | None,
                                        + (f" ({out['error']})" if out.get("error") else ""),
                                detail=out)
     return filed
+
+
+async def auto_execute(bot: dict[str, Any], run: dict[str, Any], account_id: str, client: Any = None) -> list[dict[str, Any]]:
+    """A finished run's cuts and pauses (report.proposals), applied without a person when the bot's auto_apply is on.
+    Each goes through approve_report_proposal(auto=True); one the gate holds keeps its Approve card, and the reason
+    is on the run's timeline. Raises, resumes and account calls are never touched here."""
+    from seleric_swarm.services.bots import decisions
+    from seleric_swarm.services.live_monitor import actions
+
+    todo = [(i, p) for i, p in enumerate((run.get("report") or {}).get("proposals") or [])
+            if decisions.kind_of(p) in ("cut", "pause")]
+    if not todo or not auto_apply_on(bot) or not actions.actions_enabled() or not account_id:
+        return []
+    if client is None:
+        from seleric_swarm.services.live_monitor.mcp import McpClient
+        client, own = McpClient(), True
+    else:
+        own = False
+    out = []
+    try:
+        for i, p in todo:
+            entity = str(p.get("entity") or "")
+            try:
+                res = await approve_report_proposal(client, bot, run, i, "", account_id, auto=True)
+            except Exception as exc:  # one held or failed decision never stops the rest
+                res = {"status": "held", "error": (getattr(exc, "message", None) or str(exc))[:500]}
+                with store.engine().begin() as conn:
+                    store.add_activity(conn, run["run_id"], bot["bot_id"], kind="note", tool="approve_ad_change",
+                                       target=entity[:200], outcome="completed", scope="meta_ads:write",
+                                       decision="auto-apply held for a person", summary=f"{entity}: {res['error']}",
+                                       detail=res)
+            out.append({"entity": entity, **res})
+    finally:
+        if own:
+            await client.aclose()
+    return out
 
 
 def build(bot: dict[str, Any], run_id: str | None, account_id: str, client_factory: Callable[[], Any] | None = None,
@@ -733,7 +779,8 @@ def build(bot: dict[str, Any], run_id: str | None, account_id: str, client_facto
         try:
             out = await propose(client, bot, run_id, account_id, calls, summary, reason,
                                 thread_id=thread_id, requested_by=requested_by)
-            out = await maybe_auto_apply(client, bot, run_id, out, account_id, calls)
+            if not str(requested_by or "").startswith("chat:"):  # a person asked in chat: a person approves it
+                out = await maybe_auto_apply(client, bot, run_id, out, account_id, calls)
         except ProposalError as exc:
             return json.dumps({"status": "refused", "message": str(exc)})
         finally:
