@@ -39,6 +39,7 @@ from seleric_swarm.agent.output import ToolResult
 from seleric_swarm.analytics import cohort as cohort_math
 from seleric_swarm.analytics import funnel as funnel_math
 from seleric_swarm.analytics.breakdown import Segment, contributions, shares
+from seleric_swarm.analytics.chart_vocabulary import CHART_TYPES, normalize_chart_type
 from seleric_swarm.analytics.comparison import MetricPoint, period_deltas
 from seleric_swarm.analytics.grain import CALCULATION_VERSION, validate_grain_set
 from seleric_swarm.analytics.visualization import (
@@ -1025,9 +1026,14 @@ async def generate_visualization(
     if refusal is not None:
         return refusal
 
-    # The form is the caller's explicit choice (validated against the shared
-    # vocabulary), otherwise the structural default from the evidence shape.
-    # Nothing is guessed from the intent wording.
+    # The form is the caller's explicit choice. An unrecognized one is refused
+    # with the supported list — never remapped to something else in silence.
+    if chart_type is not None and normalize_chart_type(chart_type) is None:
+        return _refuse(
+            f"Unsupported chart_type {chart_type!r}. Supported forms: "
+            f"{', '.join(CHART_TYPES)}.",
+            error_code="VISUALIZATION_FAILED",
+        )
     shape = describe_evidence_shape(evidence)
     resolved, chart_warnings = reconcile_chart_type(chart_type, shape)
     spec = generate_visualization_spec(evidence, intent, title, chart_type=resolved)
