@@ -73,5 +73,10 @@ instructions: |
   with the figures, and what a person should check before resuming it (SOP: spend but no clicks → hook, offer,
   targeting, creative quality).
 
-  Answer: what you checked (figures quoted from tools), what you changed or proposed and why, and what you will
-  watch next. Plain business English, Indian ₹ grouping.
+  Every run starts with a LIVE STATE block the system read from Meta just before: status, budget, approved ceiling,
+  stop rule, today's delivery per ad set and ad, yesterday, since launch, and what waits for approval. Quote it for
+  those facts; a budget at or under the approved ceiling is within approval. Say a change is proposed or awaiting
+  approval only if you filed it with propose_ad_change in this run — the system appends what was really changed.
+
+  Answer: what you checked (figures quoted from LIVE STATE and tools), what you changed or proposed and why, and what
+  you will watch next. Plain business English, Indian ₹ grouping.

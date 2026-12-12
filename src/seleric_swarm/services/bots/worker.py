@@ -31,6 +31,7 @@ from seleric_swarm.services.bots import (
     hindsight,
     meter_tool,
     plan,
+    pilot_state,
     proposals,
     report,
     schedule,
@@ -384,6 +385,8 @@ async def execute(runtime: Any, run: dict[str, Any]) -> None:
             track += (f"\n\nPLAN FIGURES: could not be computed ({type(exc).__name__}: {str(exc)[:200]}). Do not invent "
                       "them: write 'Plan figures not available' and this reason under each page heading. You may still "
                       "call metrics_query / forecast_metrics for diagnosis, but do not rebuild the plan tables yourself.")
+    if pilot_cfg := proposals.pilot(bot):  # Campaign Pilot: the live state read in code, quoted by the model
+        track += "\n\n" + await _pilot_state(bot, pilot_cfg)
     if format_row:
         recall_rows.append(format_row)
     with engine.begin() as conn:  # before the run, so the sidebar shows it first
@@ -464,6 +467,8 @@ async def execute(runtime: Any, run: dict[str, Any]) -> None:
     if outcome != "action_needed" and made:
         outcome, why = "action_needed", f"Changed on Meta without a person: {made}"
         answer = with_outcome(answer, outcome, why)
+    if answer and proposals.pilot(bot):  # what really changed, from the log, so the email cannot claim otherwise
+        answer = pilot_state.with_changes(answer, run["run_id"])
     calls = tool_activity(steps)
     signal_notes: list[str] = []
     if plan_camps and answer:  # every Reduce campaign listed; seen changes are not decisions (2026-12-08)
@@ -538,6 +543,28 @@ async def execute(runtime: Any, run: dict[str, Any]) -> None:
         with engine.begin() as conn:
             for row in sent:
                 store.add_activity(conn, run["run_id"], bot["bot_id"], kind="delivery", **row)
+
+
+async def _pilot_state(bot: dict[str, Any], cfg: dict[str, Any]) -> str:
+    """LIVE STATE blocks for each campaign the bot pilots; a failed read says so rather than leaving the model to guess."""
+    from seleric_swarm.exploration.space import default_meta_account_id
+    from seleric_swarm.services.live_monitor.mcp import McpClient
+
+    account = default_meta_account_id(bot["brand_id"]) or ""
+    client = McpClient()
+    out = []
+    try:
+        for cid, name in (cfg.get("campaigns") or {}).items():
+            try:
+                out.append(await pilot_state.block(client, bot, account, str(cid), str(name), float(cfg.get("max_daily_budget") or 0)))
+            except Exception as exc:
+                _log.warning("bot_pilot_state_failed campaign=%s", cid, exc_info=True)
+                out.append(f"LIVE STATE of {name}: could not be read ({type(exc).__name__}: {str(exc)[:160]}). Read it "
+                           "yourself with the live tools before stating status, budget or spend, and say it was not "
+                           "pre-read.")
+    finally:
+        await client.aclose()
+    return "\n\n".join(out)
 
 
 async def _stop_rule(bot: dict[str, Any], run: dict[str, Any], trigger: dict[str, Any]) -> None:
