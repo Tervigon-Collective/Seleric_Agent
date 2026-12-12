@@ -38,10 +38,10 @@ export function pooled(entities: MeterEntity[]): number | null {
 }
 
 const SIZE = {
-  lg: { w: 240, r: 92, stroke: 26, ticks: true },
-  xs: { w: 60, r: 23, stroke: 7, ticks: false },
-  md: { w: 132, r: 50, stroke: 14, ticks: false },
-  sm: { w: 88, r: 34, stroke: 10, ticks: false },
+  lg: { w: 240, r: 92, stroke: 8, ticks: true },
+  xs: { w: 60, r: 23, stroke: 3, ticks: false },
+  md: { w: 132, r: 50, stroke: 5, ticks: false },
+  sm: { w: 88, r: 34, stroke: 4, ticks: false },
 } as const;
 
 /**
@@ -58,11 +58,10 @@ export function Gauge({ at, band, size = "md", edges, label }: {
     const [x0, y0] = point(a, s.r), [x1, y1] = point(b, s.r);
     return `M ${x0.toFixed(2)} ${y0.toFixed(2)} A ${s.r} ${s.r} 0 0 1 ${x1.toFixed(2)} ${y1.toFixed(2)}`;
   };
-  const gap = 0.006;
+  const gap = 0.012;
   const p = Math.min(1, Math.max(0, at));
-  const [tx, ty] = point(p, s.r - s.stroke / 2 - (size === "sm" || size === "xs" ? 2 : 4));
-  const ang = Math.PI * (1 - p), nx = -Math.sin(ang), ny = -Math.cos(ang), base = { lg: 6, md: 3.6, sm: 2.6, xs: 2 }[size];
-  const needle = `${tx.toFixed(2)},${ty.toFixed(2)} ${(cx + nx * base).toFixed(2)},${(cy + ny * base).toFixed(2)} ${(cx - nx * base).toFixed(2)},${(cy - ny * base).toFixed(2)}`;
+  const [tx, ty] = point(p, s.r - s.stroke / 2 - (size === "lg" ? 6 : 3));
+  const thin = size === "lg" ? 1.75 : 1.25;
   return (
     <svg viewBox={`0 0 ${s.w} ${h}`} width={s.w} height={h} role="img" aria-label={label} className="size-auto shrink-0 overflow-visible">
       {ORDER.map((b, i) => (
@@ -73,8 +72,8 @@ export function Gauge({ at, band, size = "md", edges, label }: {
         const [x, y] = point(e, s.r + s.stroke / 2 + 10);
         return <text key={e} x={x} y={y} textAnchor={i ? "start" : "end"} dominantBaseline="central" fontSize="10" className="fill-muted-foreground">{edges[i]}</text>;
       })}
-      <polygon points={needle} className="fill-foreground" />
-      <circle cx={cx} cy={cy} r={base + (size === "lg" ? 3 : 1.5)} className="fill-foreground" />
+      <line x1={cx} y1={cy} x2={tx} y2={ty} strokeWidth={thin} strokeLinecap="round" className="stroke-foreground" />
+      <circle cx={cx} cy={cy} r={thin * 1.6} className="fill-foreground" />
     </svg>
   );
 }

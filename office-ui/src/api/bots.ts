@@ -174,16 +174,44 @@ export interface MeterView {
   entities: { name: string; meters: { id: string; label: string; unit: string; value: number | null; normal: number | null; reason: string | null; vs_goal: string | null; vs_normal: string | null }[] }[];
   worst_campaigns: { campaign_id: string; name: string; profit: number; spend: number; orders: number }[];
 }
-/** D-281: Campaign Execution's plan figures saved on a brief. Net = Shopify net sales; placement and pace_target are
- * sales before returns (order totals so far, and where they should be by the cut hour). */
+/** Shared day forecast (GET /v1/bots/forecast): Chronos P50 + order-date return basis. Not owned by CE. */
+export interface DayForecast {
+  brand_id: string;
+  day: string;
+  p50: number;
+  forecast: number;
+  p10: number | null;
+  p90: number | null;
+  downside: number | null;
+  strong: number | null;
+  return_rate: number | null;
+  estimated_returns: number | null;
+  sales_before_returns: number | null;
+  margin: number | null;
+  engine?: string | null;
+  model_id?: string | null;
+  forecast_source?: string | null;
+  forecast_engine?: string | null;
+  computed_at?: string | null;
+  age_s?: number;
+  ttl_s?: number;
+  fresh?: boolean;
+  /** Optional pace fields if a brief later attaches them; not required for the headline. */
+  today?: { cut: number | null; placement: number | null; pace_target: number | null; reforecast: number | null } | null;
+}
+
+/** @deprecated Prefer DayForecast from /v1/bots/forecast. Kept for older inbox plan payloads. */
 export interface PlanSummary {
   day: string;
   forecast: number | null;
+  p50?: number | null;
   downside: number | null;
   strong: number | null;
   mae: number | null;
   margin: number | null;
   return_rate: number | null;
+  forecast_source?: string | null;
+  forecast_engine?: string | null;
   today: { cut: number | null; placement: number | null; pace_target: number | null; reforecast: number | null } | null;
 }
 
@@ -312,6 +340,11 @@ export class BotsApi {
   }
   inbox(days = 1): Promise<{ runs: BotRun[] }> { return this.http.request(`/v1/bots/inbox?days=${days}`); }
   decisions(days = 7): Promise<Ledger> { return this.http.request(`/v1/bots/decisions?days=${days}`); }
+  forecast(brandId = "20", force = false): Promise<DayForecast> {
+    const q = new URLSearchParams({ brand_id: brandId });
+    if (force) q.set("force", "true");
+    return this.http.request(`/v1/bots/forecast?${q}`);
+  }
   meter(level: "campaign" | "ad"): Promise<PeerMeter> { return this.http.request(`/v1/bots/meter?level=${level}`); }
   meterSettings(): Promise<{ value: MeterSettings; version: number; defaults: MeterSettings }> { return this.http.request("/v1/bots/meter/settings"); }
   saveMeterSettings(expectedVersion: number, value: MeterSettings): Promise<{ value: MeterSettings; version: number; defaults: MeterSettings }> {

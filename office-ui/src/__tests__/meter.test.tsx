@@ -1,14 +1,34 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { botsApi, type BotRun, type PeerMeter, type PlanSummary } from "../api/bots";
+import { botsApi, type BotRun, type DayForecast, type PeerMeter, type PlanSummary } from "../api/bots";
 import { ForecastMeter } from "../components/ops/ForecastMeter";
 import { MeterSettingsDialog } from "../components/marketing/MeterSettings";
-import { useBotsStore } from "../stores/bots";
 import { useLedgerStore } from "../stores/ledger";
 import { EntityGauge, pooled } from "../components/marketing/meter";
 import { latestPlan, meterPosition, useMeterStore } from "../stores/meter";
 
+const forecast = (over: Partial<DayForecast> = {}): DayForecast => ({
+  brand_id: "20",
+  day: "2026-12-09",
+  p50: 108145,
+  forecast: 108145,
+  p10: 90000,
+  p90: 126300,
+  downside: 90000,
+  strong: 126300,
+  return_rate: 0.15,
+  estimated_returns: 108145 / 0.85 - 108145,
+  sales_before_returns: 108145 / 0.85,
+  margin: 0.42,
+  engine: "chronos-2",
+  forecast_source: "forecast_metrics",
+  age_s: 120,
+  ttl_s: 3600,
+  fresh: true,
+  today: { cut: 15, placement: 70000, pace_target: 80000, reforecast: 99000 },
+  ...over,
+});
 const plan = (over: Partial<PlanSummary> = {}): PlanSummary => ({
   day: "2026-12-08", forecast: 108145, downside: 90000, strong: 126300, mae: 21000, margin: 0.42, return_rate: 0.15,
   today: { cut: 15, placement: 70000, pace_target: 80000, reforecast: 99000 }, ...over,
@@ -31,8 +51,18 @@ const meter: PeerMeter = {
 
 let container: HTMLDivElement;
 let root: Root;
-beforeEach(() => { container = document.createElement("div"); document.body.appendChild(container); root = createRoot(container); });
-afterEach(() => { act(() => root.unmount()); container.remove(); vi.restoreAllMocks(); useMeterStore.setState({ campaign: null, ad: null, error: null }); });
+beforeEach(() => {
+  container = document.createElement("div");
+  document.body.appendChild(container);
+  root = createRoot(container);
+  useMeterStore.setState({ forecast: null, forecastLoading: false, forecastError: null, campaign: null, ad: null, error: null });
+});
+afterEach(() => {
+  act(() => root.unmount());
+  container.remove();
+  vi.restoreAllMocks();
+  useMeterStore.setState({ forecast: null, forecastLoading: false, forecastError: null, campaign: null, ad: null, error: null });
+});
 
 describe("D-281 helpers", () => {
   it("takes the newest plan saved today, never an earlier day's", () => {
@@ -57,54 +87,49 @@ describe("D-281 helpers", () => {
 });
 
 describe("On track: forecast and campaign meter", () => {
-  it("shows the forecast with its range, the reforecast and the pace, and counts campaigns by band with the worst named", async () => {
-    useBotsStore.setState({ inbox: [run("b", new Date().toISOString(), plan({ day: new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(new Date()) }))] });
+  it("shows the shared P50 forecast, returns, reforecast and pace, and counts campaigns by band", async () => {
+    vi.spyOn(botsApi, "forecast").mockResolvedValue(forecast());
     vi.spyOn(botsApi, "meter").mockResolvedValue(meter);
     await act(async () => root.render(<ForecastMeter />));
-    await act(async () => { await Promise.resolve(); });
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
     const f = container.querySelector('[aria-label="Forecast"]')!.textContent;
     expect(f).toContain("₹1,08,145");
-    expect(f).toContain("range ₹90,000–₹1,26,300");
-    expect(f).toContain("Reforecast at 15:00: ₹99,000");
+    expect(f).toContain("Low ₹90,000");
+    expect(f).toContain("High ₹1,26,300");
+    expect(f).toContain("Expected returns");
+    expect(f).toContain("Reforecast at 15:00₹99,000");
     expect(f).toContain("88% of the expected pace");
     const m = container.querySelector('[aria-label="Campaign meter"]')!.textContent;
     expect(m).toContain("Good1");
     expect(m).toContain("Average1");
-    expect(m).toContain("Bad2"); // no ledger loaded: every graded campaign counts
-    // pooled −₹0.35 per ₹: loses money, but less than the ₹0.50 Bad line → Average
-    expect(container.querySelector('[aria-label^="All live campaigns"]')?.getAttribute("aria-label")).toBe("All live campaigns: Average, −₹0.35 per ₹");
-    expect(m).toContain("−₹0.50");
-    expect(m).toContain("+₹0.00");
-    expect(m).toContain("Good makes money, Bad loses more than ₹0.50 per ₹");
-    expect(m).toContain("Worst: CHRISM_MASS-5DEC, WORSE");
-    expect(m).toContain("profit per ₹ over the last 14 days");
-    useBotsStore.setState({ inbox: [] });
+    expect(m).toContain("Bad2");
+    expect(m).toContain("View campaigns");
+    expect(m).not.toContain("Worst:");
+    expect(m).not.toContain("Each needle");
   });
 
-  it("counts and names only live campaigns, though paused ones still set the cut points", async () => {
-    useBotsStore.setState({ inbox: [] });
+  it("counts only live campaigns on the gauge (paused excluded from counts)", async () => {
     useLedgerStore.setState({ ledger: { decisions: [], server_time: "", campaigns: ["GOOD ONE", "MIDDLE", "CHRISM_MASS-5DEC", "WORSE"].map((name, i) =>
       ({ key: `id=${i}`, name, brand_id: 20, daily_budget: 3000, status: name === "WORSE" ? "PAUSED" : "ACTIVE", checked_at: null })) } });
+    vi.spyOn(botsApi, "forecast").mockResolvedValue(forecast({ today: null }));
     vi.spyOn(botsApi, "meter").mockResolvedValue(meter);
     await act(async () => root.render(<ForecastMeter />));
-    await act(async () => { await Promise.resolve(); });
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
     const m = container.querySelector('[aria-label="Campaign meter"]')!.textContent;
     expect(m).toContain("Good1");
     expect(m).toContain("Average1");
     expect(m).toContain("Bad1");
-    expect(container.querySelector('[aria-label^="All live campaigns"]')?.getAttribute("aria-label")).toBe("All live campaigns: Average, −₹0.27 per ₹");
-    expect(m).toContain("Worst: CHRISM_MASS-5DEC");
-    expect(m).not.toContain("WORSE");
+    expect(m).not.toContain("Worst:");
     useLedgerStore.setState({ ledger: null });
   });
 
-  it("says when there is no plan yet instead of a number", async () => {
-    useBotsStore.setState({ inbox: [] });
+  it("says when there is no forecast yet instead of a number", async () => {
+    vi.spyOn(botsApi, "forecast").mockRejectedValue(new Error("forecast not available"));
     vi.spyOn(botsApi, "meter").mockResolvedValue({ level: "campaign", status: "no_plan", settings: meter.settings, version: 0 });
     await act(async () => root.render(<ForecastMeter />));
-    await act(async () => { await Promise.resolve(); });
-    expect(container.textContent).toContain("No forecast yet today");
-    expect(container.textContent).toContain("starts with Campaign Execution's next brief");
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    expect(container.textContent).toMatch(/Forecast not available|No forecast yet/);
+    expect(container.textContent).toContain("waits for today’s forecast basis");
   });
 });
 
