@@ -35,7 +35,8 @@ interface BotsStore {
   editTrigger: (triggerId: string, config: BotTrigger["config"]) => Promise<boolean>;
   deleteTrigger: (triggerId: string) => Promise<void>;
   runNow: (message?: string) => Promise<void>;
-  runTrigger: (triggerId: string) => Promise<void>;
+  /** Queues a schedule once; pass botId when the open bot is known (settings page). */
+  runTrigger: (triggerId: string, botId?: string) => Promise<boolean>;
   ask: (message: string) => Promise<void>;
   saveSkill: (skill: Pick<BotSkill, "name" | "body" | "enabled"> & { skill_id?: string }) => Promise<boolean>;
   deleteSkill: (skillId: string) => Promise<void>;
@@ -170,9 +171,12 @@ export const useBotsStore = create<BotsStore>((set, get) => {
       if (id && await attempt(() => botsApi.run(id, "manual", text))) await Promise.all([get().refresh(), get().loadInbox()]);
     },
 
-    runTrigger: async (triggerId) => {
-      const id = get().selectedId;
-      if (id && await attempt(() => botsApi.runTrigger(id, triggerId))) await Promise.all([get().refresh(), get().loadInbox()]);
+    runTrigger: async (triggerId, botId) => {
+      const id = botId ?? get().selectedId;
+      if (!id) { set({ error: "No bot selected" }); return false; }
+      const ok = await attempt(() => botsApi.runTrigger(id, triggerId));
+      if (ok) await Promise.all([get().refresh(), get().loadInbox()]);
+      return ok;
     },
 
     ask: async (text) => {

@@ -364,11 +364,14 @@ function Memory({ bot }: { bot: Bot }) {
 
 /* ------------------------------------------------------------------ Schedules */
 
-function ScheduleEditor({ bot, trigger, onDone }: { bot: Bot; trigger?: BotTrigger; onDone: () => void }) {
+function ScheduleEditor({ bot, trigger, onDone, onRan }: {
+  bot: Bot; trigger?: BotTrigger; onDone: () => void; onRan?: () => void;
+}) {
   const addTrigger = useBotsStore((s) => s.addTrigger);
   const editTrigger = useBotsStore((s) => s.editTrigger);
   const runTrigger = useBotsStore((s) => s.runTrigger);
   const busy = useBotsStore((s) => s.busy);
+  const [starting, setStarting] = useState(false);
   const c = trigger?.config ?? {};
   const [parts, setParts] = useState<CronParts>(() => (c.cron ? parseCron(c.cron) : { freq: "weekly", days: [1], dom: 1, time: "09:00" }));
   const [custom, setCustom] = useState(c.cron ?? "0 9 * * 1");
@@ -443,9 +446,15 @@ function ScheduleEditor({ bot, trigger, onDone }: { bot: Bot; trigger?: BotTrigg
       <div className="flex flex-wrap items-center gap-2">
         <Button disabled={busy || !cron || (parts.freq === "weekly" && !parts.days.length)} onClick={() => void save()}>{trigger ? "Save schedule" : "Add schedule"}</Button>
         {trigger && (
-          <Button variant="outline" disabled={busy || !bot.enabled} onClick={() => void runTrigger(trigger.trigger_id)}
+          <Button variant="outline" disabled={busy || starting || !bot.enabled}
+            onClick={async () => {
+              setStarting(true);
+              const ok = await runTrigger(trigger.trigger_id, bot.bot_id);
+              setStarting(false);
+              if (ok) onRan?.();
+            }}
             title={bot.enabled ? "Run this schedule once now (saved settings)" : "Turn the bot on to run"}>
-            <PlayIcon />Run now
+            <PlayIcon />{starting ? "Starting…" : "Run now"}
           </Button>
         )}
         <Button variant="ghost" onClick={onDone}>Cancel</Button>
@@ -455,20 +464,27 @@ function ScheduleEditor({ bot, trigger, onDone }: { bot: Bot; trigger?: BotTrigg
   );
 }
 
-function Schedules({ bot }: { bot: Bot }) {
+function Schedules({ bot, onRan }: { bot: Bot; onRan: () => void }) {
   const setTrigger = useBotsStore((s) => s.setTrigger);
   const deleteTrigger = useBotsStore((s) => s.deleteTrigger);
   const runTrigger = useBotsStore((s) => s.runTrigger);
   const busy = useBotsStore((s) => s.busy);
   const [editing, setEditing] = useState<string | null>(null);
+  const [startingId, setStartingId] = useState<string | null>(null);
   const schedules = (bot.triggers ?? []).filter((t) => t.kind === "cron");
   const defaults = (bot.notify?.email ?? []).join(", ") || "nobody yet";
+  const start = async (triggerId: string) => {
+    setStartingId(triggerId);
+    const ok = await runTrigger(triggerId, bot.bot_id);
+    setStartingId(null);
+    if (ok) onRan();
+  };
   return (
     <div className="flex flex-col gap-8">
       <Block title="Your schedules" hint={<>Each runs with everything this bot knows. You can also ask in Chat: “Every Monday at 9, email me last week's Meta report laid out like weekly-format.pdf.”</>}>
         <ul className="m-0 flex list-none flex-col gap-2 p-0">
           {schedules.map((t) => editing === t.trigger_id
-            ? <Row key={t.trigger_id}><ScheduleEditor bot={bot} trigger={t} onDone={() => setEditing(null)} /></Row>
+            ? <Row key={t.trigger_id}><ScheduleEditor bot={bot} trigger={t} onDone={() => setEditing(null)} onRan={onRan} /></Row>
             : (
               <Row key={t.trigger_id}>
                 <Switch checked={t.enabled} onCheckedChange={(v) => void setTrigger(t.trigger_id, v)} aria-label={`${t.config.title || "Schedule"} on`} className="mt-0.5" />
@@ -477,12 +493,13 @@ function Schedules({ bot }: { bot: Bot }) {
                   <p className="m-0">{triggerText(t)}</p>
                   {t.config.task && <p className="m-0 max-w-[75ch] text-muted-foreground">{t.config.task}</p>}
                   <p className="m-0 mt-1 text-xs text-muted-foreground">
-                    {t.config.format_doc ? `Laid out like ${t.config.format_doc.name}` : "Usual layout"} · Emails {(t.config.email ?? []).join(", ") || defaults} · {triggerDetail(t)}
+                    {t.config.format_doc ? `Laid out like ${t.config.format_doc.name}` : "Usual layout"} · Emails {(t.config.email ?? []).join(", ") || defaults}
+                    {" · "}{triggerDetail(t)}{t.last_fired_at ? ` · Last ran: ${when(t.last_fired_at)}` : ""}
                   </p>
                 </div>
-                <Button variant="ghost" size="sm" disabled={busy || !bot.enabled} onClick={() => void runTrigger(t.trigger_id)}
+                <Button variant="ghost" size="sm" disabled={busy || !!startingId || !bot.enabled} onClick={() => void start(t.trigger_id)}
                   title={bot.enabled ? "Run this schedule once now" : "Turn the bot on to run"}>
-                  <PlayIcon />Run now
+                  <PlayIcon />{startingId === t.trigger_id ? "Starting…" : "Run now"}
                 </Button>
                 <Button variant="ghost" size="sm" onClick={() => setEditing(t.trigger_id)}>Edit</Button>
                 <Button variant="ghost" size="sm" onClick={() => window.confirm("Delete this schedule?") && void deleteTrigger(t.trigger_id)}>Delete</Button>
@@ -695,8 +712,8 @@ export function BotSettingsPage({ bot, section, onSection, onBack, onDeleted }: 
   const current = SECTIONS.find((s) => s.key === section) ?? SECTIONS[0];
   const body = useMemo(() => ({
     goal: <Goal bot={bot} />, skills: <Skills bot={bot} />, knowledge: <Knowledge bot={bot} />,
-    schedules: <Schedules bot={bot} />, chat: <Chat chat={chat} />, advanced: <Advanced bot={bot} onDeleted={onDeleted} />,
-  }[current.key]), [current.key, bot, chat, onDeleted]);
+    schedules: <Schedules bot={bot} onRan={onBack} />, chat: <Chat chat={chat} />, advanced: <Advanced bot={bot} onDeleted={onDeleted} />,
+  }[current.key]), [current.key, bot, chat, onDeleted, onBack]);
   return (
     <div className="min-h-0 flex-1 overflow-y-auto">
       <div className="mx-auto flex w-full max-w-[1120px] flex-col gap-6 px-6 pt-4 pb-16 max-md:px-3">
