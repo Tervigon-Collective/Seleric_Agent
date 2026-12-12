@@ -1,0 +1,981 @@
+{
+ "source_file": "Tilting_Heads_Meta_Ads_Setup_Management_SOP (1).pdf",
+ "source_sha256": "b016306787cb2c15fd4e30fbaa55f1fbfaeecb5444c68e477d92e6bc8f666b14",
+ "document": {
+  "doc_id": "th-meta-ads-sop",
+  "title": "Tilting Heads Meta Ads Campaign Setup & Management SOP",
+  "short": "TH Meta Ads SOP",
+  "version": "1.0",
+  "effective": "2026-11-18",
+  "brand_id": "20",
+  "brand": "tilting-heads",
+  "platform": "meta",
+  "channels": [
+   "facebook",
+   "instagram"
+  ]
+ },
+ "bank": "campaign_creation",
+ "chunks": [
+  {
+   "id": "00-overview",
+   "document_id": "th-meta-ads-sop-v1.0--00-overview",
+   "filename": "TH Meta Ads SOP v1.0 - 00-overview.md",
+   "heading_path": [
+    "Purpose and contents"
+   ],
+   "pages": [
+    1
+   ],
+   "tags": [
+    "doc:th-meta-ads-sop",
+    "version:1.0",
+    "effective:2026-11-18",
+    "brand:20",
+    "platform:meta",
+    "kind:sop_section",
+    "section:00",
+    "page:1",
+    "channel:facebook",
+    "channel:instagram",
+    "phase:governance",
+    "level:account",
+    "topic:scope",
+    "topic:escalation",
+    "content:list",
+    "content:prose"
+   ],
+   "approx_tokens": 380,
+   "sha256": "deadd6cf0b3e08f1c2dcf1d82807c008729f38b59e498a1465f5cf4399e4e39c",
+   "prev": null,
+   "next": "01-product-eligibility"
+  },
+  {
+   "id": "01-product-eligibility",
+   "document_id": "th-meta-ads-sop-v1.0--01-product-eligibility",
+   "filename": "TH Meta Ads SOP v1.0 - 01-product-eligibility.md",
+   "heading_path": [
+    "01 Product eligibility"
+   ],
+   "pages": [
+    1
+   ],
+   "tags": [
+    "doc:th-meta-ads-sop",
+    "version:1.0",
+    "effective:2026-11-18",
+    "brand:20",
+    "platform:meta",
+    "kind:sop_section",
+    "section:01",
+    "page:1",
+    "channel:facebook",
+    "channel:instagram",
+    "phase:eligibility",
+    "level:product",
+    "topic:eligibility",
+    "topic:category",
+    "topic:margin",
+    "topic:seasonality",
+    "topic:stock",
+    "tool:meta_campaigns_create",
+    "content:table",
+    "content:prose"
+   ],
+   "approx_tokens": 259,
+   "sha256": "17170ed62b8b8f38ab14f113425479a99d2dabcd8ac44ed118eeb59a9e01c329",
+   "prev": "00-overview",
+   "next": "02-step-01-campaign-objective-and-naming"
+  },
+  {
+   "id": "02-step-01-campaign-objective-and-naming",
+   "document_id": "th-meta-ads-sop-v1.0--02-step-01-campaign-objective-and-naming",
+   "filename": "TH Meta Ads SOP v1.0 - 02-step-01-campaign-objective-and-naming.md",
+   "heading_path": [
+    "02 Create the campaign",
+    "Step 1. Campaign objective and naming"
+   ],
+   "pages": [
+    1,
+    2
+   ],
+   "tags": [
+    "doc:th-meta-ads-sop",
+    "version:1.0",
+    "effective:2026-11-18",
+    "brand:20",
+    "platform:meta",
+    "kind:sop_section",
+    "section:02",
+    "step:01",
+    "page:1",
+    "page:2",
+    "channel:facebook",
+    "channel:instagram",
+    "phase:setup",
+    "level:campaign",
+    "topic:objective",
+    "topic:buying-type",
+    "topic:naming",
+    "tool:meta_campaigns_create",
+    "content:table",
+    "content:list",
+    "content:prose"
+   ],
+   "approx_tokens": 219,
+   "sha256": "87513b735bc37c59777a34117ec30a75d6ee88156c4c5b7bc9a74dcc2be78877",
+   "prev": "01-product-eligibility",
+   "next": "02-step-02-campaign-level-settings"
+  },
+  {
+   "id": "02-step-02-campaign-level-settings",
+   "document_id": "th-meta-ads-sop-v1.0--02-step-02-campaign-level-settings",
+   "filename": "TH Meta Ads SOP v1.0 - 02-step-02-campaign-level-settings.md",
+   "heading_path": [
+    "02 Create the campaign",
+    "Step 2. Campaign-level settings"
+   ],
+   "pages": [
+    2
+   ],
+   "tags": [
+    "doc:th-meta-ads-sop",
+    "version:1.0",
+    "effective:2026-11-18",
+    "brand:20",
+    "platform:meta",
+    "kind:sop_section",
+    "section:02",
+    "step:02",
+    "page:2",
+    "channel:facebook",
+    "channel:instagram",
+    "phase:setup",
+    "level:campaign",
+    "topic:objective",
+    "topic:budget",
+    "topic:bid-strategy",
+    "topic:catalogue",
+    "tool:meta_campaigns_create",
+    "tool:meta_campaigns_update_budget",
+    "content:table",
+    "content:prose"
+   ],
+   "approx_tokens": 264,
+   "sha256": "045d614c55acf1c09626474880ae7de94d58de01055012a07e827c2e4eb3b6b5",
+   "prev": "02-step-01-campaign-objective-and-naming",
+   "next": "03-standard-ad-set-structure"
+  },
+  {
+   "id": "03-standard-ad-set-structure",
+   "document_id": "th-meta-ads-sop-v1.0--03-standard-ad-set-structure",
+   "filename": "TH Meta Ads SOP v1.0 - 03-standard-ad-set-structure.md",
+   "heading_path": [
+    "03 Standard ad set structure"
+   ],
+   "pages": [
+    2
+   ],
+   "tags": [
+    "doc:th-meta-ads-sop",
+    "version:1.0",
+    "effective:2026-11-18",
+    "brand:20",
+    "platform:meta",
+    "kind:sop_section",
+    "section:03",
+    "page:2",
+    "channel:facebook",
+    "channel:instagram",
+    "phase:setup",
+    "level:adset",
+    "topic:adset-structure",
+    "topic:age",
+    "topic:gender",
+    "topic:audience",
+    "tool:meta_adsets_create",
+    "content:table",
+    "content:prose"
+   ],
+   "approx_tokens": 121,
+   "sha256": "bda12a6890e20978661c7691673436a80185a6630bd89b7a8edb85eadc0ad212",
+   "prev": "02-step-02-campaign-level-settings",
+   "next": "03-step-03-conversion-and-customer-lifecycle"
+  },
+  {
+   "id": "03-step-03-conversion-and-customer-lifecycle",
+   "document_id": "th-meta-ads-sop-v1.0--03-step-03-conversion-and-customer-lifecycle",
+   "filename": "TH Meta Ads SOP v1.0 - 03-step-03-conversion-and-customer-lifecycle.md",
+   "heading_path": [
+    "03 Standard ad set structure",
+    "Step 3. Conversion and customer lifecycle"
+   ],
+   "pages": [
+    3
+   ],
+   "tags": [
+    "doc:th-meta-ads-sop",
+    "version:1.0",
+    "effective:2026-11-18",
+    "brand:20",
+    "platform:meta",
+    "kind:sop_section",
+    "section:03",
+    "step:03",
+    "page:3",
+    "channel:facebook",
+    "channel:instagram",
+    "phase:setup",
+    "level:adset",
+    "topic:optimisation-goal",
+    "topic:conversion-event",
+    "topic:pixel",
+    "topic:attribution",
+    "tool:meta_adsets_create",
+    "content:table",
+    "content:prose"
+   ],
+   "approx_tokens": 199,
+   "sha256": "3463f0c3428326ac5908097d2268670f0c8604df474c5c050e420f8956b6bd79",
+   "prev": "03-standard-ad-set-structure",
+   "next": "03-step-04-geographic-audience"
+  },
+  {
+   "id": "03-step-04-geographic-audience",
+   "document_id": "th-meta-ads-sop-v1.0--03-step-04-geographic-audience",
+   "filename": "TH Meta Ads SOP v1.0 - 03-step-04-geographic-audience.md",
+   "heading_path": [
+    "03 Standard ad set structure",
+    "Step 4. Geographic audience"
+   ],
+   "pages": [
+    3
+   ],
+   "tags": [
+    "doc:th-meta-ads-sop",
+    "version:1.0",
+    "effective:2026-11-18",
+    "brand:20",
+    "platform:meta",
+    "kind:sop_section",
+    "section:03",
+    "step:04",
+    "page:3",
+    "channel:facebook",
+    "channel:instagram",
+    "phase:setup",
+    "level:adset",
+    "topic:targeting",
+    "topic:geo",
+    "topic:cities",
+    "tool:meta_adsets_create",
+    "content:prose"
+   ],
+   "approx_tokens": 149,
+   "sha256": "2b7b8600f05e04d7e1aa4f7127d0a6d1cd91a742446cdf20885a7bf0a7c74fbb",
+   "prev": "03-step-03-conversion-and-customer-lifecycle",
+   "next": "03-step-05-language-custom-audiences-and-age"
+  },
+  {
+   "id": "03-step-05-language-custom-audiences-and-age",
+   "document_id": "th-meta-ads-sop-v1.0--03-step-05-language-custom-audiences-and-age",
+   "filename": "TH Meta Ads SOP v1.0 - 03-step-05-language-custom-audiences-and-age.md",
+   "heading_path": [
+    "03 Standard ad set structure",
+    "Step 5. Language, custom audiences and age"
+   ],
+   "pages": [
+    3
+   ],
+   "tags": [
+    "doc:th-meta-ads-sop",
+    "version:1.0",
+    "effective:2026-11-18",
+    "brand:20",
+    "platform:meta",
+    "kind:sop_section",
+    "section:03",
+    "step:05",
+    "page:3",
+    "channel:facebook",
+    "channel:instagram",
+    "phase:setup",
+    "level:adset",
+    "topic:targeting",
+    "topic:language",
+    "topic:age",
+    "topic:custom-audiences",
+    "tool:meta_adsets_create",
+    "content:list"
+   ],
+   "approx_tokens": 182,
+   "sha256": "9c5af93bdac567e3adb063c8f439c9d35e9623e0a5af2322c73da6ba92bb2b86",
+   "prev": "03-step-04-geographic-audience",
+   "next": "03-step-06-detailed-targeting-interests"
+  },
+  {
+   "id": "03-step-06-detailed-targeting-interests",
+   "document_id": "th-meta-ads-sop-v1.0--03-step-06-detailed-targeting-interests",
+   "filename": "TH Meta Ads SOP v1.0 - 03-step-06-detailed-targeting-interests.md",
+   "heading_path": [
+    "03 Standard ad set structure",
+    "Step 6. Detailed targeting / interests"
+   ],
+   "pages": [
+    3
+   ],
+   "tags": [
+    "doc:th-meta-ads-sop",
+    "version:1.0",
+    "effective:2026-11-18",
+    "brand:20",
+    "platform:meta",
+    "kind:sop_section",
+    "section:03",
+    "step:06",
+    "page:3",
+    "channel:facebook",
+    "channel:instagram",
+    "phase:setup",
+    "level:adset",
+    "topic:targeting",
+    "topic:interests",
+    "topic:audience-overlap",
+    "tool:meta_adsets_create",
+    "content:table",
+    "content:prose"
+   ],
+   "approx_tokens": 228,
+   "sha256": "3006ed423af8ea51151dec5c4c500b5b13fdcac793603f0631919b177a9382b2",
+   "prev": "03-step-05-language-custom-audiences-and-age",
+   "next": "04-step-07-manual-placements-for-static-and-video-ads"
+  },
+  {
+   "id": "04-step-07-manual-placements-for-static-and-video-ads",
+   "document_id": "th-meta-ads-sop-v1.0--04-step-07-manual-placements-for-static-and-video-ads",
+   "filename": "TH Meta Ads SOP v1.0 - 04-step-07-manual-placements-for-static-and-video-ads.md",
+   "heading_path": [
+    "04 Placement setup",
+    "Step 7. Manual placements for static and video ads"
+   ],
+   "pages": [
+    4
+   ],
+   "tags": [
+    "doc:th-meta-ads-sop",
+    "version:1.0",
+    "effective:2026-11-18",
+    "brand:20",
+    "platform:meta",
+    "kind:sop_section",
+    "section:04",
+    "step:07",
+    "page:4",
+    "channel:facebook",
+    "channel:instagram",
+    "phase:setup",
+    "level:adset",
+    "topic:placements",
+    "tool:meta_adsets_create",
+    "content:table",
+    "content:prose"
+   ],
+   "approx_tokens": 192,
+   "sha256": "2e7f5007ae6661a17b5179812a27d2080163dd9b5e91d08bc1947c5fa43b8e85",
+   "prev": "03-step-06-detailed-targeting-interests",
+   "next": "04-step-08-catalogue-ads"
+  },
+  {
+   "id": "04-step-08-catalogue-ads",
+   "document_id": "th-meta-ads-sop-v1.0--04-step-08-catalogue-ads",
+   "filename": "TH Meta Ads SOP v1.0 - 04-step-08-catalogue-ads.md",
+   "heading_path": [
+    "04 Placement setup",
+    "Step 8. Catalogue ads"
+   ],
+   "pages": [
+    4
+   ],
+   "tags": [
+    "doc:th-meta-ads-sop",
+    "version:1.0",
+    "effective:2026-11-18",
+    "brand:20",
+    "platform:meta",
+    "kind:sop_section",
+    "section:04",
+    "step:08",
+    "page:4",
+    "channel:facebook",
+    "channel:instagram",
+    "phase:setup",
+    "level:adset",
+    "topic:placements",
+    "topic:catalogue",
+    "tool:meta_adsets_create",
+    "content:prose"
+   ],
+   "approx_tokens": 109,
+   "sha256": "41492ea63560afc75697429089a00f9a0e6096246db49260fc7ba185be4c4524",
+   "prev": "04-step-07-manual-placements-for-static-and-video-ads",
+   "next": "04-step-09-advantage-placements"
+  },
+  {
+   "id": "04-step-09-advantage-placements",
+   "document_id": "th-meta-ads-sop-v1.0--04-step-09-advantage-placements",
+   "filename": "TH Meta Ads SOP v1.0 - 04-step-09-advantage-placements.md",
+   "heading_path": [
+    "04 Placement setup",
+    "Step 9. Advantage+ placements"
+   ],
+   "pages": [
+    4
+   ],
+   "tags": [
+    "doc:th-meta-ads-sop",
+    "version:1.0",
+    "effective:2026-11-18",
+    "brand:20",
+    "platform:meta",
+    "kind:sop_section",
+    "section:04",
+    "step:09",
+    "page:4",
+    "channel:facebook",
+    "channel:instagram",
+    "phase:setup",
+    "level:adset",
+    "topic:placements",
+    "topic:advantage-plus",
+    "topic:previews",
+    "tool:meta_adsets_create",
+    "content:prose"
+   ],
+   "approx_tokens": 126,
+   "sha256": "157616a4c17241f6c574f66cc6d224ac4680c2fd947b6a2d08e91c321a049fe7",
+   "prev": "04-step-08-catalogue-ads",
+   "next": "05-step-10-icp-pet-parent"
+  },
+  {
+   "id": "05-step-10-icp-pet-parent",
+   "document_id": "th-meta-ads-sop-v1.0--05-step-10-icp-pet-parent",
+   "filename": "TH Meta Ads SOP v1.0 - 05-step-10-icp-pet-parent.md",
+   "heading_path": [
+    "05 Create the second ad set",
+    "Step 10. ICP Pet Parent"
+   ],
+   "pages": [
+    4
+   ],
+   "tags": [
+    "doc:th-meta-ads-sop",
+    "version:1.0",
+    "effective:2026-11-18",
+    "brand:20",
+    "platform:meta",
+    "kind:sop_section",
+    "section:05",
+    "step:10",
+    "page:4",
+    "channel:facebook",
+    "channel:instagram",
+    "phase:setup",
+    "level:adset",
+    "topic:adset-structure",
+    "topic:gender",
+    "tool:meta_adsets_create",
+    "content:prose"
+   ],
+   "approx_tokens": 126,
+   "sha256": "eaedb82b2ece31d1286404b62c993761b73a8db419f198333111b14994d1ec06",
+   "prev": "04-step-09-advantage-placements",
+   "next": "06-step-11-ad-naming-and-identity"
+  },
+  {
+   "id": "06-step-11-ad-naming-and-identity",
+   "document_id": "th-meta-ads-sop-v1.0--06-step-11-ad-naming-and-identity",
+   "filename": "TH Meta Ads SOP v1.0 - 06-step-11-ad-naming-and-identity.md",
+   "heading_path": [
+    "06 Advertisement setup",
+    "Step 11. Ad naming and identity"
+   ],
+   "pages": [
+    4
+   ],
+   "tags": [
+    "doc:th-meta-ads-sop",
+    "version:1.0",
+    "effective:2026-11-18",
+    "brand:20",
+    "platform:meta",
+    "kind:sop_section",
+    "section:06",
+    "step:11",
+    "page:4",
+    "channel:facebook",
+    "channel:instagram",
+    "phase:setup",
+    "level:ad",
+    "topic:naming",
+    "topic:identity",
+    "topic:instagram",
+    "tool:meta_ads_create",
+    "tool:meta_creatives_create_image",
+    "tool:meta_creatives_create_video",
+    "content:table",
+    "content:prose"
+   ],
+   "approx_tokens": 138,
+   "sha256": "a70070891971226009f192bb9953dced78177ae6d0e905d2e61803f1986368d9",
+   "prev": "05-step-10-icp-pet-parent",
+   "next": "06-step-12-creative-source-and-ad-format"
+  },
+  {
+   "id": "06-step-12-creative-source-and-ad-format",
+   "document_id": "th-meta-ads-sop-v1.0--06-step-12-creative-source-and-ad-format",
+   "filename": "TH Meta Ads SOP v1.0 - 06-step-12-creative-source-and-ad-format.md",
+   "heading_path": [
+    "06 Advertisement setup",
+    "Step 12. Creative source and ad format"
+   ],
+   "pages": [
+    4,
+    5
+   ],
+   "tags": [
+    "doc:th-meta-ads-sop",
+    "version:1.0",
+    "effective:2026-11-18",
+    "brand:20",
+    "platform:meta",
+    "kind:sop_section",
+    "section:06",
+    "step:12",
+    "page:4",
+    "page:5",
+    "channel:facebook",
+    "channel:instagram",
+    "phase:setup",
+    "level:ad",
+    "topic:creative",
+    "topic:catalogue",
+    "topic:multi-advertiser",
+    "tool:meta_assets_upload_image",
+    "tool:meta_assets_upload_video",
+    "tool:meta_creatives_create_image",
+    "tool:meta_creatives_create_video",
+    "content:list"
+   ],
+   "approx_tokens": 174,
+   "sha256": "9c26d3f02d77d49467033b4cc2267ecde079afafc5ed91a46090b1290525919c",
+   "prev": "06-step-11-ad-naming-and-identity",
+   "next": "06-step-13-website-destination"
+  },
+  {
+   "id": "06-step-13-website-destination",
+   "document_id": "th-meta-ads-sop-v1.0--06-step-13-website-destination",
+   "filename": "TH Meta Ads SOP v1.0 - 06-step-13-website-destination.md",
+   "heading_path": [
+    "06 Advertisement setup",
+    "Step 13. Website destination"
+   ],
+   "pages": [
+    5
+   ],
+   "tags": [
+    "doc:th-meta-ads-sop",
+    "version:1.0",
+    "effective:2026-11-18",
+    "brand:20",
+    "platform:meta",
+    "kind:sop_section",
+    "section:06",
+    "step:13",
+    "page:5",
+    "channel:facebook",
+    "channel:instagram",
+    "phase:setup",
+    "level:ad",
+    "topic:destination",
+    "topic:product-url",
+    "tool:meta_creatives_create_image",
+    "tool:meta_creatives_create_video",
+    "content:prose"
+   ],
+   "approx_tokens": 179,
+   "sha256": "3d1e91f1ed581e09ce4d0c206cbc8f36a8115b96fb713324338851c38f19d485",
+   "prev": "06-step-12-creative-source-and-ad-format",
+   "next": "06-step-14-ad-copy-and-cta"
+  },
+  {
+   "id": "06-step-14-ad-copy-and-cta",
+   "document_id": "th-meta-ads-sop-v1.0--06-step-14-ad-copy-and-cta",
+   "filename": "TH Meta Ads SOP v1.0 - 06-step-14-ad-copy-and-cta.md",
+   "heading_path": [
+    "06 Advertisement setup",
+    "Step 14. Ad copy and CTA"
+   ],
+   "pages": [
+    5
+   ],
+   "tags": [
+    "doc:th-meta-ads-sop",
+    "version:1.0",
+    "effective:2026-11-18",
+    "brand:20",
+    "platform:meta",
+    "kind:sop_section",
+    "section:06",
+    "step:14",
+    "page:5",
+    "channel:facebook",
+    "channel:instagram",
+    "phase:setup",
+    "level:ad",
+    "topic:copy",
+    "topic:headline",
+    "topic:cta",
+    "tool:meta_creatives_create_image",
+    "tool:meta_creatives_create_video",
+    "content:list"
+   ],
+   "approx_tokens": 134,
+   "sha256": "d82ac836effb540aaa068af53b977c6af8c98ab7f1f29db03c341e08e9fd9166",
+   "prev": "06-step-13-website-destination",
+   "next": "06-step-15-automated-creative-features"
+  },
+  {
+   "id": "06-step-15-automated-creative-features",
+   "document_id": "th-meta-ads-sop-v1.0--06-step-15-automated-creative-features",
+   "filename": "TH Meta Ads SOP v1.0 - 06-step-15-automated-creative-features.md",
+   "heading_path": [
+    "06 Advertisement setup",
+    "Step 15. Automated creative features"
+   ],
+   "pages": [
+    5
+   ],
+   "tags": [
+    "doc:th-meta-ads-sop",
+    "version:1.0",
+    "effective:2026-11-18",
+    "brand:20",
+    "platform:meta",
+    "kind:sop_section",
+    "section:06",
+    "step:15",
+    "page:5",
+    "channel:facebook",
+    "channel:instagram",
+    "phase:setup",
+    "level:ad",
+    "topic:creative-automation",
+    "topic:advantage-plus",
+    "tool:meta_creatives_create_image",
+    "tool:meta_creatives_create_video",
+    "content:list"
+   ],
+   "approx_tokens": 139,
+   "sha256": "bd78b39734e880d90d9274ad79cad58bf58a29ff57fef4357bd5284173dc724e",
+   "prev": "06-step-14-ad-copy-and-cta",
+   "next": "06-step-16-tracking"
+  },
+  {
+   "id": "06-step-16-tracking",
+   "document_id": "th-meta-ads-sop-v1.0--06-step-16-tracking",
+   "filename": "TH Meta Ads SOP v1.0 - 06-step-16-tracking.md",
+   "heading_path": [
+    "06 Advertisement setup",
+    "Step 16. Tracking"
+   ],
+   "pages": [
+    5
+   ],
+   "tags": [
+    "doc:th-meta-ads-sop",
+    "version:1.0",
+    "effective:2026-11-18",
+    "brand:20",
+    "platform:meta",
+    "kind:sop_section",
+    "section:06",
+    "step:16",
+    "page:5",
+    "channel:facebook",
+    "channel:instagram",
+    "phase:setup",
+    "level:adset",
+    "level:ad",
+    "topic:tracking",
+    "topic:pixel",
+    "topic:utm",
+    "tool:meta_adsets_create",
+    "tool:meta_ads_create",
+    "content:prose"
+   ],
+   "approx_tokens": 116,
+   "sha256": "6317851d017dbc6dfb43707e2f9a550d00031cd2892a7e82f9027039967f333b",
+   "prev": "06-step-15-automated-creative-features",
+   "next": "07-pre-publish-checklist"
+  },
+  {
+   "id": "07-pre-publish-checklist",
+   "document_id": "th-meta-ads-sop-v1.0--07-pre-publish-checklist",
+   "filename": "TH Meta Ads SOP v1.0 - 07-pre-publish-checklist.md",
+   "heading_path": [
+    "07 Mandatory pre-publish checklist"
+   ],
+   "pages": [
+    5,
+    6
+   ],
+   "tags": [
+    "doc:th-meta-ads-sop",
+    "version:1.0",
+    "effective:2026-11-18",
+    "brand:20",
+    "platform:meta",
+    "kind:sop_section",
+    "section:07",
+    "page:5",
+    "page:6",
+    "channel:facebook",
+    "channel:instagram",
+    "phase:qa",
+    "level:campaign",
+    "level:adset",
+    "level:ad",
+    "topic:checklist",
+    "topic:publishing-gate",
+    "tool:meta_campaigns_create",
+    "tool:meta_adsets_create",
+    "tool:meta_creatives_create_image",
+    "tool:meta_creatives_create_video",
+    "tool:meta_ads_create",
+    "tool:meta_campaigns_set_status",
+    "tool:meta_adsets_set_status",
+    "tool:meta_ads_set_status",
+    "content:checklist",
+    "content:prose"
+   ],
+   "approx_tokens": 345,
+   "sha256": "2732b9dba887384be71b0384aff1d2541c9504f4bec519c94ac0dea7d8b1fdb7",
+   "prev": "06-step-16-tracking",
+   "next": "08-daily-campaign-monitoring"
+  },
+  {
+   "id": "08-daily-campaign-monitoring",
+   "document_id": "th-meta-ads-sop-v1.0--08-daily-campaign-monitoring",
+   "filename": "TH Meta Ads SOP v1.0 - 08-daily-campaign-monitoring.md",
+   "heading_path": [
+    "08 Daily campaign monitoring"
+   ],
+   "pages": [
+    6
+   ],
+   "tags": [
+    "doc:th-meta-ads-sop",
+    "version:1.0",
+    "effective:2026-11-18",
+    "brand:20",
+    "platform:meta",
+    "kind:sop_section",
+    "section:08",
+    "page:6",
+    "channel:facebook",
+    "channel:instagram",
+    "phase:monitoring",
+    "level:campaign",
+    "topic:metrics",
+    "topic:roas",
+    "topic:cpa",
+    "topic:contribution",
+    "content:table",
+    "content:prose"
+   ],
+   "approx_tokens": 267,
+   "sha256": "70144091221587bfef5fc28428576340f665c5890d69a2024c310ad3678838c8",
+   "prev": "07-pre-publish-checklist",
+   "next": "09-performance-management-decision-matrix"
+  },
+  {
+   "id": "09-performance-management-decision-matrix",
+   "document_id": "th-meta-ads-sop-v1.0--09-performance-management-decision-matrix",
+   "filename": "TH Meta Ads SOP v1.0 - 09-performance-management-decision-matrix.md",
+   "heading_path": [
+    "09 Performance management decision matrix"
+   ],
+   "pages": [
+    7
+   ],
+   "tags": [
+    "doc:th-meta-ads-sop",
+    "version:1.0",
+    "effective:2026-11-18",
+    "brand:20",
+    "platform:meta",
+    "kind:sop_section",
+    "section:09",
+    "page:7",
+    "channel:facebook",
+    "channel:instagram",
+    "phase:optimisation",
+    "level:campaign",
+    "level:adset",
+    "level:ad",
+    "topic:diagnosis",
+    "topic:scaling",
+    "topic:pause",
+    "tool:meta_campaigns_set_status",
+    "tool:meta_adsets_set_status",
+    "tool:meta_ads_set_status",
+    "tool:meta_campaigns_update_budget",
+    "content:table",
+    "content:prose"
+   ],
+   "approx_tokens": 357,
+   "sha256": "04cf63710f295f7c1214d70b00e3b36d8f3c4900b07e24131224c803295f882e",
+   "prev": "08-daily-campaign-monitoring",
+   "next": "10-reporting-rhythm"
+  },
+  {
+   "id": "10-reporting-rhythm",
+   "document_id": "th-meta-ads-sop-v1.0--10-reporting-rhythm",
+   "filename": "TH Meta Ads SOP v1.0 - 10-reporting-rhythm.md",
+   "heading_path": [
+    "10 Reporting rhythm and approvals"
+   ],
+   "pages": [
+    7
+   ],
+   "tags": [
+    "doc:th-meta-ads-sop",
+    "version:1.0",
+    "effective:2026-11-18",
+    "brand:20",
+    "platform:meta",
+    "kind:sop_section",
+    "section:10",
+    "page:7",
+    "channel:facebook",
+    "channel:instagram",
+    "phase:reporting",
+    "level:campaign",
+    "topic:reporting",
+    "content:prose"
+   ],
+   "approx_tokens": 189,
+   "sha256": "e0788fb88883d90cd8a43b0f99f2d59d177f6e4ed82b16fb42f1c2b728ee549a",
+   "prev": "09-performance-management-decision-matrix",
+   "next": "10-daily-report-template"
+  },
+  {
+   "id": "10-daily-report-template",
+   "document_id": "th-meta-ads-sop-v1.0--10-daily-report-template",
+   "filename": "TH Meta Ads SOP v1.0 - 10-daily-report-template.md",
+   "heading_path": [
+    "10 Reporting rhythm and approvals",
+    "Daily report template"
+   ],
+   "pages": [
+    7,
+    8
+   ],
+   "tags": [
+    "doc:th-meta-ads-sop",
+    "version:1.0",
+    "effective:2026-11-18",
+    "brand:20",
+    "platform:meta",
+    "kind:sop_section",
+    "section:10",
+    "page:7",
+    "page:8",
+    "channel:facebook",
+    "channel:instagram",
+    "phase:reporting",
+    "level:campaign",
+    "topic:reporting",
+    "topic:roas",
+    "content:table",
+    "content:prose"
+   ],
+   "approx_tokens": 146,
+   "sha256": "bdb8ace00a6bf1cf1c8a71558bc9ffbfe9c42b19a232c2531357aad50589c21c",
+   "prev": "10-reporting-rhythm",
+   "next": "10-approval-boundaries"
+  },
+  {
+   "id": "10-approval-boundaries",
+   "document_id": "th-meta-ads-sop-v1.0--10-approval-boundaries",
+   "filename": "TH Meta Ads SOP v1.0 - 10-approval-boundaries.md",
+   "heading_path": [
+    "10 Reporting rhythm and approvals",
+    "Approval boundaries"
+   ],
+   "pages": [
+    8
+   ],
+   "tags": [
+    "doc:th-meta-ads-sop",
+    "version:1.0",
+    "effective:2026-11-18",
+    "brand:20",
+    "platform:meta",
+    "kind:sop_section",
+    "section:10",
+    "page:8",
+    "channel:facebook",
+    "channel:instagram",
+    "phase:governance",
+    "level:account",
+    "topic:approval",
+    "topic:budget",
+    "topic:bid-strategy",
+    "topic:targeting",
+    "tool:meta_campaigns_update_budget",
+    "tool:meta_campaigns_update",
+    "tool:meta_adsets_update",
+    "tool:meta_campaigns_set_status",
+    "content:prose"
+   ],
+   "approx_tokens": 146,
+   "sha256": "d647d2f9116e86248b4dc9e12d680b44b12830fa7ea4fa392114955a51533b59",
+   "prev": "10-daily-report-template",
+   "next": "11-key-operational-safeguards"
+  },
+  {
+   "id": "11-key-operational-safeguards",
+   "document_id": "th-meta-ads-sop-v1.0--11-key-operational-safeguards",
+   "filename": "TH Meta Ads SOP v1.0 - 11-key-operational-safeguards.md",
+   "heading_path": [
+    "11 Key operational safeguards"
+   ],
+   "pages": [
+    8
+   ],
+   "tags": [
+    "doc:th-meta-ads-sop",
+    "version:1.0",
+    "effective:2026-11-18",
+    "brand:20",
+    "platform:meta",
+    "kind:sop_section",
+    "section:11",
+    "page:8",
+    "channel:facebook",
+    "channel:instagram",
+    "phase:governance",
+    "level:account",
+    "topic:safeguards",
+    "topic:contribution",
+    "topic:previews",
+    "content:list"
+   ],
+   "approx_tokens": 159,
+   "sha256": "4922bc5830235fe4d693a9fea62676f6b20ee6aa7f31f4d742731b686f7a3e3d",
+   "prev": "10-approval-boundaries",
+   "next": null
+  }
+ ]
+}
