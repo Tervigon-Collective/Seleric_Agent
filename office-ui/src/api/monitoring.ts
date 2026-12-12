@@ -125,42 +125,43 @@ export class MonitoringApi {
   plan(): Promise<PlanView> {
     return this.http.request("/v1/monitoring/plan");
   }
-  addPlanInput(body: { key: string; value: number; as_of: string }): Promise<PlanView> {
+  addPlanInput(body: { key: string; value: number; as_of: string; for_date: string | null; entered_by: string; source: string }): Promise<PlanView> {
     return this.http.request("/v1/monitoring/plan/inputs", { method: "POST", body: JSON.stringify(body) });
   }
 }
 
 /** Shadow business planner: what it would decide, checked by every department. It applies nothing. */
 export interface PlanInput {
-  key: string; label: string; unit: string; owner: string; help: string | null;
-  value: number | null; as_of: string | null; valid_until: string | null; current: boolean;
+  key: string; label: string; unit: string; owner: string; help: string | null; dated: boolean;
+  people: string[]; current: boolean;
+  value: number | null; as_of: string | null; valid_until: string | null; entered_by: string | null;
+  entries: { for_date: string; value: number; current: boolean; entered_by: string }[];
 }
 
 export interface PlanOption {
-  changes: { campaign_id: string; name: string; step: "raise" | "lower"; spend_per_day: number; blocked: string | null }[];
+  kind: "nothing" | "raise" | "reduce" | "reallocate";
+  changes: { owner: string; name: string; step: "raise" | "lower"; spend_per_day: number; blocked: string | null }[];
   spend: number; profit: number; adverse: number;
   replies: { role: string; reply: "approve" | "veto" | "needs_evidence"; reason: string }[];
 }
 
 export interface PlanDecision {
-  verdict: "act" | "reject" | "needs_evidence" | "nothing_to_decide";
-  best: PlanOption; wanted: PlanOption; left_out: number;
-  goal: { reached: boolean | null; remaining: { sales: number; profit: number; cash: number | null } };
+  best: PlanOption; wanted: PlanOption;
+  feasibility: "feasible" | "none_among_compared" | "insufficient_evidence";
+  search: { compared: number; left_out: string[] };
+  goal: { remaining: { sales: number; profit: number; cash: number | null } };
   next: { owner: string; why: string } | null;
 }
 
-export interface MeterScore { score: number | null; band: string | null }
-
 export interface PlanBody {
-  goal: { id: string; deadline: string | null; net_sales_per_day: number };
-  position: { net_sales_per_day: number; net_sales_per_day_28d: number };
-  gap: { sales: number; profit: number; profit_is_minimum: boolean };
-  decision: PlanDecision; within_rules: PlanDecision;
-  a06: {
-    meters: { id: string; label: string; unit: string; value: number | null; normal: number | null; reason: string | null; vs_normal: MeterScore; vs_goal: MeterScore }[];
-    share: { missing: string[]; meets_share: boolean | null; shortfall?: number; cpa?: number; break_even_cpa?: number; enough_for_goal?: boolean; company_sales_short_if_met?: number };
-  };
-  assumptions: string[]; data_until: string; review_on: string;
+  goal: { label: string; net_sales: number; certified: boolean | null };
+  no_change: { not_approved: string[]; sales_per_day: { low: number | null; central: number; high: number | null } };
+  any: PlanDecision; eligible: PlanDecision;
+  omitted: { name: string; why: string }[];
+  meta_share: { verdict: "met" | "short" | "needs_evidence"; cpa?: number; break_even_cpa?: number; shortfall?: number };
+  bridge: { company_profit: number | null };
+  evidence_quality: { level: string; missing: string[]; why: string };
+  applied_by: string; assumptions: string[]; data_until: string; review_on: string;
 }
 
 export interface PlanView { plan: { plan_id: string; created_at: string; body: PlanBody } | null; inputs: PlanInput[] }

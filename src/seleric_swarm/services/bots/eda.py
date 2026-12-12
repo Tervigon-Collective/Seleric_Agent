@@ -17,7 +17,6 @@ from datetime import date, timedelta
 from typing import Any
 
 from seleric_swarm.agent.live_rows import HOUR_FIELD
-from seleric_swarm.services.live_monitor.adapters.meta import normalise_insight
 from seleric_swarm.services.live_monitor.core.stats import prob_zero, quantiles
 
 TOOL = "bot_eda"
@@ -47,6 +46,13 @@ LIVE_AS = {"spend": "ad_spend", "impressions": "impressions", "link_clicks": "li
 LIVE_FIELDS = ["spend", "impressions", "inline_link_clicks", "actions"]
 
 Call = Callable[[str, dict[str, Any]], Awaitable[tuple[Any, bool]]]
+
+
+def normalise_insight(row: dict[str, Any]) -> dict[str, Any]:
+    # Imported here: the adapter also holds the ad writes, and the planner must not load them with this module.
+    from seleric_swarm.services.live_monitor.adapters.meta import normalise_insight as normalise
+
+    return normalise(row)
 
 
 def _f(v: Any) -> float:
@@ -275,7 +281,7 @@ def funnel(full: dict[str, dict[str, float]], outcomes_by_day: dict[str, dict[st
     return rows
 
 
-def fatigue(ad_daily: list[dict[str, Any]], ad_outcomes: list[dict[str, Any]], today: date) -> tuple[list[dict[str, Any]], int]:
+def fatigue(ad_daily: list[dict[str, Any]], ad_outcomes: list[dict[str, Any]], today: date, top: int | None = TOP_K) -> tuple[list[dict[str, Any]], int]:
     """Ads that ran most of the last 14 days: CTR of the last 3 days against the days before, and orders per ₹1k spend."""
     recent_from = (today - timedelta(days=RECENT_DAYS)).isoformat()
     by_ad: dict[str, dict[str, Any]] = {}
@@ -306,7 +312,7 @@ def fatigue(ad_daily: list[dict[str, Any]], ad_outcomes: list[dict[str, Any]], t
                      "orders_per_1k_before": _r(_div(a["orders_before"] * 1000, a["before"]["ad_spend"]), 3)})
     # Spend-weighted CTR fall first: a big ad losing CTR matters more than a small one.
     rows.sort(key=lambda r: (r["ctr_change_pct"] or 0.0) * (r["spend_14d"] or 0.0))
-    return rows[:TOP_K], len(rows)
+    return rows[:top], len(rows)
 
 
 # --- fetch + assemble -----------------------------------------------------------------------------------------------

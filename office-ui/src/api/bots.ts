@@ -101,8 +101,15 @@ export interface EdaCheck { metric: string; label: string; unit: "inr" | "count"
 export interface Proposal { entity: string; field: string; current: number | null; proposed: number | null; condition: string; reason: string }
 export interface Mover { entity: string; figure: string; note: string }
 export interface AnswerCheck { label: string; now: string; normal: string; read: string }
+/** A06's account meters, as the planner and the API read them. ``null`` band = no target or too little data, never "healthy". */
+export interface MeterView {
+  period: string;
+  entities: { name: string; meters: { id: string; label: string; unit: string; value: number | null; normal: number | null; reason: string | null; vs_goal: string | null; vs_normal: string | null }[] }[];
+  worst_campaigns: { campaign_id: string; name: string; profit: number; spend: number; orders: number }[];
+}
 export interface RunReport {
   version: number;
+  a06?: MeterView;
   eda_checks: EdaCheck[];
   headline?: string;
   proposals?: Proposal[];
