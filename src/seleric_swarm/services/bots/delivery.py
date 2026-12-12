@@ -149,7 +149,10 @@ async def deliver(bot: dict[str, Any], run: dict[str, Any], outcome: str | None,
                   attachments: list[Attachment] | None = None, status: str | None = None) -> list[dict[str, Any]]:
     """Activity rows (kind ``delivery``) for this run: none when the B20 rule keeps it on the Bots page."""
     reason = why_notify(run["trigger_kind"], outcome, previous_outcome)
-    if outcome != "action_needed" and ((trigger or {}).get("config") or {}).get("quiet"):
+    # quiet schedule: email when this run changed something on Meta, or newly needs a person — not every hour of
+    # the same "still paused, a person must decide" (2026-12-11: nine identical evening emails)
+    if ((trigger or {}).get("config") or {}).get("quiet") and not (
+            run.get("changed") or (outcome == "action_needed" and previous_outcome != "action_needed")):
         reason = None
     if reason is None:
         return []

@@ -115,3 +115,36 @@ async def test_quiet_hourly_check_emails_only_on_action(monkeypatch):
     bot, run, trig = {"bot_id": "pilot", "name": "Pilot"}, {"trigger_kind": "cron", "run_id": "r"}, {"config": {"quiet": True}}
     assert await delivery.deliver(bot, run, "all_clear", "fine", "ok", None, trig) == []
     assert await delivery.deliver(bot, run, "action_needed", "paused", "ok", None, trig) and sent == [1]
+
+
+def test_applied_query_binds_only_its_parameters(monkeypatch):
+    from seleric_swarm.services.bots import worker
+
+    seen = {}
+
+    class Conn:
+        def __enter__(self): return self
+        def __exit__(self, *a): pass
+        def execute(self, stmt, params):
+            stmt.bindparams(**params)  # raises if the SQL names a parameter we do not pass (the ':auto' crash)
+            seen["binds"] = set(stmt._bindparams)
+            return type("R", (), {"scalars": lambda self: type("S", (), {"all": lambda self: ["Pause X: executed"]})()})()
+
+    monkeypatch.setattr(store, "engine", lambda: type("E", (), {"begin": lambda self: Conn()})())
+    assert worker._applied("run_1") == "Pause X: executed" and seen["binds"] == {"r", "a", "b"}
+
+
+@pytest.mark.asyncio
+async def test_quiet_check_does_not_repeat_the_same_action_needed(monkeypatch):
+    sent = []
+
+    async def email(*a, **k):
+        sent.append(1)
+        return {"tool": "email", "outcome": "completed", "summary": "sent"}
+
+    monkeypatch.setattr(delivery, "email", email)
+    bot, trig = {"bot_id": "pilot", "name": "Pilot"}, {"config": {"quiet": True}}
+    run = {"trigger_kind": "cron", "run_id": "r"}
+    assert await delivery.deliver(bot, run, "action_needed", "still paused", "ok", "action_needed", trig) == []
+    assert await delivery.deliver(bot, {**run, "changed": "Cut budget"}, "action_needed", "cut", "ok", "action_needed", trig)
+    assert sent == [1]

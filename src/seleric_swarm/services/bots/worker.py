@@ -460,7 +460,8 @@ async def execute(runtime: Any, run: dict[str, Any]) -> None:
         bot_said = outcome
         outcome, why = code_verdict
         answer = with_outcome(answer, outcome, why)
-    if outcome != "action_needed" and (made := _applied(run["run_id"])):
+    made = _applied(run["run_id"])
+    if outcome != "action_needed" and made:
         outcome, why = "action_needed", f"Changed on Meta without a person: {made}"
         answer = with_outcome(answer, outcome, why)
     calls = tool_activity(steps)
@@ -528,7 +529,8 @@ async def execute(runtime: Any, run: dict[str, Any]) -> None:
         except Exception:
             _log.warning("bot_auto_execute_failed run=%s", run["run_id"], exc_info=True)
     try:
-        sent = await delivery.deliver(bot, run, outcome, why, answer, previous, trig, attachments=run_attachments, status=status)
+        sent = await delivery.deliver(bot, {**run, "changed": made}, outcome, why, answer, previous, trig,
+                                      attachments=run_attachments, status=status)
     except Exception:
         _log.warning("bot_delivery_failed run=%s", run["run_id"], exc_info=True)
         sent = [{"tool": "notification_center", "outcome": "failed", "summary": "Delivery failed (see worker log)"}]
@@ -556,10 +558,10 @@ async def _stop_rule(bot: dict[str, Any], run: dict[str, Any], trigger: dict[str
 def _applied(run_id: str) -> str:
     """What this run changed on Meta without a person (auto-approved activity), joined; '' when nothing."""
     with store.engine().begin() as conn:
+        # patterns as parameters: a literal ':auto' inside text() is parsed as a bind parameter
         rows = conn.execute(text("""SELECT summary FROM bots.activity WHERE run_id = :r AND tool = 'approve_ad_change'
-                                    AND outcome = 'completed'
-                                    AND (decision LIKE 'auto-approved%' OR decision LIKE 'approved by bot:%:auto%') ORDER BY id"""),
-                            {"r": run_id}).scalars().all()
+                                    AND outcome = 'completed' AND (decision LIKE :a OR decision LIKE :b) ORDER BY id"""),
+                            {"r": run_id, "a": "auto-approved%", "b": "approved by bot:%:auto%"}).scalars().all()
     return "; ".join(r for r in rows if r)[:300]
 
 
