@@ -66,6 +66,7 @@ export function ThreadSidebar() {
   const renameThread = useConversationStore((s) => s.renameThread);
   const archiveThread = useConversationStore((s) => s.archiveThread);
   const toggleSidebar = useShellStore((s) => s.toggleSidebar);
+  const openOps = useShellStore((s) => s.openOps);
 
   const filtered = useMemo(
     () => threads
@@ -118,6 +119,11 @@ export function ThreadSidebar() {
         <span className="sr-only">Search conversations</span>
         <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search conversations" type="search" />
       </label>
+      <div className="sidebar-links" role="group" aria-label="Ops">
+        <button className="sidebar-link" onClick={() => openOps("monitoring")}>
+          <span>Monitoring</span><small>choose what to watch and when to alert</small>
+        </button>
+      </div>
       <nav aria-label="Conversation list">
         {groups.map((group) => (
           <div key={group.label}>
