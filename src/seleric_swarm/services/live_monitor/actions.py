@@ -141,16 +141,17 @@ async def preview(client: McpClient | None, finding_id: str, action_id: str, inp
             "expires_at": expires.isoformat(), "enabled": actions_enabled()}
 
 
-async def approve(client: McpClient | None, request_id: str, user: str) -> dict[str, Any]:
+async def approve(client: McpClient | None, request_id: str, user: str, bot_id: str | None = None) -> dict[str, Any]:
+    """``bot_id``: approve a bot's proposal (D-262); without it only finding requests are approvable here."""
     if not actions_enabled():
         raise ActionError(403, "one-click actions are switched off (ADS_ACTIONS_ENABLED)")
     if client is None:
         raise ActionError(503, "Seleric MCP is not configured here (SELERIC_MCP_URL / SELERIC_MCP_TOKEN)")
     with store.engine().begin() as conn:
-        row = conn.execute(text("""SELECT request_id, finding_id, action_id, plan, status, expires_at
+        row = conn.execute(text("""SELECT request_id, finding_id, action_id, plan, status, expires_at, bot_id
                                    FROM monitor.live_action_requests WHERE request_id = :r FOR UPDATE"""),
                            {"r": request_id}).mappings().first()
-        if row is None:
+        if row is None or row["bot_id"] != bot_id:
             raise ActionError(404, "no such action request")
         if row["status"] != "previewed":
             raise ActionError(409, f"this request is already {row['status']}")
@@ -159,7 +160,7 @@ async def approve(client: McpClient | None, request_id: str, user: str) -> dict[
             raise ActionError(410, "the preview expired; preview again")
         conn.execute(text("UPDATE monitor.live_action_requests SET status = 'executing', approved_by = :u WHERE request_id = :r"),
                      {"r": request_id, "u": user})
-        finding = _load_finding(conn, row["finding_id"])
+        finding = _load_finding(conn, row["finding_id"]) if row["finding_id"] else None  # D-262: a bot proposal has none
     plan = row["plan"]
 
     results: list[dict[str, Any]] = []
@@ -189,10 +190,12 @@ async def approve(client: McpClient | None, request_id: str, user: str) -> dict[
     status = "failed" if error else "executed"
     outcome = {"status": status, "error": error, "results": results}
     note = f"{plan['summary']}: {'done' if not error else 'failed: ' + error}"[:500]
-    entity = (finding.get("diagnosis") or {}).get("entity") or plan.get("entity") or {}
+    entity = ((finding or {}).get("diagnosis") or {}).get("entity") or plan.get("entity") or {}
     with store.engine().begin() as conn:
         conn.execute(text("""UPDATE monitor.live_action_requests SET status = :s, result = CAST(:res AS jsonb), executed_at = NOW()
                              WHERE request_id = :r"""), {"s": status, "res": _json(outcome), "r": request_id})
+        if finding is None:
+            return {"request_id": request_id, **outcome, "summary": plan["summary"]}
         store.add_event(conn, finding["finding_id"], finding["state"], finding["state"], f"action by {user}: {note}",
                         {"kind": "action", "actor": user, "actor_type": "user", "at": datetime.now(UTC).isoformat(),
                          "entity_level": entity.get("level"), "entity_id": entity.get("id"),

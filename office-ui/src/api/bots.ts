@@ -99,6 +99,20 @@ export interface Bot {
 /** D-253: the run's answer as data. eda_checks are computed in code from bot_eda; the rest is read out of the answer. */
 export interface EdaCheck { metric: string; label: string; unit: "inr" | "count" | "pct"; now: number; p10: number; p50: number | null; p90: number; read: "Low" | "Normal" | "High" }
 export interface Proposal { entity: string; field: string; current: number | null; proposed: number | null; condition: string; reason: string }
+/** D-262: a Meta change the bot filed; a named person approves it here, then it runs through the MCP guardrails. */
+export interface AdChangeRequest {
+  request_id: string;
+  bot_run_id: string | null;
+  status: "previewed" | "executing" | "executed" | "failed" | "expired" | "rejected";
+  summary: string;
+  reason: string;
+  change: string | null;
+  calls: { tool: string; arguments: Record<string, unknown> }[];
+  approved_by: string | null;
+  result: { error?: string | null } | null;
+  created_at: string;
+  expires_at: string;
+}
 export interface Mover { entity: string; figure: string; note: string }
 export interface AnswerCheck { label: string; now: string; normal: string; read: string }
 export interface RunReport {
@@ -192,6 +206,12 @@ export class BotsApi {
     return this.http.request(`/v1/bots/runs/${enc(runId)}/dismiss`, json("POST", { undo }));
   }
   activity(id: string): Promise<{ activity: BotActivity[] }> { return this.http.request(`/v1/bots/${enc(id)}/activity`); }
+  proposals(id: string): Promise<{ proposals: AdChangeRequest[]; approvers: string[]; enabled: boolean }> {
+    return this.http.request(`/v1/bots/${enc(id)}/proposals`);
+  }
+  decideProposal(id: string, requestId: string, approve: boolean, approver: string): Promise<{ status: string; error?: string | null }> {
+    return this.http.request(`/v1/bots/${enc(id)}/proposals/${enc(requestId)}/${approve ? "approve" : "reject"}`, json("POST", { approver }));
+  }
   saveSkill(id: string, skill: { skill_id?: string; name: string; body: string; enabled: boolean }): Promise<{ skills: BotSkill[] }> {
     return this.http.request(`/v1/bots/${enc(id)}/skills`, json("PUT", skill));
   }

@@ -15,6 +15,9 @@
 ``GET    /v1/bots/inbox?days=1``                  every bot's non-chat runs since local midnight (D-253 inbox)
 ``POST   /v1/bots/runs/{run_id}/dismiss``         a person dismisses a run from "Needs you" (``{"undo": true}`` brings it back)
 ``GET    /v1/bots/{id}/activity``                 the right-sidebar timeline
+``GET    /v1/bots/{id}/proposals``                the bot's proposed ad changes (D-262) + who may approve
+``POST   /v1/bots/{id}/proposals/{rid}/approve``  ``{"approver": ...}`` runs the change on Meta (ADS_ACTIONS_ENABLED)
+``POST   /v1/bots/{id}/proposals/{rid}/reject``   ``{"approver": ...}``
 ``PUT    /v1/bots/{id}/skills``                   create (no skill_id) or replace a skill; ``DELETE .../skills/{sid}``
 ``GET    /v1/bots/{id}/memory?bank=bot|shared``  what Hindsight holds (``q``, ``offset``); ``POST`` adds a note
 ``DELETE /v1/bots/{id}/memory/{document_id}``    forget a run's learning or a note, with every fact taken from it
@@ -104,6 +107,10 @@ class SkillBody(BaseModel):
 class NewNote(BaseModel):
     text: str = Field(min_length=1, max_length=4000)
     bank: Literal["bot", "shared"] = "bot"
+
+
+class Decision(BaseModel):
+    approver: str = Field(min_length=3, max_length=120)
 
 
 class NewRun(BaseModel):
@@ -475,3 +482,47 @@ async def list_documents(bot_id: str, _: Principal = Depends(request_principal))
 async def delete_document(bot_id: str, document_id: str, shared: bool = False, _: Principal = Depends(request_principal)) -> None:
     mem, bank = await asyncio.to_thread(_memory_bank, bot_id, "shared" if shared else "bot")
     await _hindsight(mem.forget(bank, document_id))
+
+
+@router.get("/{bot_id}/proposals")
+def get_proposals(bot_id: str, _: Principal = Depends(request_principal)) -> dict[str, Any]:
+    from seleric_swarm.services.bots import proposals
+    from seleric_swarm.services.live_monitor.actions import actions_enabled
+
+    with store.engine().begin() as conn:
+        return {"proposals": proposals.list_requests(conn, bot_id), "approvers": proposals.approvers(),
+                "enabled": actions_enabled()}
+
+
+@router.post("/{bot_id}/proposals/{request_id}/approve")
+async def approve_proposal(bot_id: str, request_id: str, body: Decision, _: Principal = Depends(request_principal)) -> dict[str, Any]:
+    """No login yet (B9): the approver is a name chosen from ADS_APPROVERS, recorded on the request, not verified."""
+    from seleric_swarm.api.notifications import _with_client
+    from seleric_swarm.services.bots import proposals
+    from seleric_swarm.services.live_monitor import actions
+
+    try:
+        who = proposals.check_approver(body.approver)
+    except proposals.ProposalError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    out = await _with_client(lambda c: actions.approve(c, request_id, who, bot_id=bot_id))
+    with store.engine().begin() as conn:
+        store.add_activity(conn, proposals.run_of(conn, bot_id, request_id), bot_id, kind="note", tool="approve_ad_change", target=request_id,
+                           outcome="completed" if out["status"] == "executed" else "failed", scope="meta_ads:write",
+                           decision=f"approved by {who}", summary=f"{out['summary']}: {out['status']}"
+                           + (f" ({out['error']})" if out.get("error") else ""), detail=out)
+    return out
+
+
+@router.post("/{bot_id}/proposals/{request_id}/reject")
+def reject_proposal(bot_id: str, request_id: str, body: Decision, _: Principal = Depends(request_principal)) -> dict[str, Any]:
+    from seleric_swarm.services.bots import proposals
+
+    try:
+        with store.engine().begin() as conn:
+            run_id = proposals.reject(conn, bot_id, request_id, body.approver)
+            store.add_activity(conn, run_id, bot_id, kind="note", tool="approve_ad_change", target=request_id,
+                               outcome="completed", decision=f"rejected by {body.approver.strip().lower()}", summary="Rejected")
+    except proposals.ProposalError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"request_id": request_id, "status": "rejected"}

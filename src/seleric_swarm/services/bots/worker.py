@@ -24,6 +24,7 @@ from seleric_swarm.services.bots import (
     eda,
     finding_handoff,
     hindsight,
+    proposals,
     report,
     schedule,
     settings_tools,
@@ -40,9 +41,10 @@ TARGET_KEYS = ("object_id", "campaign_id", "adset_id", "ad_id", "account_id", "c
 CHAT_HISTORY_RUNS = 4
 WEBHOOK_SHOWN = 4000  # characters of the webhook body the brief shows
 SKILLS_HEAD = "Your skills (how to do the work; use the ones that fit the task):\n"
-RULES = ("Rules for bots in this phase: you are read-only for ads and data. Never say you changed an ad, campaign or "
-         "budget. If a change is warranted, propose it: entity, current value, proposed value, reason. A person "
-         "approves every change.")
+RULES = ("Rules for bots: you never change ads yourself. Never say you changed an ad, campaign or budget. If a change "
+         "is warranted, propose it: entity, current value, proposed value, reason; when you have propose_ad_change, "
+         "also file it with that tool so a person can approve it in one click, and say it is awaiting approval. A "
+         "person approves every change.")
 SETTINGS_RULE = ("The operator is talking to you now. When they ask you to do something at set times (a report, a "
                  "check) or to change your goal, do it yourself with your settings tools (bot_settings, save_schedule, "
                  "pause_schedule, delete_schedule, set_goal), then say exactly what you changed. Only change your "
@@ -265,10 +267,12 @@ async def execute(runtime: Any, run: dict[str, Any]) -> None:
         dispatched = await run_v3_mission(
             runtime, query=question(run, trig, format_text), mission_id=mission_id, thread_id=thread_of(bot, run),
             owner_user_id=f"bot:{bot['bot_id']}", bot_brief=brief(bot, run, history, recalled, documents),
-            extra_tools=tuple(bot["run_tools"]), policy=policy(bot), brand_id=brand,
+            extra_tools=tuple(t for t in bot["run_tools"] if t != proposals.TOOL), policy=policy(bot), brand_id=brand,
             meta_account_id=default_meta_account_id(brand) or None,
             local_tools=(*settings_tools.document_tools(bot["bot_id"], run["run_id"], documents, mem=mem),
-                         *(settings_tools.build(bot["bot_id"], run["run_id"], mem=mem) if gets_settings_tools(run) else ())),
+                         *(settings_tools.build(bot["bot_id"], run["run_id"], mem=mem) if gets_settings_tools(run) else ()),
+                         *(proposals.build(bot, run["run_id"], default_meta_account_id(brand))
+                           if proposals.TOOL in bot["run_tools"] else ())),
         )
         result = dispatched.get("result") or {}
         status = str(result.get("status") or "failed")

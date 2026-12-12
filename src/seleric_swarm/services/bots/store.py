@@ -21,9 +21,10 @@ from seleric_swarm.services.bots import eda
 TEMPLATES_DIR = Path("config/bots")  # relative to the working dir, like config/live_monitor.yaml (/app in the image)
 SKILLS_DIR = TEMPLATES_DIR / "skills"  # D-257 skill library: what a skill knows how to do + the read tools it needs
 
-# Phase 1 is read-only: a bot may only add these Seleric MCP tools to the agent's base (catalogue/metrics) set.
-# Write tools reach bots in Phase 3, through per-bot D-239 keys, never through this list.
-READ_TOOLS: frozenset[str] = frozenset({*ADS_READ_TOOLS, eda.TOOL})
+# A bot may add these to the agent's base (catalogue/metrics) set. No write tool is ever on this list: D-262 bots get
+# propose_ad_change, which only files a change for a named person to approve (services/bots/proposals.py).
+PROPOSE_TOOL = "propose_ad_change"
+READ_TOOLS: frozenset[str] = frozenset({*ADS_READ_TOOLS, eda.TOOL, PROPOSE_TOOL})
 TRIGGER_KINDS = ("cron", "signal", "watch", "webhook")
 # Triggers with no person waiting: they merge into a queued run and count toward max_scheduled_runs_per_day.
 AUTO_KINDS = ("cron", "signal", "watch", "webhook")
