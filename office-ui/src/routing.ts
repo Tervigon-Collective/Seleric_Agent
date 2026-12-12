@@ -7,7 +7,7 @@ export interface AppRoute {
   opsPage: OpsPage;
 }
 
-const OPS_PAGES = new Set(["dashboard", "campaigns", "monitoring", "notifications", "bots"]);
+const OPS_PAGES = new Set(["dashboard", "campaigns", "monitoring", "notifications", "bots", "hot-debug", "live"]);
 
 export function readRoute(url = new URL(location.href)): AppRoute {
   const ops = url.searchParams.get("ops");
@@ -21,9 +21,10 @@ export function readRoute(url = new URL(location.href)): AppRoute {
     threadId: url.searchParams.get("thread"),
     missionId: url.searchParams.get("mission"),
     // ?ops=live is a legacy link to the removed Live ads tab.
-    opsPage: legacyNotify || ops === "live" ? "notifications"
+    opsPage: legacyNotify ? "notifications"
+      : ops === "live" || ops === "hot-debug" ? "hot-debug"
       : legacyBots && !ops ? "bots"
-      : ops && OPS_PAGES.has(ops) ? ops as AppRoute["opsPage"] : "dashboard",
+      : ops && OPS_PAGES.has(ops) && ops !== "live" ? ops as AppRoute["opsPage"] : "dashboard",
   };
 }
 
@@ -33,8 +34,10 @@ export function writeRoute(route: Partial<AppRoute>, replace = false): void {
     url.searchParams.delete("notifications"); // legacy only for inbound deep links
     if (route.workspace === "office") url.searchParams.set("office", "1");
     else url.searchParams.delete("office");
-    if (route.workspace === "ops") url.searchParams.set("ops", route.opsPage ?? "dashboard");
-    else url.searchParams.delete("ops");
+    if (route.workspace === "ops") {
+      const page = route.opsPage === "hot-debug" ? "live" : (route.opsPage ?? "dashboard");
+      url.searchParams.set("ops", page);
+    } else url.searchParams.delete("ops");
     url.searchParams.delete("bots"); // legacy only for inbound deep links
     // ?run= and ?settings= belong to the Bots tab
     if (route.workspace !== "ops" || route.opsPage !== "bots") { url.searchParams.delete("bot"); url.searchParams.delete("run"); url.searchParams.delete("settings"); }

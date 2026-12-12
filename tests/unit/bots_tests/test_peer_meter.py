@@ -52,6 +52,41 @@ def test_the_window_is_complete_days_ending_yesterday():
     assert peer_meter.window(14, date(2026, 12, 8)) == (date(2026, 11, 24), date(2026, 12, 7))
 
 
+@pytest.mark.asyncio
+async def test_read_prefers_hot_sqlite_campaign_grades(tmp_path, monkeypatch):
+    from datetime import datetime, timezone
+    from pathlib import Path
+
+    from seleric_swarm.services.bots import hot_store
+
+    monkeypatch.setenv("HOT_SQLITE_DIR", str(tmp_path))
+    day = date.today().isoformat()
+    with hot_store.open_brand("20", write=True) as conn:
+        hot_store.upsert_sales_day(conn, {
+            "day": day, "net_sales": 1, "gross": 1, "orders": 1, "new_customers": 0,
+            "as_of": f"{day}T10:00:00Z",
+        })
+        hot_store.upsert_rates(conn, margin=0.5, return_rate=0.1, source="test",
+                               as_of=datetime.now(timezone.utc))
+        hot_store.replace_campaign_grades(conn, "campaign", [
+            {"id": "c1", "name": "Hot", "campaign": "Hot", "spend": 2000,
+             "sales_br": 5000, "profit": 500, "per_rupee": 0.25, "band": "good", "reason": None},
+        ], window_days=14)
+        hot_store.set_snapshot(conn, sources_ok=True, refreshed_at=datetime.now(timezone.utc))
+
+    async def boom(*_a, **_k):
+        raise AssertionError("records.Reader must not run when hot SQLite has grades")
+
+    monkeypatch.setattr("seleric_swarm.services.planning.records.Reader", boom)
+    out = await peer_meter.read(
+        "campaign", CFG, 1,
+        {"brand_id": "20", "margin": 0.5, "return_rate": 0.1, "at": day},
+    )
+    assert out["source"] == "hot_sqlite"
+    assert out["entities"][0]["name"] == "Hot"
+    assert Path(tmp_path / "20.sqlite").is_file()
+
+
 def test_plan_summary_keeps_what_the_app_shows_and_tolerates_a_morning_plan():
     p = {"day": "2026-12-08", "forecast": 108145.0, "downside": 90000.0, "strong": 126000.0, "mae": 20000.0, "margin": 0.42,
          "return_rate": 0.15, "campaigns": [{}], "today": {"cut": 15, "placement": 70000.0, "pace_target": 80000.0, "reforecast": 99000.0, "spend": 1}}

@@ -1,0 +1,51 @@
+# Agent hot path: per-brand SQLite fed by live attribution + Meta Graph + Cube rates.
+# UI reads GET /v1/bots/hot from SQLite only; this file is the select & map for the refresher.
+
+refresh_interval_s: 60
+stale_after_s: 300
+bar_days: 28
+retention_days: 45
+# Campaign Execution bot pack (sessions, funnel, campaigns, hourly) — not the main agent
+bot_pack_interval_s: 300
+bot_plan:
+  campaign_days: 10
+  settled_days: [31, 60]
+  sales_platform: shopify
+meter:
+  days: 14
+  bad_below: -0.5
+  good_at: 0.0
+  min_spend: 1000.0
+
+# Source → tile → sqlite table (documentation + refresher keys)
+tiles:
+  net_sales:
+    source: live_attribution
+    table: sales_day
+  new_customers:
+    source: live_attribution
+    table: sales_day
+  contribution_before_ads:
+    source: compose
+    inputs: [sales_day, rates]
+  ad_spend:
+    source: meta_live
+    table: meta_spend_day
+  ads_share_of_sales:
+    source: compose
+    inputs: [meta_spend_day, sales_day]
+  live_meta_campaigns:
+    source: meta_live
+    tables: [meta_campaign_live, campaign_grade, attr_by_campaign]
+  forecast:
+    source: chronos
+    table: forecast
+  avg_28d:
+    source: cube_ssot
+    table: context
+
+brands:
+  - brand_id: "20"
+    name: Tilting Heads
+    meta_account_id: act_1685189008684458
+    enabled: true

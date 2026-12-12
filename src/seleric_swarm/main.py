@@ -22,6 +22,7 @@ from seleric_swarm.api.async_missions import (
 )
 from seleric_swarm.api.bots import creatives_router as bot_creatives_router
 from seleric_swarm.api.bots import hooks_router as bot_hooks_router
+from seleric_swarm.api.bots import hot_hooks_router as hot_hooks_router
 from seleric_swarm.api.bots import router as bots_router
 from seleric_swarm.api.business_state import router as business_state_router
 from seleric_swarm.api.conversations import router as conversations_router
@@ -184,6 +185,7 @@ app.include_router(live_config_router)
 app.include_router(notifications_router)
 app.include_router(bots_router)
 app.include_router(bot_hooks_router)
+app.include_router(hot_hooks_router)
 app.include_router(bot_creatives_router)
 
 # Load repo .env before anything reads settings (CWD-independent): the voice

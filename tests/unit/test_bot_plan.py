@@ -189,7 +189,7 @@ def test_live_budgets_by_exact_name_only():
 
 
 def test_blocks_follow_the_reference_layout():
-    """D-279: page 1 = three tiles; campaigns = 5 columns without Unattributed; pace on page 4."""
+    """D-279: page 1 = three tiles; campaigns = all that spent, one row each; pace on page 4."""
     p = plan.compute(_data(_daily()), DAY, CFG)
     b = plan.blocks(p, _data(_daily()), DAY, {**CFG, "actions": plan.DEFAULTS["actions"]})
     assert b["[[PLAN_EXECUTION]]"].splitlines()[0] == "| Expected net sales today | Ad spend limit until 5 p.m. | Maximum ad spend today |"
@@ -201,10 +201,11 @@ def test_blocks_follow_the_reference_layout():
              "y_profit": -1.0, "p_profit": -1.0, "y_orders": 3.0, "budget": "₹1", "no_ad": i == 14} for i in range(15)]
     text = plan._campaigns({**p, "campaigns": many, "actions": plan.DEFAULTS["actions"]}, DAY, 10)
     rows = [line for line in text.splitlines() if line.startswith("| C") and not line.startswith("| Campaign")]
+    assert len(rows) == 15  # every campaign that spent — no 9-row cap, no paired rows
     assert rows[0] == "| C0 | −₹1 | −₹1 | First priority. 3 orders yesterday. |"
-    assert rows[1].startswith("| C7 / C8 | −₹1 / −₹1 |") and rows[1].endswith("| Reduce first; keep outside the priority budget. |")
-    assert "| C14 | −₹1 |" in text and "Pause: budget set but no active ad." in text
-    assert "6 smaller campaigns (6 Reduce;" in text and "each is in the email's decision list" in text
+    assert rows[1] == "| C14 | −₹1 | −₹1 | Pause: budget set but no active ad. |"  # next by y_spend among Reduce
+    assert rows[-1] == "| C1 | −₹1 | −₹1 | Reduce first; keep outside the priority budget. |"
+    assert "All 15 campaigns that spent yesterday" in text and "smaller campaigns" not in text
 
 
 def test_hour_windows_follow_checkpoints():

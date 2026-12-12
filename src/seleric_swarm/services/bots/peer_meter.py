@@ -74,19 +74,23 @@ def save(conn: Connection, value: dict[str, Any], expected_version: int, by: str
     return clean, (current or 0) + 1
 
 
-def latest_plan(conn: Connection, brand_id: str | int = "20") -> dict[str, Any] | None:
-    """Meter basis from the shared day forecast (not a CE brief). Falls back to the newest brief plan if missing."""
+def latest_plan(conn: Connection, brand_id: str | int) -> dict[str, Any] | None:
+    """Meter basis from the shared day forecast (not a CE brief). Falls back to this brand's newest brief plan."""
     from seleric_swarm.services.bots import day_forecast
 
     day = day_forecast.today_ist()
-    row = day_forecast.load(conn, str(brand_id), day)
+    brand = str(brand_id)
+    row = day_forecast.load(conn, brand, day)
     if row:
         basis = day_forecast.meter_basis(row)
         if basis:
             return basis
-    # legacy fallback: newest CE brief plan that still has margin/rate
+    # legacy fallback: newest CE brief plan for *this* brand that still has margin/rate
     legacy = conn.execute(text("""SELECT r.report->'plan', b.brand_id, r.created_at FROM bots.runs r JOIN bots.bots b USING (bot_id)
-                                  WHERE r.report ? 'plan' ORDER BY r.created_at DESC LIMIT 1""")).first()
+                                  WHERE b.brand_id = :b AND r.report ? 'plan'
+                                    AND (r.report->'plan'->>'margin') IS NOT NULL
+                                    AND (r.report->'plan'->>'return_rate') IS NOT NULL
+                                  ORDER BY r.created_at DESC LIMIT 1"""), {"b": int(brand)}).first()
     return {**legacy[0], "brand_id": int(legacy[1]), "at": legacy[2].isoformat()} if legacy and legacy[0] else None
 
 
@@ -135,12 +139,55 @@ def window(days: int, today: date | None = None) -> tuple[date, date]:
     return end - timedelta(days=days - 1), end
 
 
+def _from_hot_sqlite(level: str, cfg: dict[str, Any], version: int, plan: dict[str, Any]) -> dict[str, Any] | None:
+    """Prefer Today hot-store campaign grades when the refresher has written them (bots path only)."""
+    if level != "campaign":
+        return None
+    try:
+        from seleric_swarm.services.bots import hot_store
+
+        hot = hot_store.read_hot(str(plan["brand_id"]))
+    except Exception:
+        return None
+    g = hot.get("campaign_grades") or {}
+    entities = g.get("entities") or []
+    if not entities:
+        return None
+    rates = hot.get("rates") or {}
+    return {
+        "level": level,
+        "settings": cfg,
+        "version": version,
+        "window": {
+            "start": hot.get("day"),
+            "end": hot.get("day"),
+            "source": "hot_sqlite",
+            "days": g.get("window_days") or cfg.get("days"),
+        },
+        "basis": {
+            "margin": rates.get("margin", plan["margin"]),
+            "return_rate": rates.get("return_rate", plan["return_rate"]),
+            "plan_at": rates.get("as_of") or plan.get("at"),
+        },
+        "cuts": {"low": cfg["bad_below"], "high": cfg["good_at"]},
+        "graded": len([e for e in entities if e.get("band")]),
+        "entities": entities,
+        "source": "hot_sqlite",
+    }
+
+
 async def read(level: str, cfg: dict[str, Any], version: int, plan: dict[str, Any], reader: Any = None) -> dict[str, Any]:
     start, end = window(cfg["days"])
     key = (level, version, start, plan["brand_id"], plan["margin"], plan["return_rate"])
     hit = _cache.get(key)
     if hit and time.monotonic() - hit[0] < CACHE_S:
         return hit[1]
+
+    cached_hot = _from_hot_sqlite(level, cfg, version, plan)
+    if cached_hot is not None:
+        _cache[key] = (time.monotonic(), cached_hot)
+        return cached_hot
+
     from seleric_swarm.services.planning import records
 
     own = reader is None

@@ -133,6 +133,8 @@ services:
       AGENT_LLM_TIMEOUT_S: ${AGENT_LLM_TIMEOUT_S:-240}
       MISSION_TIMEOUT_S: ${MISSION_TIMEOUT_S:-420}
       BUSINESS_STATE_REFRESH_ENABLED: "0"
+      HOT_SQLITE_DIR: ${HOT_SQLITE_DIR:-/app/.data/hot}
+      HOT_SHOPIFY_WEBHOOK_SECRET: ${HOT_SHOPIFY_WEBHOOK_SECRET:-}
     # Join the external laya_default network so JEV/Laya is reachable as
     # http://laya-serve:8000 (its 127.0.0.1 host port is not reachable from
     # containers). `default` is kept so postgres/redis/minio/etc. still resolve.
@@ -156,6 +158,7 @@ services:
     # doing?" always fell through to the agent loop).
     volumes:
       - domain_health:/app/.data/domain_health_snapshots
+      - hot_sqlite:/app/.data/hot
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/readyz"]
       interval: 15s
@@ -268,6 +271,10 @@ services:
       # D-268: the hourly campaign brief takes 4-5 min; room above the chat 420 s mission cap
       BOTS_TURN_BUDGET_S: ${BOTS_TURN_BUDGET_S:-600}
       MISSION_TIMEOUT_S: ${BOTS_MISSION_TIMEOUT_S:-660}
+      HOT_SQLITE_DIR: ${HOT_SQLITE_DIR:-/app/.data/hot}
+    # the campaign bot reads the refresher's per-brand pack (plan.fetch); rw because SQLite WAL readers need the -shm file
+    volumes:
+      - hot_sqlite:/app/.data/hot
     depends_on:
       api:
         condition: service_healthy
@@ -482,10 +489,45 @@ services:
       disable: true  # serves nothing; liveness is the heartbeat in monitor.live_state and the pushgateway series
     restart: unless-stopped
 
+  # Agent hot path: Meta + live Tier A attribution → per-brand SQLite every ~60s; API reads the same volume.
+  hot-refresher:
+    build:
+      context: .
+      target: runtime
+    image: seleric_agent-hot-refresher:latest
+    command: python -m seleric_swarm.services.bots.hot_refresher --loop
+    environment:
+      APP_ENV: ${APP_ENV:-production}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      HOT_SQLITE_DIR: ${HOT_SQLITE_DIR:-/app/.data/hot}
+      HOT_SHOPIFY_WEBHOOK_SECRET: ${HOT_SHOPIFY_WEBHOOK_SECRET:-}
+      PERSISTENCE_BACKEND: ${PERSISTENCE_BACKEND:-postgres}
+      DATABASE_URL: ${COMPOSE_DATABASE_URL:-postgresql+psycopg://seleric:seleric@postgres:5432/seleric_swarm}
+      SELERIC_MCP_URL: ${COMPOSE_SELERIC_MCP_URL:-${SELERIC_MCP_URL:-}}
+      SELERIC_MCP_TOKEN: ${SELERIC_MCP_TOKEN:-}
+      API_KEY: ${API_KEY:-}
+      # live attribution reads serve.live_orders directly; read-only cube_serve login via the DB tunnel
+      SELERIC_CH_HOST: ${SELERIC_CH_HOST:-}
+      SELERIC_CH_PORT: ${SELERIC_CH_PORT:-8123}
+      SELERIC_CH_USER: ${SELERIC_CH_USER:-}
+      SELERIC_CH_PASSWORD: ${SELERIC_CH_PASSWORD:-}
+    networks:
+      - default
+      - seleric-mcp_default
+    volumes:
+      - hot_sqlite:/app/.data/hot
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      disable: true
+    restart: unless-stopped
+
 volumes:
   seleric_postgres:
   seleric_minio:
   domain_health:
+  hot_sqlite:
   forecast_reports:
 
 networks:

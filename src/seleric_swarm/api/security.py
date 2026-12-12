@@ -37,7 +37,7 @@ def _is_exempt(path: str) -> bool:
     if normalized == "/ui" or normalized.startswith("/ui/"):
         return True
     # Bot webhooks (D-244): the caller has no API key; the per-trigger secret header is checked by the route.
-    if normalized.startswith("/hooks/bots/"):
+    if normalized.startswith("/hooks/bots/") or normalized.startswith("/hooks/hot/"):
         return True
     # D-267 ad creatives for Meta: the route checks the signed, expiring link itself.
     if normalized.startswith("/public/creatives/"):

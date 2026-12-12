@@ -184,6 +184,7 @@ export function AppFrame({ workspace, sidebarLabel, toggleLabel, sidebarBody, he
               badge={waiting > 0 ? railBadge(waiting) : undefined} />
             <NavItem icon={<CampaignsIcon />} label="Campaigns" current={onOps("campaigns")} onClick={go(() => openPageHome("campaigns"))} />
             <NavItem icon={<BotIcon />} label="Bots" current={onOps("bots")} onClick={go(() => openPageHome("bots"))} />
+            <NavItem icon={<ActivityIcon />} label="Live data" current={workspace === "ops" && opsPage === "hot-debug"} onClick={go(() => openPageHome("hot-debug"))} />
             <div aria-hidden className={cn("mx-2.5 my-2 border-t", RAIL_HIDE)} />
             <NavItem icon={<OfficeIcon />} label="Office" current={workspace === "office"} onClick={go(() => setWorkspace("office"))} />
           </nav>

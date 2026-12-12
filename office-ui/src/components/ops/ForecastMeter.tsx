@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 import { Button } from "@/components/ui/button";
 import { cn } from "cn";
-import { useLedgerStore, squash } from "../../stores/ledger";
+import { useLedgerStore, squash, isDelivering } from "../../stores/ledger";
 import { useMeterStore } from "../../stores/meter";
 import { useShellStore } from "../../stores/shell";
 import { inr } from "../bots/BotsWorkspace";
@@ -27,7 +27,7 @@ function RangeStrip({ p10, p50, p90 }: { p10: number; p50: number; p90: number }
   );
 }
 
-/** Shared day forecast (forecast_metrics P50) + campaign meter — not tied to a CE brief. */
+/** Shared day forecast: gross + returns for marketing; net = gross − returns for Campaign Execution. */
 function Forecast() {
   const f = useMeterStore((s) => s.forecast);
   const loading = useMeterStore((s) => s.forecastLoading);
@@ -38,32 +38,38 @@ function Forecast() {
   const t = f.today;
   const pace = t?.placement != null && t.pace_target ? t.placement / t.pace_target : null;
   const ageMin = f.age_s != null ? Math.round(f.age_s / 60) : null;
-  const returns = f.estimated_returns;
+  const net = f.p50;
+  // Performance marketing paces on gross; Chronos band is net — scale Low/High with the same keep rate.
+  const keep = f.return_rate != null && f.return_rate < 1 ? 1 - f.return_rate : null;
+  const gross = f.sales_before_returns ?? (f.estimated_returns != null ? net + f.estimated_returns : keep ? net / keep : net);
+  const returns = f.estimated_returns ?? gross - net;
+  const g10 = f.p10 != null && keep ? f.p10 / keep : f.p10;
+  const g90 = f.p90 != null && keep ? f.p90 / keep : f.p90;
   return (
     <div aria-label="Forecast">
       <div className="flex items-baseline justify-between gap-3">
-        <div className="text-[13px] font-medium">Net sales forecast · today</div>
+        <div className="text-[13px] font-medium">Gross sales & returns · today</div>
         <div className="text-[12px] text-muted-foreground">Shopify</div>
       </div>
-      <div className="mt-1.5 flex items-baseline gap-2">
-        <span className="text-[28px] font-semibold leading-none tracking-[-0.02em] tabular-nums">{inr(f.p50)}</span>
-        <span className="text-[12px] text-muted-foreground">most likely</span>
-      </div>
-      {f.p10 != null && f.p90 != null && f.p90 > f.p10 && <RangeStrip p10={f.p10} p50={f.p50} p90={f.p90} />}
-      {(returns != null || (t?.reforecast != null && t.cut != null)) && (
-        <dl className="m-0 mt-3 grid grid-cols-3 gap-3 border-t pt-2.5 text-[12px] tabular-nums">
-          {returns != null && (
-            <>
-              <div><dt className="text-muted-foreground">Before returns</dt><dd className="m-0 font-semibold">{inr(f.sales_before_returns ?? f.p50 + returns)}</dd></div>
-              <div>
-                <dt className="text-muted-foreground">Expected returns</dt>
-                <dd className="m-0 font-semibold">−{inr(returns)}{f.return_rate != null && <span className="font-normal text-muted-foreground"> · {pct(f.return_rate)}</span>}</dd>
-              </div>
-            </>
-          )}
-          {t?.reforecast != null && t.cut != null && (
-            <div><dt className="text-muted-foreground">Reforecast at {hh(t.cut)}</dt><dd className="m-0 font-semibold">{inr(t.reforecast)}</dd></div>
-          )}
+      {/* Three figures in order: gross (main) → returns → net */}
+      <dl className="m-0 mt-1.5 grid grid-cols-3 gap-3 tabular-nums">
+        <div>
+          <dt className="text-[12px] text-muted-foreground">Gross sales</dt>
+          <dd className="m-0 mt-0.5 text-[28px] font-semibold leading-none tracking-[-0.02em]">{inr(gross)}</dd>
+        </div>
+        <div>
+          <dt className="text-[12px] text-muted-foreground">Returns{f.return_rate != null && <span> · {pct(f.return_rate)}</span>}</dt>
+          <dd className="m-0 mt-0.5 text-[18px] font-semibold leading-none">−{inr(returns)}</dd>
+        </div>
+        <div>
+          <dt className="text-[12px] text-muted-foreground">Net sales</dt>
+          <dd className="m-0 mt-0.5 text-[18px] font-semibold leading-none">{inr(net)}</dd>
+        </div>
+      </dl>
+      {g10 != null && g90 != null && g90 > g10 && <RangeStrip p10={g10} p50={gross} p90={g90} />}
+      {t?.reforecast != null && t.cut != null && (
+        <dl className="m-0 mt-3 border-t pt-2.5 text-[12px] tabular-nums">
+          <div><dt className="text-muted-foreground">Reforecast at {hh(t.cut)}</dt><dd className="m-0 font-semibold">{inr(t.reforecast)}</dd></div>
         </dl>
       )}
       {pace != null && t?.cut != null && (
@@ -97,7 +103,7 @@ function CampaignMeter() {
   if (m.status === "no_plan" || !m.entities) {
     return <p className="m-0 text-[13px] text-muted-foreground">Campaign meter waits for today’s forecast basis.</p>;
   }
-  const live = ledger ? new Set(ledger.campaigns.filter((c) => c.status === "ACTIVE").map((c) => squash(c.name))) : null;
+  const live = ledger ? new Set(ledger.campaigns.filter((c) => isDelivering(c)).map((c) => squash(c.name))) : null;
   const graded = m.entities.filter((e) => e.band && (!live || live.has(squash(e.name))));
   return (
     <div aria-label="Campaign meter">
@@ -117,20 +123,34 @@ function CampaignMeter() {
 }
 
 export function ForecastMeter() {
+  const hot = useMeterStore((s) => s.hot);
   useEffect(() => {
     const load = () => {
       if (document.hidden) return;
+      void useMeterStore.getState().loadHot();
+      // Fallback when SQLite hot store is not ready yet
       void useMeterStore.getState().loadForecast();
       void useMeterStore.getState().load("campaign");
     };
     load();
-    const id = window.setInterval(load, 5 * 60e3);
+    const id = window.setInterval(load, 60e3);
     return () => window.clearInterval(id);
   }, []);
   return (
     <div className="grid gap-x-10 gap-y-4 border-t px-[22px] py-3.5 md:grid-cols-2 max-md:px-4">
       <Forecast />
       <CampaignMeter />
+      {hot && (
+        <p className="m-0 text-[11.5px] text-muted-foreground md:col-span-2">
+          Hot path{hot.provisional ? " · provisional" : ""}
+          {hot.attribution_engine ? ` · ${hot.attribution_engine}` : ""}
+          {hot.refreshed_at ? ` · as of ${hot.refreshed_at}` : ""}
+          {hot.stale ? " · stale" : ""}
+          {hot.sales?.net_sales != null ? ` · sales so far ${inr(hot.sales.net_sales)}` : ""}
+          {hot.ad_spend?.spend != null ? ` · ad spend ${inr(hot.ad_spend.spend)}` : ""}
+          {hot.contribution_before_ads != null ? ` · contrib before ads ${inr(hot.contribution_before_ads)}` : ""}
+        </p>
+      )}
     </div>
   );
 }

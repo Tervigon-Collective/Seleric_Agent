@@ -14,6 +14,7 @@ import { useBotsStore } from "../../stores/bots";
 import { useLedgerStore } from "../../stores/ledger";
 import { useMonitoringStore } from "../../stores/monitoring";
 import { useShellStore } from "../../stores/shell";
+import { HotDebug } from "./HotDebug";
 import { MonitoringConfig } from "./MonitoringConfig";
 import { OpsDashboard } from "./OpsDashboard";
 
@@ -86,6 +87,8 @@ export function OpsWorkspace(_props: { dark?: boolean } = {}) {
               </header>
               <MonitoringConfig />
             </div>
+          ) : page === "hot-debug" ? (
+            <HotDebug />
           ) : <OpsDashboard />}
         </div>
       </main>

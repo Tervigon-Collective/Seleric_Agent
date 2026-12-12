@@ -163,8 +163,17 @@ export interface LedgerDecision {
   source?: { run_id: string; bot_id: string; index: number; proposal: Proposal } | null;
   live?: LiveVerdict | null;
 }
-/** The newest watch read of a campaign on Meta. */
-export interface LiveCampaign { key: string; name: string; brand_id: number; daily_budget: number | null; status: string | null; checked_at: string | null }
+/** The newest watch read of a campaign on Meta. ``delivering`` = at least one ad can serve (D-274); absent on older payloads. */
+export interface LiveCampaign {
+  key: string;
+  name: string;
+  brand_id: number;
+  daily_budget: number | null;
+  status: string | null;
+  /** false = ACTIVE on Meta but every ad paused (not spending). */
+  delivering?: boolean | null;
+  checked_at: string | null;
+}
 export interface Ledger { decisions: LedgerDecision[]; campaigns: LiveCampaign[]; server_time: string }
 export interface Mover { entity: string; figure: string; note: string }
 export interface AnswerCheck { label: string; now: string; normal: string; read: string }
@@ -178,15 +187,19 @@ export interface MeterView {
 export interface DayForecast {
   brand_id: string;
   day: string;
+  /** Chronos net (= forecasted gross − forecasted returns); CE spend basis. */
   p50: number;
   forecast: number;
+  net_sales?: number | null;
   p10: number | null;
   p90: number | null;
   downside: number | null;
   strong: number | null;
   return_rate: number | null;
   estimated_returns: number | null;
+  /** Forecasted gross for performance marketing. */
   sales_before_returns: number | null;
+  gross_sales?: number | null;
   margin: number | null;
   engine?: string | null;
   model_id?: string | null;
@@ -213,6 +226,9 @@ export interface PlanSummary {
   forecast_source?: string | null;
   forecast_engine?: string | null;
   today: { cut: number | null; placement: number | null; pace_target: number | null; reforecast: number | null } | null;
+  /** Checkpoint hour still waiting for settled data (through H:00), else null/undefined. */
+  settled_pending?: number | null;
+  no_cut?: boolean | null;
 }
 
 export type Band = "good" | "average" | "bad";
@@ -240,6 +256,134 @@ export interface PeerMeter {
   cuts?: { low: number; high: number } | null;
   graded?: number;
   entities?: MeterEntity[];
+}
+
+/** GET /v1/bots/hot — per-brand SQLite hot path (live Tier A attribution + Meta). */
+export interface HotSnapshot {
+  brand_id: string;
+  day: string;
+  refreshed_at?: string | null;
+  stale: boolean;
+  sources_ok: boolean;
+  errors?: Record<string, string>;
+  attribution_engine?: string;
+  provisional: boolean;
+  sales?: {
+    net_sales: number;
+    gross: number;
+    orders: number;
+    new_customers: number;
+    as_of?: string | null;
+    source?: string;
+    provisional?: boolean;
+    avg_confidence?: number | null;
+  } | null;
+  bars?: { day: string; net_sales: number; orders: number; provisional?: number; source?: string; as_of?: string | null }[];
+  avg_28d?: { avg_net_sales: number; days: number } | null;
+  contribution_before_ads?: number | null;
+  ad_spend?: { spend: number; as_of?: string | null; provisional?: boolean } | null;
+  ads_share_of_sales?: number | null;
+  campaign_grades?: {
+    level: string;
+    entities: MeterEntity[];
+    window_days?: number | null;
+    counts?: { good: number; average: number; bad: number };
+  };
+  rates?: { margin?: number | null; return_rate?: number | null; as_of?: string | null } | null;
+  forecast?: Partial<DayForecast> | null;
+  /** Campaign Execution working pack freshness (sessions/campaigns/hourly) — not main agent. */
+  bot_pack?: { plan_day: string; refreshed_at: string; source?: string } | null;
+}
+
+/** GET /v1/bots/hot/debug — Meta × Shopify × attribution reconcile. */
+export interface HotDebugFunnel {
+  sessions: number;
+  pdp_sessions?: number;
+  atc_sessions: number;
+  checkout_sessions: number;
+  converted_sessions: number;
+  purchases: number;
+  sessionless_purchases?: number;
+  revenue?: number;
+  atc_rate?: number | null;
+  checkout_rate?: number | null;
+  conversion_rate?: number | null;
+  purchase_cvr?: number | null;
+  as_of?: string | null;
+  data_source?: string | null;
+  source?: string;
+  hourly?: { hour: number; sessions: number; atc_sessions?: number; checkout_sessions?: number; converted_sessions?: number; purchases?: number }[];
+}
+
+export interface HotDebugSnapshot {
+  brand_id: string;
+  day: string;
+  refreshed_at?: string | null;
+  stale?: boolean;
+  errors?: Record<string, string>;
+  generated_at?: string;
+  funnel?: HotDebugFunnel | null;
+  streams?: {
+    meta_live?: { ok: boolean; as_of?: string | null; account_spend?: number | null; campaigns?: number; source?: string };
+    google_live?: { ok: boolean; as_of?: string | null; account_spend?: number | null; campaigns?: number; source?: string };
+    shopify_orders?: { ok: boolean; as_of?: string | null; orders?: number; total_sales?: number; source?: string; note?: string };
+    attribution?: {
+      ok: boolean; campaigns?: number; net_sales?: number; no_campaign_sales?: number; no_campaign_orders?: number;
+      source?: string; engine?: string; as_of?: string | null;
+    };
+    live_funnel?: {
+      ok: boolean; sessions?: number; atc_sessions?: number; checkout_sessions?: number; converted_sessions?: number;
+      purchases?: number; atc_rate?: number | null; checkout_rate?: number | null; conversion_rate?: number | null;
+      as_of?: string | null; data_source?: string | null; source?: string;
+    };
+    bot_pack?: { plan_day: string; refreshed_at: string; source?: string } | null;
+  };
+  channels?: { lt_channel?: string | null; net_sales: number; gross_sales?: number; orders: number; as_of?: string | null }[];
+  attribution_gaps?: {
+    live_day_sales?: number;
+    live_named_campaign_sales?: number;
+    live_no_campaign_id?: number;
+    live_no_campaign_orders?: number;
+    commerce_true_unattributed?: number;
+    commerce_channel_without_campaign?: number;
+    note?: string;
+  };
+  totals?: {
+    meta_spend?: number;
+    google_spend?: number;
+    ad_spend_total?: number;
+    sales_day?: number;
+    sales_source?: string;
+    order_sales?: number;
+    attributed_sales?: number;
+    unattributed_to_campaign?: number;
+    sales_gap_day_vs_orders?: number;
+    sales_gap_day_vs_attr?: number;
+    ads_share?: number | null;
+  };
+  campaigns?: {
+    key: string;
+    name: string;
+    campaign_id?: string | null;
+    meta_spend: number;
+    cube_spend: number;
+    spend_delta: number;
+    attr_sales: number;
+    cube_sales: number;
+    order_sales: number;
+    orders?: number;
+    roas_meta?: number | null;
+    flags?: string[];
+  }[];
+  orders?: {
+    order_name: string;
+    total_sales: number;
+    platform?: string | null;
+    channel?: string | null;
+    campaign_name?: string | null;
+    bucket?: string | null;
+    source?: string | null;
+  }[];
 }
 
 export interface RunReport {
@@ -345,7 +489,17 @@ export class BotsApi {
     if (force) q.set("force", "true");
     return this.http.request(`/v1/bots/forecast?${q}`);
   }
-  meter(level: "campaign" | "ad"): Promise<PeerMeter> { return this.http.request(`/v1/bots/meter?level=${level}`); }
+  /** Today hot path from per-brand SQLite (live attribution + Meta). */
+  hot(brandId = "20"): Promise<HotSnapshot> {
+    return this.http.request(`/v1/bots/hot?brand_id=${encodeURIComponent(brandId)}`);
+  }
+  /** Realtime stream debug + campaign reconcile. */
+  hotDebug(brandId = "20"): Promise<HotDebugSnapshot> {
+    return this.http.request(`/v1/bots/hot/debug?brand_id=${encodeURIComponent(brandId)}`);
+  }
+  meter(level: "campaign" | "ad", brandId = "20"): Promise<PeerMeter> {
+    return this.http.request(`/v1/bots/meter?level=${level}&brand_id=${encodeURIComponent(brandId)}`);
+  }
   meterSettings(): Promise<{ value: MeterSettings; version: number; defaults: MeterSettings }> { return this.http.request("/v1/bots/meter/settings"); }
   saveMeterSettings(expectedVersion: number, value: MeterSettings): Promise<{ value: MeterSettings; version: number; defaults: MeterSettings }> {
     return this.http.request("/v1/bots/meter/settings", {

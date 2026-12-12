@@ -19,6 +19,9 @@
 ``GET    /v1/bots/meter?level=campaign|ad``   D-281: Bad / Average / Good by profit per rupee against every Meta campaign (ad)
 ``GET|PUT /v1/bots/meter/settings``           its window, cut points and minimum spend (``expected_version``; 409 on conflict)
 ``GET    /v1/bots/forecast``                      shared day forecast (forecast_metrics P50 + order-date returns); refresh-on-read 1h TTL
+``GET    /v1/bots/hot``                           Today hot path from per-brand SQLite (live attribution + Meta); no MCP on read
+``GET    /v1/bots/hot/debug``                     realtime streams + Meta×Shopify×attribution reconcile
+``POST   /hooks/hot/shopify``                     Shopify order webhook → SQLite (``X-Hot-Secret`` / HOT_SHOPIFY_WEBHOOK_SECRET)
 ``POST   /v1/bots/runs/{run_id}/dismiss``         a person dismisses a run from "Needs you" (``{"undo": true}`` brings it back)
 ``GET    /v1/bots/{id}/activity``                 the right-sidebar timeline
 ``GET    /v1/bots/{id}/proposals``                the bot's proposed ad changes (D-262) + who may approve
@@ -72,6 +75,7 @@ from seleric_swarm.services.bots import decisions, hindsight, live_state, schedu
 
 router = APIRouter(prefix="/v1/bots")
 hooks_router = APIRouter(prefix="/hooks/bots")
+hot_hooks_router = APIRouter(prefix="/hooks/hot")
 creatives_router = APIRouter(prefix="/public/creatives")  # D-267: no API key; the signed link is the key
 WEBHOOK_MAX_BYTES = 64 * 1024
 DOC_MAX_BYTES = 20 * 1024 * 1024
@@ -223,8 +227,53 @@ async def get_forecast(
         ) from exc
 
 
+@router.get("/hot")
+def get_hot(brand_id: str = "20", _: Principal = Depends(request_principal)) -> dict[str, Any]:
+    """Today hot path: read-only from this brand's SQLite (filled by hot_refresher)."""
+    from seleric_swarm.services.bots import hot_store
+
+    brand = str(brand_id or "20")
+    try:
+        return hot_store.read_hot(brand)
+    except FileNotFoundError:
+        raise HTTPException(
+            status_code=503,
+            detail=f"hot store not ready for brand {brand}; wait for hot_refresher",
+        ) from None
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"hot path not available: {type(exc).__name__}: {str(exc)[:200]}",
+        ) from exc
+
+
+@router.get("/hot/debug")
+def get_hot_debug(brand_id: str = "20", _: Principal = Depends(request_principal)) -> dict[str, Any]:
+    """Realtime streams + campaign reconcile (Meta spend × Shopify orders × attribution)."""
+    from seleric_swarm.services.bots import hot_debug
+
+    brand = str(brand_id or "20")
+    try:
+        return hot_debug.reconcile(brand)
+    except FileNotFoundError:
+        raise HTTPException(
+            status_code=503,
+            detail=f"hot store not ready for brand {brand}; wait for hot_refresher",
+        ) from None
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"hot debug not available: {type(exc).__name__}: {str(exc)[:200]}",
+        ) from exc
+
+
 @router.get("/meter")
-async def get_meter(level: Literal["campaign", "ad"] = "campaign", _: Principal = Depends(request_principal)) -> dict[str, Any]:
+async def get_meter(level: Literal["campaign", "ad"] = "campaign", brand_id: str = "20",
+                    _: Principal = Depends(request_principal)) -> dict[str, Any]:
     """D-281: every Meta campaign (or ad) graded against all of them over the last N complete days.
 
     Basis (margin, return rate) comes from the shared day forecast store — refreshed on read with a 1h TTL.
@@ -232,17 +281,27 @@ async def get_meter(level: Literal["campaign", "ad"] = "campaign", _: Principal 
     from seleric_swarm.main import get_runtime
     from seleric_swarm.services.bots import day_forecast, peer_meter
 
+    brand = str(brand_id or day_forecast.DEFAULT_BRAND)
     try:
-        await day_forecast.get_or_refresh(get_runtime(), brand_id=day_forecast.DEFAULT_BRAND)
-    except Exception:
-        pass  # meter may still work from a stored row or legacy brief
+        await day_forecast.get_or_refresh(get_runtime(), brand_id=brand)
+    except Exception as exc:
+        # Prefer a fresh basis; if refresh fails, only serve a still-fresh stored row (never silent stale economics).
+        with store.engine().begin() as conn:
+            row = day_forecast.load(conn, brand, day_forecast.today_ist())
+        if not day_forecast.is_fresh(row):
+            raise HTTPException(
+                status_code=502,
+                detail=f"meter basis not available: {type(exc).__name__}: {str(exc)[:200]}",
+            ) from exc
     with store.engine().begin() as conn:
         cfg, version = peer_meter.settings(conn)
-        plan = peer_meter.latest_plan(conn, day_forecast.DEFAULT_BRAND)
+        plan = peer_meter.latest_plan(conn, brand)
     if not plan or plan.get("margin") is None or plan.get("return_rate") is None:
-        return {"level": level, "status": "no_plan", "settings": cfg, "version": version}
+        return {"level": level, "status": "no_plan", "settings": cfg, "version": version, "brand_id": brand}
     try:
-        return await peer_meter.read(level, cfg, version, plan)
+        out = await peer_meter.read(level, cfg, version, plan)
+        out["brand_id"] = brand
+        return out
     except Exception as exc:  # the data layer is down or refused: say so, never a made-up grade
         raise HTTPException(status_code=502, detail=f"meter not available: {type(exc).__name__}: {str(exc)[:200]}") from exc
 
@@ -452,6 +511,53 @@ def _hook(trigger_id: str, secret: str, data: str, idempotency_key: str) -> dict
         if status != "duplicate":
             conn.execute(text("UPDATE bots.triggers SET last_fired_at = NOW() WHERE trigger_id = :t"), {"t": trigger_id})
         return {"status": status}
+
+
+@hot_hooks_router.post("/shopify", status_code=202)
+async def hot_shopify_webhook(request: Request) -> dict[str, Any]:
+    """Ingest a Shopify order into the brand hot SQLite for realtime debug/reconcile.
+
+    Auth: ``X-Hot-Secret`` must match ``HOT_SHOPIFY_WEBHOOK_SECRET``. Body is Shopify order JSON
+    (or ``{brand_id, order}``). Without a configured secret the route answers 404.
+    """
+    import json
+    import os
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    expected = (os.environ.get("HOT_SHOPIFY_WEBHOOK_SECRET") or "").strip()
+    got = request.headers.get("x-hot-secret", "")
+    if not expected or not compare_digest(expected, got):
+        raise HTTPException(status_code=404, detail="not found")
+    raw = await request.body()
+    if len(raw) > WEBHOOK_MAX_BYTES:
+        raise HTTPException(status_code=413, detail=f"body over {WEBHOOK_MAX_BYTES} bytes")
+    try:
+        payload = json.loads(raw.decode() or "{}")
+    except json.JSONDecodeError as exc:
+        raise HTTPException(status_code=400, detail="invalid json") from exc
+    order = payload.get("order") if isinstance(payload.get("order"), dict) else payload
+    brand = str(payload.get("brand_id") or order.get("brand_id") or "20")
+    name = str(order.get("name") or order.get("order_name") or order.get("order_number") or "").strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="order name required")
+    total = order.get("total_price") or order.get("total_sales") or order.get("current_total_price") or 0
+    created = str(order.get("created_at") or "")[:10]
+    day = created or datetime.now(ZoneInfo("Asia/Kolkata")).date().isoformat()
+    from seleric_swarm.services.bots import hot_store
+
+    with hot_store.open_brand(brand, write=True) as conn:
+        hot_store.upsert_shopify_order(conn, {
+            "day": day,
+            "order_name": name,
+            "total_sales": float(total or 0),
+            "platform": order.get("platform") or "shopify",
+            "channel": order.get("channel") or "shopify_webhook",
+            "campaign_name": order.get("campaign_name"),
+            "source": "shopify_webhook",
+            "as_of": datetime.now(ZoneInfo("UTC")).isoformat().replace("+00:00", "Z"),
+        })
+    return {"status": "accepted", "brand_id": brand, "day": day, "order_name": name}
 
 
 @hooks_router.post("/{trigger_id}", status_code=202)
