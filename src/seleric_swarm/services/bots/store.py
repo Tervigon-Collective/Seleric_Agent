@@ -153,6 +153,30 @@ def check_schedule(config: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+MAX_SCOPE_CAMPAIGNS = 20
+
+
+def check_scope(scope: Any) -> dict[str, Any]:
+    """A pilot bot's scope: {"campaigns": {campaign id: name}, "max_daily_budget": rupees}; {} for every other bot.
+    The ceiling is the most it may ever set a piloted campaign's daily budget to; a person sets it on the Bots page."""
+    if not scope:
+        return {}
+    if not isinstance(scope, dict) or set(scope) - {"campaigns", "max_daily_budget"}:
+        raise BotError("scope is {campaigns, max_daily_budget}")
+    camps = scope.get("campaigns") or {}
+    if not isinstance(camps, dict) or not camps or len(camps) > MAX_SCOPE_CAMPAIGNS:
+        raise BotError(f"scope.campaigns maps 1 to {MAX_SCOPE_CAMPAIGNS} Meta campaign ids to their names")
+    out = {}
+    for cid, name in camps.items():
+        if not str(cid).isdigit() or not isinstance(name, str) or not name.strip() or len(name) > 200:
+            raise BotError(f"scope.campaigns: {cid!r} must be a numeric Meta campaign id with its name")
+        out[str(cid)] = name.strip()
+    cap = scope.get("max_daily_budget")
+    if isinstance(cap, bool) or not isinstance(cap, int | float) or not 0 < cap <= 10_000_000:
+        raise BotError("scope.max_daily_budget is the approved daily-budget ceiling in rupees, above 0")
+    return {"campaigns": out, "max_daily_budget": cap}
+
+
 def check_notify(notify: dict[str, Any]) -> dict[str, Any]:
     """B19: who gets this bot's emails. Each entry is a contact name, group or address; it must resolve in the email
     contacts (allowed domains) when mail is set up. Without mail the list is kept as typed and nothing is sent."""
@@ -172,7 +196,7 @@ def check_notify(notify: dict[str, Any]) -> dict[str, Any]:
 
 # ---------------------------------------------------------------- bots
 
-_BOT_COLS = ("bot_id, brand_id, name, template, role, enabled, instructions, instructions_version, tools, limits, notify, "
+_BOT_COLS = ("bot_id, brand_id, name, template, role, enabled, instructions, instructions_version, tools, limits, notify, scope, "
              "version, created_by, updated_by, created_at, updated_at")
 _TRIGGER_COLS = "trigger_id, bot_id, kind, config, enabled, next_run_at, cursor, last_fired_at, state, created_at"
 
@@ -216,11 +240,12 @@ def create_bot(conn: Connection, *, template: str, actor: str, name: str | None 
     if not ins:
         raise BotError("goal is required")
     conn.execute(text("""
-        INSERT INTO bots.bots(bot_id, brand_id, name, template, role, instructions, tools, limits, notify, created_by, updated_by)
-        VALUES (:b, :brand, :name, :tpl, :role, :ins, CAST(:tools AS jsonb), CAST(:limits AS jsonb), CAST(:notify AS jsonb), :a, :a)"""),
+        INSERT INTO bots.bots(bot_id, brand_id, name, template, role, instructions, tools, limits, notify, scope, created_by, updated_by)
+        VALUES (:b, :brand, :name, :tpl, :role, :ins, CAST(:tools AS jsonb), CAST(:limits AS jsonb), CAST(:notify AS jsonb),
+                CAST(:scope AS jsonb), :a, :a)"""),
         {"b": bot_id, "brand": brand_id, "name": name, "tpl": template, "role": role,
          "ins": ins, "tools": _j(check_tools(tpl.get("tools") or [])), "limits": _j(DEFAULT_LIMITS),
-         "notify": _j(check_notify(tpl.get("notify") or {})), "a": actor})
+         "notify": _j(check_notify(tpl.get("notify") or {})), "scope": _j(check_scope(tpl.get("pilot") or {})), "a": actor})
     conn.execute(text("INSERT INTO bots.instruction_versions(bot_id, version, body, author) VALUES (:b, 1, :body, :a)"),
                  {"b": bot_id, "body": ins, "a": actor})
     for trig in tpl.get("triggers") or []:
@@ -266,6 +291,9 @@ def update_bot(conn: Connection, bot_id: str, *, expected_version: int, actor: s
     if "notify" in changes:
         sets.append("notify = CAST(:notify AS jsonb)")
         params["notify"] = _j(check_notify(changes["notify"] or {}))
+    if "scope" in changes:  # a person on the Bots page only: bot_settings (chat) never passes it
+        sets.append("scope = CAST(:scope AS jsonb)")
+        params["scope"] = _j(check_scope(changes["scope"]))
     if "limits" in changes:
         limits = {k: int(v) for k, v in (changes["limits"] or {}).items() if k in DEFAULT_LIMITS and int(v) >= 0}
         sets.append("limits = CAST(:limits AS jsonb)")

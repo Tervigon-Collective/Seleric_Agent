@@ -10,7 +10,8 @@ from seleric_swarm.services.bots import delivery, proposals, store
 from seleric_swarm.services.live_monitor.config import TenantActions
 
 CID, OTHER = "120251808325050783", "999"
-PILOT = {"bot_id": "pilot", "brand_id": 20, "template": "campaign_pilot"}
+PILOT = {"bot_id": "pilot", "brand_id": 20, "template": "campaign_pilot",
+         "scope": {"campaigns": {CID: "TH-554-AVOCATNIPTOY-9DEC-PMF"}, "max_daily_budget": 3600}}
 CE = {"bot_id": "ce", "brand_id": 20, "template": "campaign_execution"}
 
 
@@ -42,10 +43,16 @@ def budget(cid, rupees):
     return [{"tool": "meta_campaigns_update_budget", "arguments": {"campaign_id": cid, "daily_budget": int(rupees * 100)}}]
 
 
-def test_template_pilots_th554_capped_at_3600():
+def test_scope_lives_on_the_bot_row_and_new_pilots_copy_the_template():
     p = proposals.pilot(PILOT)
     assert p["campaigns"] == {CID: "TH-554-AVOCATNIPTOY-9DEC-PMF"} and p["max_daily_budget"] == 3600
     assert proposals.pilot(CE) == {}
+    assert store.check_scope(store.templates()["campaign_pilot"]["pilot"]) == PILOT["scope"]  # what create_bot stores
+    assert store.check_scope({}) == {} and store.check_scope(None) == {}
+    for bad in ({"campaigns": {}}, {"campaigns": {"abc": "x"}, "max_daily_budget": 100},
+                {"campaigns": {CID: "x"}, "max_daily_budget": 0}, {"campaigns": {CID: "x"}, "max_daily_budget": 100, "x": 1}):
+        with pytest.raises(store.BotError):
+            store.check_scope(bad)
 
 
 @pytest.mark.asyncio

@@ -605,8 +605,9 @@ async def approve_report_proposal(client: Any, bot: dict[str, Any], run: dict[st
 
 
 def pilot(bot: dict[str, Any]) -> dict[str, Any]:
-    """The template's ``pilot`` block (Campaign Pilot): {"campaigns": {id: name}, "max_daily_budget": rupees}, else {}."""
-    return dict(store.templates().get(str(bot.get("template") or ""), {}).get("pilot") or {})
+    """The bot's scope (Campaign Pilot): {"campaigns": {id: name}, "max_daily_budget": rupees}, else {}. It lives on the
+    bot row (migration 036), set on the Bots page, so piloting another campaign is a setting, not a deploy."""
+    return dict(bot.get("scope") or {})
 
 
 def owned_elsewhere(bot: dict[str, Any]) -> dict[str, str]:

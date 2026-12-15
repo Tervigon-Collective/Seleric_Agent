@@ -106,6 +106,7 @@ class UpdateBot(BaseModel):
     tools: list[str] | None = None
     limits: dict[str, int] | None = None
     notify: dict[str, list[str]] | None = None
+    scope: dict[str, Any] | None = None  # Campaign Pilot: {campaigns: {id: name}, max_daily_budget}; {} clears it
 
 
 class NewTrigger(BaseModel):
