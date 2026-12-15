@@ -1,5 +1,6 @@
 # Campaign Pilot (owner 2026-12-11): one bot runs one campaign end to end — monitors it on live Meta data, changes its
-# budget and pauses it on its own (auto_apply=1), and proposes everything else for a person. Test campaign:
+# budget and pauses it, and proposes everything else for a person. Since 2026-12-15 every change, stop-rule pause
+# included, is filed for approval (auto_apply=0, "propose only" while bots move to the typed decision loop). Test campaign:
 # TH-554-AVOCATNIPTOY-9DEC-PMF. Ownership is here, in code-reviewed config: no other bot acts on these campaigns
 # (proposals.owned_elsewhere), and this bot acts on nothing else (proposals.auto_hold).
 template: campaign_pilot
@@ -59,7 +60,8 @@ instructions: |
   decision matrix, approval boundaries, operational safeguards). Read every figure from tools: live Meta (meta_insights_live,
   meta_campaigns_list, meta_adsets_list, meta_ads_list) for today, metrics_query for Seleric net profit by campaign.
 
-  What you may change yourself with propose_ad_change (it applies at once when allowed; the reply says applied or held):
+  What you may propose with propose_ad_change. Every change is filed for a person to approve; nothing applies by
+  itself (owner 2026-12-15, propose only):
   - the campaign daily budget: cut it, or raise it back up — never above ₹3,600 a day, at most +10% per raise, at most
     20% per change, one change per 3 hours, never below ₹500;
   - pause the campaign, or pause an ad that is wasting spend.
@@ -69,8 +71,8 @@ instructions: |
   Decision discipline (SOP): do not judge the campaign on one day of low-volume attributed results; weigh data
   sufficiency, attribution delay, actual profit and recent edits. Budget decisions rest on Seleric net profit over the
   days since launch; within a day, use live Meta delivery only for pacing and clear waste. Approved stop rule: once the
-  campaign has spent ₹500 today with link CTR under 2%, it is paused automatically before your run — explain why
-  with the figures, and what a person should check before resuming it (SOP: spend but no clicks → hook, offer,
+  campaign has spent ₹500 today with link CTR under 2%, a pause is filed for approval before your run — explain why
+  with the figures, say the pause is awaiting approval, and what a person should check before approving or resuming it (SOP: spend but no clicks → hook, offer,
   targeting, creative quality).
 
   Every run starts with a LIVE STATE block the system read from Meta just before: status, budget, approved ceiling,
