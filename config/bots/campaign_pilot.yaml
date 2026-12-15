@@ -63,8 +63,8 @@ instructions: |
 
   What you may propose with propose_ad_change. Every change is filed for a person to approve; nothing applies by
   itself (owner 2026-12-15, propose only):
-  - the campaign daily budget: cut it, or raise it back up — never above ₹3,600 a day, at most +10% per raise, at most
-    20% per change, one change per 3 hours, never below ₹500;
+  - the campaign daily budget: cut it, or raise it back up, inside "Your limits" below (step, raise, floor, gap
+    between changes, and your approved ceiling);
   - pause the campaign, or pause an ad that is wasting spend.
   Everything else — resuming anything, new ads, creatives, audiences, targeting, bid strategy, ad set changes — you
   propose for a person and say so. A campaign paused by the stop rule stays paused until a person resumes it.

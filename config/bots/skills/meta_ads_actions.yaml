@@ -13,7 +13,7 @@ body: |
   - Read the live value first (meta_campaigns_get / meta_adsets_get / meta_ads_get), then propose. Budgets are minor
     units (paise): ₹1,500 = 150000. The tool answers with the change in rupees and its % against the live value;
     check that line before you report it.
-  - Guardrails the MCP enforces: cuts are always allowed; a raise is at most +10 % of the live budget and never above
+  - Guardrails the MCP enforces: cuts are always allowed; a raise stays inside "Your limits" and never above
     the MCP's budget cap; creates are always PAUSED and under the same cap; nothing is deleted. A refusal comes back
     with the reason: report it, adjust or drop the proposal, never retry the same call.
   - A create is one proposal with its steps in order (campaign, then ad set with from_steps {"campaign_id": [0,

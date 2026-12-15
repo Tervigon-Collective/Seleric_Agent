@@ -78,9 +78,7 @@ async def block(client: Any, bot: dict[str, Any], account: str, cid: str, name: 
     t0 = today[0] if today else {}
     status = {s.get("id"): s.get("effective_status") for s in adsets}
     lines = [
-        f"LIVE STATE of {name} (id {cid}), read by the system from Meta at {now.strftime('%d %b %H:%M')} IST. Quote "
-        "these figures; never restate status, budget or spend from memory or from an older read. Meta purchases are "
-        "Meta's count; profit and orders come from metrics_query (our attribution).",
+        f"LIVE STATE of {name} (id {cid}), read by the system from Meta at {now.strftime('%d %b %H:%M')} IST.",
         f"- Status: {camp.get('status')} (delivery {camp.get('effective_status')})",
         f"- Daily budget: {_rs(budget)}; approved ceiling {_rs(cap)} (you may restore up to it, never above); floor "
         f"{_rs(limits.min_daily_budget_minor / 100) if limits else '—'}; last edit {changed or 'unknown'}{next_ok}",

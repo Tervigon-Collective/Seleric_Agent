@@ -15,7 +15,7 @@ triggers:
     enabled: false
     config:
       tool: meta_campaigns_list
-      args: {brand_id: "20", account_id: act_1685189008684458, status: [ACTIVE], limit: 500}
+      args: {status: [ACTIVE], limit: 500}
       fields: [effective_status, daily_budget, lifetime_budget]
       interval_min: 15
   # D-274: a campaign delivers only while one of its ads can serve (ACTIVE or WITH_ISSUES). This starts a run when a campaign stops or starts
@@ -24,7 +24,7 @@ triggers:
     enabled: false
     config:
       tool: meta_ads_list
-      args: {brand_id: "20", account_id: act_1685189008684458, status: [ACTIVE, WITH_ISSUES], limit: 500}
+      args: {status: [ACTIVE, WITH_ISSUES], limit: 500}
       fields: [campaign_id, effective_status]
       interval_min: 15
 notify:

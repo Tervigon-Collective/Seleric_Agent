@@ -124,6 +124,8 @@ def test_brief_names_trigger_version_and_merged_signals():
     assert "version 3" in text and "Watch Meta." in text and "critical finding F1" in text
     assert "submit_run_result" in text and "never change ads yourself" in text and "unverified" in text
     assert "format document" in text and "## What was achieved" not in text  # no hardcoded report outline
+    limits = worker.brief(bot, run, [], limits="Your limits (set by the team): ...")
+    assert limits.index("Watch Meta.") < limits.index("Your limits") and "Your limits" not in text
     assert worker.question(run).startswith("Do your standing task now.")
     assert "re-check" in worker.question({**run, "trigger_kind": "signal"})
     assert worker.question({**run, "trigger_kind": "chat", "query": "why is CPA up?"}) == "why is CPA up?"
@@ -258,3 +260,15 @@ def test_a_pilot_bot_only_runs_for_findings_on_its_own_campaigns(monkeypatch):
     fired.clear()
     schedule.tick(Conn(), datetime(2026, 12, 15, 10, tzinfo=UTC))
     assert fired == ["f1", "f2"]  # a bot that pilots nothing gets every matching finding
+
+
+def test_trigger_reads_get_the_bots_brand_and_account_from_the_runtime(monkeypatch):
+    monkeypatch.setattr("seleric_swarm.exploration.space.default_meta_account_id", lambda brand: f"act_{brand}0")
+    got = schedule.scoped({"status": ["ACTIVE"], "brand_id": "99", "account_id": "act_stale"}, 20)
+    assert got == {"status": ["ACTIVE"], "brand_id": "20", "account_id": "act_200"}  # the bot's brand always wins
+    monkeypatch.setattr("seleric_swarm.exploration.space.default_meta_account_id", lambda brand: "")
+    assert schedule.scoped({"limit": 5}, 7) == {"limit": 5, "brand_id": "7"}  # no tenant: the gateway still scopes
+    for tpl in store.templates().values():  # no brand or account written into a template's trigger args
+        for tr in tpl.get("triggers") or []:
+            for spec in [tr["config"], *(tr["config"].get("snapshot") or [])]:
+                assert not {"brand_id", "account_id"} & set(spec.get("args") or {}), tpl["template"]

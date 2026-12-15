@@ -604,6 +604,32 @@ async def approve_report_proposal(client: Any, bot: dict[str, Any], run: dict[st
     return out
 
 
+def policy_text(bot: dict[str, Any], tenant: Any, owned: dict[str, str]) -> str:
+    """"Your limits" for the brief, rendered from the brand's action limits and this bot's scope: the one copy the
+    system enforces (auto_hold, submit_run_result), so instructions and skills never restate a number."""
+    if tenant is None:
+        return ""
+    from seleric_swarm.services.bots.tracking import _rs
+
+    a = tenant.actions
+    lines = [
+        "Your limits (set by the team on the Live monitoring and Bots pages and enforced by the system; never restate "
+        "other numbers from memory):",
+        "- " + ("Cuts and pauses inside these limits may apply without a person; everything else waits for approval."
+                if auto_apply_on(bot) else "Every change you propose is filed for a person to approve; nothing applies by itself."),
+        f"- A daily budget moves at most {a.budget_step_pct}% per change (a raise at most "
+        f"{min(a.budget_step_pct, a.max_raise_pct)}% of the live budget), never below {_rs(a.min_daily_budget_minor / 100)} a day, "
+        f"and at least {a.min_hours_between_changes} hours apart on one campaign.",
+    ]
+    if scope := pilot(bot):
+        names = ", ".join(f"{n} (id {c})" for c, n in scope["campaigns"].items())
+        lines.append(f"- You pilot only {names}; approved daily-budget ceiling {_rs(float(scope['max_daily_budget']))}. "
+                     "Never act on, or propose for, any other campaign.")
+    if owned:
+        lines.append(f"- Piloted by another bot, so leave them alone: {', '.join(sorted(set(owned.values())))}.")
+    return "\n".join(lines)
+
+
 def pilot(bot: dict[str, Any]) -> dict[str, Any]:
     """The bot's scope (Campaign Pilot): {"campaigns": {id: name}, "max_daily_budget": rupees}, else {}. It lives on the
     bot row (migration 036), set on the Bots page, so piloting another campaign is a setting, not a deploy."""
@@ -679,8 +705,9 @@ async def auto_hold(client: Any, bot: dict[str, Any], account_id: str, calls: li
                 return "budget raises wait for a person; only cuts and pauses run on their own"
             if new > live_budget and new > cap:
                 return f"{_rs(new)} is above this bot's approved {_rs(cap)} a day"
-            if new > live_budget * 1.10:  # Seleric MCP refuses a raise over +10 %
-                return f"a raise from {_rs(live_budget)} to {_rs(new)} is over the 10% Meta-write limit"
+            top = min(tenant.actions.budget_step_pct, tenant.actions.max_raise_pct)
+            if new > live_budget * (1 + top / 100):
+                return f"a raise from {_rs(live_budget)} to {_rs(new)} is over the {top}% raise limit"
             try:
                 guardrail({"entity": names[key], "field": "daily budget", "proposed": int(a["daily_budget"]) / 100},
                           live, {}, bot["brand_id"], key=key)

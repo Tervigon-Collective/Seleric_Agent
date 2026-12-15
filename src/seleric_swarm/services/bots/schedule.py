@@ -52,6 +52,15 @@ def run_now(conn: Connection, bot: dict[str, Any], trig: dict[str, Any], *, who:
     return result
 
 
+def scoped(args: dict[str, Any], brand_id: int | str) -> dict[str, Any]:
+    """A trigger's read-tool args with the bot's brand and its Meta account filled in by the runtime, never stored in
+    the trigger: a template or a copied bot then works for any brand."""
+    from seleric_swarm.exploration.space import default_meta_account_id
+
+    account = default_meta_account_id(brand_id)
+    return {**args, "brand_id": str(brand_id), **({"account_id": account} if account else {})}
+
+
 def due_cron(conn: Connection, now: datetime) -> list[dict[str, Any]]:
     return [dict(r) for r in conn.execute(text("""
         SELECT t.* FROM bots.triggers t JOIN bots.bots b ON b.bot_id = t.bot_id

@@ -60,7 +60,7 @@ async def test_pilot_limits_on_its_own_campaign(live):
     hold = lambda calls: proposals.auto_hold(live, PILOT, "act", calls)
     assert await hold(budget(CID, 2700)) is None                       # cut
     assert await hold(budget(CID, 3300)) is None                       # +10 %, under the ₹3,600 cap
-    assert "10% Meta-write limit" in await hold(budget(CID, 3500))     # +17 %
+    assert "over the 10% raise limit" in await hold(budget(CID, 3500))  # +17 %
     assert "not one this bot pilots" in await hold(budget(OTHER, 2700))
     pause_ad = lambda ad: [{"tool": "meta_ads_set_status", "arguments": {"ad_id": ad, "status": "PAUSED"}}]
     assert await hold(pause_ad("a1")) is None
@@ -155,3 +155,27 @@ async def test_quiet_check_does_not_repeat_the_same_action_needed(monkeypatch):
     assert await delivery.deliver(bot, run, "action_needed", "still paused", "ok", "action_needed", trig) == []
     assert await delivery.deliver(bot, {**run, "changed": "Cut budget"}, "action_needed", "cut", "ok", "action_needed", trig)
     assert sent == [1]
+
+
+@pytest.mark.asyncio
+async def test_a_raise_follows_the_tenants_max_raise(live, monkeypatch):
+    tenant = type("T", (), {"actions": TenantActions(budget_step_pct=20, max_raise_pct=5, min_daily_budget_minor=50000,
+                                                       min_hours_between_changes=3, max_data_age_minutes={})})()
+    monkeypatch.setattr("seleric_swarm.services.live_monitor.config.meta_tenant", lambda brand: tenant)
+    assert "over the 5% raise limit" in await proposals.auto_hold(live, PILOT, "act", budget(CID, 3200))  # live ₹3,000
+    with pytest.raises(ValueError):
+        TenantActions(max_raise_pct=11)  # the Seleric MCP refuses more than +10 %; config can only be stricter
+
+
+def test_limits_are_rendered_from_config_not_written_in_instructions():
+    tenant = type("T", (), {"actions": TenantActions(budget_step_pct=20, max_raise_pct=10, min_daily_budget_minor=50000,
+                                                       min_hours_between_changes=3)})()
+    text = proposals.policy_text({**PILOT, "limits": {"auto_apply": 0}}, tenant, {"777": "OTHER-PILOTED"})
+    assert "filed for a person to approve" in text and "at most 20% per change (a raise at most 10%" in text
+    assert "never below ₹500 a day" in text and "3 hours apart" in text
+    assert f"TH-554-AVOCATNIPTOY-9DEC-PMF (id {CID}); approved daily-budget ceiling ₹3,600" in text
+    assert "leave them alone: OTHER-PILOTED" in text
+    assert "may apply without a person" in proposals.policy_text({**CE, "limits": {"auto_apply": 1}}, tenant, {})
+    assert "You pilot" not in proposals.policy_text(CE, tenant, {}) and proposals.policy_text(CE, None, {}) == ""
+    tpl = store.templates()["campaign_pilot"]["instructions"]
+    assert not any(n in tpl for n in ("₹3,600", "₹500", "+10%", "20% per change")), "limits belong in config, not prose"

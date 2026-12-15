@@ -35,11 +35,11 @@ triggers:
       # D-268: live Meta state before the run so the next brief can mark decisions Implemented / Not implemented
       snapshot:
         - tool: meta_campaigns_list
-          args: {limit: 500, status: [ACTIVE], brand_id: "20", account_id: "act_1685189008684458"}
+          args: {limit: 500, status: [ACTIVE]}
           fields: [effective_status, daily_budget, lifetime_budget]
         # D-274: which campaigns actually deliver (at least one ACTIVE ad); marks each campaign row delivering
         - tool: meta_ads_list
-          args: {limit: 500, status: [ACTIVE, WITH_ISSUES], brand_id: "20", account_id: "act_1685189008684458"}
+          args: {limit: 500, status: [ACTIVE, WITH_ISSUES]}
           fields: [campaign_id, effective_status]
   - kind: cron
     config:
@@ -49,11 +49,11 @@ triggers:
       email: [tripti@seleric.ai, gaurav@seleric.ai, parveen@seleric.ai, pawan@tervigon.com]
       snapshot:
         - tool: meta_campaigns_list
-          args: {limit: 500, status: [ACTIVE], brand_id: "20", account_id: "act_1685189008684458"}
+          args: {limit: 500, status: [ACTIVE]}
           fields: [effective_status, daily_budget, lifetime_budget]
         # D-274: which campaigns actually deliver (at least one ACTIVE ad); marks each campaign row delivering
         - tool: meta_ads_list
-          args: {limit: 500, status: [ACTIVE, WITH_ISSUES], brand_id: "20", account_id: "act_1685189008684458"}
+          args: {limit: 500, status: [ACTIVE, WITH_ISSUES]}
           fields: [campaign_id, effective_status]
       plan:
         <<: *plan
@@ -94,8 +94,8 @@ instructions: |
   Basis (owner 2026-12-07 / 2026-12-10, stated in the blocks — for you, not for the reader): marketing paces on
   forecasted gross sales; expected returns come from the settled order-date return rate; net sales for spend limits =
   forecasted gross − forecasted returns (Chronos net P50). Downside / strong are the weak / strong net band. Bulk
-  return postings are a risk line, not demand. Spend cap = 40% of that net; opening ceiling = 80% of the cap; the
-  reserve is released at the reserve rule only. Campaigns are ranked by modelled profit per rupee; budget inside the
+  return postings are a risk line, not demand. The spend cap and opening ceiling are shares of that net set in
+  the plan settings and stated in the blocks; the reserve is released at the reserve rule only. Campaigns are ranked by modelled profit per rupee; budget inside the
   cap goes to "Fund first" campaigns first. Placement sales incl. GST pace the day by hour.
 
   The PDF is exactly four pages (D-279, owner's reference: the Sunday 29 Nov brief), in this order and nothing else.

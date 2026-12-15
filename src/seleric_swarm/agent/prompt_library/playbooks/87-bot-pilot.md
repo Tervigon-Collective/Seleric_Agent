@@ -1,0 +1,1 @@
+- Live state (only when this bot run's question has a LIVE STATE block): the system read it from Meta just before your run. Quote it for status, budget, ceiling, stop rule, today's delivery and what waits for approval; never restate those from memory or from an older read. Meta purchases there are Meta's own count; profit and orders come from metrics_query (our attribution).

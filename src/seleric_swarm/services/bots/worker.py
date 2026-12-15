@@ -54,6 +54,8 @@ WEBHOOK_SHOWN = 4000  # characters of the webhook body the brief shows
 SKILLS_HEAD = "Your skills (how to do the work; use the ones that fit the task):\n"
 FORMAT_DOC_CHARS = 8000
 BOT_PLAYBOOK = "85-bot-standing-task"  # prompt_library/playbooks — rules, the result hand-over and layout live there
+# How to read the context blocks the system adds to a run (each applies only when its block is there).
+BOT_CONTEXT_PLAYBOOKS = ("86-bot-plan-figures", "87-bot-pilot")
 
 
 def _attachments_from(rows: list[dict[str, Any]]) -> list[Attachment]:
@@ -85,7 +87,8 @@ def _webhook_data(data: str) -> str:
 
 
 def brief(bot: dict[str, Any], run: dict[str, Any], history: list[dict[str, Any]], recalled: list[dict[str, str]] | None = None,
-          documents: list[dict[str, str]] | None = None, findings: list[dict[str, Any]] | None = None) -> str:
+          documents: list[dict[str, str]] | None = None, findings: list[dict[str, Any]] | None = None,
+          limits: str = "") -> str:
     from seleric_swarm.agent import prompt_modules as pm
     from seleric_swarm.exploration.space import default_meta_account_id
 
@@ -104,11 +107,13 @@ def brief(bot: dict[str, Any], run: dict[str, Any], history: list[dict[str, Any]
         *(_webhook_data(d) for d in [run["query"] if run["trigger_kind"] == "webhook" else "",
                                      *(m.get("data") or "" for m in run.get("merged") or [])] if d),
         f"Your goal, from the operator (version {bot['instructions_version']}):\n{bot['instructions'].strip()}",
+        *([limits] if limits else []),
         *([SKILLS_HEAD + "\n\n".join(f"### {k['name']}\n{k['body'].strip()}" for k in skills)] if skills else []),
         *([("Documents in your knowledge (their matching passages are recalled below; open one whole with read_document "
             "when you need all of it; the operator may name them): "
             + "; ".join(f"{d['name']} ({d['scope']}, id {d['document_id']})" for d in documents))] if documents else []),
         pm.one("playbooks", BOT_PLAYBOOK),
+        *(pm.one("playbooks", n) for n in BOT_CONTEXT_PLAYBOOKS),
         *([finding_handoff.findings_brief(findings)] if findings else []),
     ]
     if recalled:
@@ -296,7 +301,8 @@ async def execute(runtime: Any, run: dict[str, Any]) -> None:
     recalled, recall_rows = await _recall(mem, bot, run, trig)
     documents = await settings_tools.knowledge(mem, bot)
     format_text, format_row = await _format_doc(mem, bot, trig)
-    specs = ((trig or {}).get("config") or {}).get("snapshot") or []  # D-268: track the last brief's decisions live
+    specs = [{**s, "args": schedule.scoped(s.get("args") or {}, bot["brand_id"])}  # D-268: track the last brief's decisions live
+             for s in ((trig or {}).get("config") or {}).get("snapshot") or []]
     live = await tracking.snapshot(runtime.mcp, specs) if specs else {}
     track, impact_data, dec_text = "", {}, ""
     if specs:
@@ -346,23 +352,16 @@ async def execute(runtime: Any, run: dict[str, Any]) -> None:
             report_tools.PDF_INSERTS.set({**report_tools.PDF_INSERTS.get(), **plan_blocks})
             cut = (plan_figs.get("today") or {}).get("cut")
             src = plan_figs.get("forecast_source") or "forecast_metrics"
-            track += (f"\n\nPLAN DAY (use it in the title as is): {plan.title_date(plan_figs['day'], cut)}"
-                      f"\n\nPLAN FIGURES (metrics_query / build_dataset_query; gross + returns → net = shared "
-                      f"forecast [{src}] already stored for the dashboard/meter; spend caps use net = gross − returns; "
-                      "the system inserts each block into the PDF at a line containing only its marker; read them, "
-                      "never retype or invent numbers; for extra diagnosis beyond these blocks, call the tools — "
-                      "wording and decisions only):\n\n"
+            track += (f"\n\nPLAN DAY: {plan.title_date(plan_figs['day'], cut)}"
+                      f"\n\nPLAN FIGURES (shared forecast [{src}]):\n\n"
                       + "\n\n".join(f"{k}\n{v}" for k, v in plan_blocks.items())
-                      + "\n\nALL CAMPAIGNS (for your decision list; the PDF table shows only the biggest; never put this "
-                      "list in the PDF):\n" + plan.campaign_list(plan_figs))
+                      + "\n\nALL CAMPAIGNS:\n" + plan.campaign_list(plan_figs))
             if need := plan_figs.get("settled_pending"):
                 track += (f"\n\nNOTE: {need:02d}:00 decision data (through {need:02d}:00) was still incomplete after "
-                          f"retries — say so on page 1; this is not the {need:02d}:00 review pack.")
+                          f"retries; this is not the {need:02d}:00 review pack.")
         except Exception as exc:  # no invented figures: the brief says what is missing instead
             _log.warning("bot_plan_failed run=%s", run["run_id"], exc_info=True)
-            track += (f"\n\nPLAN FIGURES: could not be computed ({type(exc).__name__}: {str(exc)[:200]}). Do not invent "
-                      "them: write 'Plan figures not available' and this reason under each page heading. You may still "
-                      "call metrics_query / forecast_metrics for diagnosis, but do not rebuild the plan tables yourself.")
+            track += f"\n\nPLAN FIGURES: could not be computed ({type(exc).__name__}: {str(exc)[:200]})."
     if pilot_cfg := proposals.pilot(bot):  # Campaign Pilot: the live state read in code, quoted by the model
         track += "\n\n" + await _pilot_state(bot, pilot_cfg)
     if format_row:
@@ -373,20 +372,20 @@ async def execute(runtime: Any, run: dict[str, Any]) -> None:
     standing = run["trigger_kind"] != "chat"  # every run but chat hands its result over as data (submit_run_result)
     held: dict[str, Any] = {}
     result_tools: tuple[Any, ...] = ()
-    if standing:
-        from seleric_swarm.services.live_monitor.config import meta_tenant
+    from seleric_swarm.services.live_monitor.config import meta_tenant
 
-        limits = (t := meta_tenant(int(bot["brand_id"]))) and t.actions
+    tenant, owned = meta_tenant(int(bot["brand_id"])), proposals.owned_elsewhere(bot)
+    if standing:
+        limits = tenant and tenant.actions
         step_pct, floor = (limits.budget_step_pct, limits.min_daily_budget_minor / 100) if limits else (20, 100)
-        result_tools = (report.result_tool(held, plan_camps, step_pct=step_pct, floor=floor,
-                                           owned=proposals.owned_elsewhere(bot).values()),)
+        result_tools = (report.result_tool(held, plan_camps, step_pct=step_pct, floor=floor, owned=owned.values()),)
     try:
         from seleric_swarm.exploration.space import default_meta_account_id
 
         brand = str(bot["brand_id"])
         dispatched = await run_v3_mission(
             runtime, query=question(run, trig, format_text) + track + creatives.describe(uploads), mission_id=mission_id, thread_id=thread_of(bot, run),
-            owner_user_id=f"bot:{bot['bot_id']}", bot_brief=brief(bot, run, history, recalled, documents, findings),
+            owner_user_id=f"bot:{bot['bot_id']}", bot_brief=brief(bot, run, history, recalled, documents, findings, proposals.policy_text(bot, tenant, owned)),
             extra_tools=tuple(t for t in bot["run_tools"] if t != proposals.TOOL), policy=policy(bot), brand_id=brand,
             meta_account_id=default_meta_account_id(brand) or None,
             # owner 2026-12-08: scheduled briefs advise; changes are filed from chat (or opened by the plan, below)
@@ -665,7 +664,7 @@ async def check_watches(runtime: Any) -> dict[str, int]:
     counts: dict[str, int] = {}
     for trig in due:
         cfg = trig["config"]
-        payload, is_err = await _execute(runtime.mcp, cfg["tool"], dict(cfg["args"]))
+        payload, is_err = await _execute(runtime.mcp, cfg["tool"], schedule.scoped(cfg["args"], trig["brand_id"]))
         error = str(payload.get("error") if isinstance(payload, dict) else payload)[:300] if is_err else None
         with engine.begin() as conn:
             result = schedule.record_watch(conn, trig, payload, error, now)

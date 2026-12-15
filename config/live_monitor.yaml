@@ -21,6 +21,7 @@ tenants:
       label_from_name: "^(TH-\\d+-[A-Z0-9]+)"
     actions:
       budget_step_pct: 20
+      max_raise_pct: 10        # at most +10% per raise; the Seleric MCP refuses more, so this can only go lower
       max_daily_budget_minor: 100000
       min_daily_budget_minor: 50000
       min_hours_between_changes: 3

@@ -167,6 +167,9 @@ def test_bot_playbook_is_in_brief_not_chat_preamble() -> None:
         [],
     )
     assert "submit_run_result" in brief and "Watch ads" in brief and "never change ads yourself" in brief
+    # how to read PLAN FIGURES / LIVE STATE is bot-only playbook text, not chat and not worker code
+    assert "never retype or invent" in brief and "Live state (only when" in brief
+    assert "never retype or invent" not in PREAMBLE and "Live state (only when" not in PREAMBLE
 
 
 # --- technical edge cases ---

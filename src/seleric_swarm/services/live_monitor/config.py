@@ -79,6 +79,8 @@ class Expectations(_Strict):
 
 class TenantActions(_Strict):
     budget_step_pct: int = Field(default=20, ge=1, le=20)
+    # Seleric MCP refuses any raise above +10 % of the live budget; config can only make it stricter.
+    max_raise_pct: int = Field(default=10, ge=1, le=10)
     max_daily_budget_minor: int = Field(default=100000, ge=100, le=100_000_000)
     min_daily_budget_minor: int = Field(default=10000, ge=100, le=100_000_000)
     # A person approves every change; these bound what Seleric will file for approval at all (D-274).

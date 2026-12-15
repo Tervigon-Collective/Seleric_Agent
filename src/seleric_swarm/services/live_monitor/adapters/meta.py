@@ -348,12 +348,10 @@ register_adapter(PLATFORM, MetaAdapter)
 
 # ----------------------------------------------------------------------------------------------------- actions
 
-# Seleric MCP refuses a raise above +10 % of the live budget (owner policy, seleric_mcp.ads.meta.policy.MAX_RAISE_PCT).
-MCP_MAX_RAISE_PCT = 10
-
-
 def raise_pct(tenant: Any) -> int:
-    return min(int(tenant.actions.budget_step_pct), MCP_MAX_RAISE_PCT)
+    """The largest raise Seleric files, in % of the live budget: the tenant's step, never above its max_raise_pct
+    (itself capped at the Seleric MCP's +10 %, seleric_mcp.ads.meta.policy.MAX_RAISE_PCT)."""
+    return min(int(tenant.actions.budget_step_pct), int(tenant.actions.max_raise_pct))
 
 
 def _budget_owner(e: Entity) -> tuple[str, str]:
