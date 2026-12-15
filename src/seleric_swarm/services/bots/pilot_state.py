@@ -104,7 +104,8 @@ async def block(client: Any, bot: dict[str, Any], account: str, cid: str, name: 
                             {"b": bot["bot_id"], "c": cid}).scalars().all()
     lines.insert(3, "- Stop rule (Live monitoring): " + (
         f"MET — {'; '.join(hits)}. " + ("The campaign is paused; a person resumes it." if camp.get("status") == "PAUSED"
-                                       else "The pause is filed for a person to approve.")
+                                       else "Its stop-rule run files the pause for a person to approve: see what waits for approval "
+                                            "below; if the pause is not there yet, it is still being filed.")
         if hits else "not met (no open stop-rule finding on this campaign)"))
     lines.append(f"- Waiting for a person's approval: {'; '.join(waiting) if waiting else 'nothing'}")
     return "\n".join(lines)
