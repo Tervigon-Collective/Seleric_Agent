@@ -47,13 +47,13 @@ _log = logging.getLogger("seleric.bots")
 TICK_S = float(os.getenv("BOTS_TICK_S", "15"))
 MAX_FOLLOW_UPS = 5  # decision readings per tick, so a backlog never holds up the runs
 CONCURRENCY = int(os.getenv("BOTS_CONCURRENCY", "2"))
-OUTCOMES = ("action_needed", "no_action", "cleared", "unverified")
+OUTCOMES = report.OUTCOMES
 TARGET_KEYS = ("object_id", "campaign_id", "adset_id", "ad_id", "account_id", "customer_id", "brand_id")
 CHAT_HISTORY_RUNS = 4
 WEBHOOK_SHOWN = 4000  # characters of the webhook body the brief shows
 SKILLS_HEAD = "Your skills (how to do the work; use the ones that fit the task):\n"
 FORMAT_DOC_CHARS = 8000
-BOT_PLAYBOOK = "85-bot-standing-task"  # prompt_library/playbooks — RULES / OUTCOME / layout live there
+BOT_PLAYBOOK = "85-bot-standing-task"  # prompt_library/playbooks — rules, the result hand-over and layout live there
 
 
 def _attachments_from(rows: list[dict[str, Any]]) -> list[Attachment]:
@@ -120,7 +120,7 @@ def brief(bot: dict[str, Any], run: dict[str, Any], history: list[dict[str, Any]
 
 
 def question(run: dict[str, Any], trigger: dict[str, Any] | None = None, format_text: str = "") -> str:
-    """What the run is asked: the operator's own words, or the standing task. Layout/OUTCOME live in the bot playbook
+    """What the run is asked: the operator's own words, or the standing task. Layout and the result hand-over live in the bot playbook
     (brief). D-257: a schedule with a format document is laid out like that document instead."""
     asked = task(run, trigger)
     if run["trigger_kind"] in ("chat", "manual") and run["query"].strip():
@@ -129,7 +129,7 @@ def question(run: dict[str, Any], trigger: dict[str, Any] | None = None, format_
         name = ((trigger or {}).get("config") or {}).get("format_doc", {}).get("name", "format")
         return (f"{asked}\n\nLay the answer out like this document (its headings, sections, order and tables; fill it "
                 f"with this run's figures; it is the email body):\n{hindsight.document_data(name, format_text)}\n\n"
-                "No intro, no sign-off; then the OUTCOME line.")
+                "No intro, no sign-off.")
     return asked
 
 
@@ -159,34 +159,12 @@ def skipped_eda(bot: dict[str, Any], run: dict[str, Any], calls: list[dict[str, 
             and not any(c["tool"] == eda.TOOL and c["outcome"] == "completed" for c in calls))
 
 
-def outcome_of(answer: str) -> tuple[str | None, str]:
-    """The answer's closing ``OUTCOME:`` line → (outcome, reason); (None, '') when the model left it out."""
-    for line in reversed(answer.strip().splitlines()):
-        line = line.strip().strip("*").strip()
-        if not line.upper().startswith("OUTCOME:"):
-            continue
-        value = line.split(":", 1)[1].strip()
-        word = value.replace("—", " ").replace("-", " ").split()[0].strip("<>`*").lower() if value else ""
-        reason = value.split("—", 1)[1].strip() if "—" in value else ""
-        word = {"action": "action_needed", "no": "no_action"}.get(word, word)  # written without the underscore
-        return (word if word in OUTCOMES else None), reason
-    return None, ""
-
-
 def settled(run: dict[str, Any], trigger: dict[str, Any], steps: list[dict[str, Any]]) -> tuple[str, str] | None:
     """B34: the code's verdict for a single-signal run whose finding metric the EDA bands (latest bot_eda result)."""
     if run["trigger_kind"] != "signal" or run.get("merged"):
         return None
     got = [s["bands"] for s in steps if s.get("kind") == "tool_return" and s.get("bands")]
     return eda.settle(trigger, got[-1]) if got else None
-
-
-def with_outcome(answer: str, outcome: str, why: str) -> str:
-    """The answer with its closing OUTCOME line replaced by the code's."""
-    lines = answer.rstrip().splitlines()
-    at = next((i for i in range(len(lines) - 1, -1, -1) if lines[i].strip().strip("*").strip().upper().startswith("OUTCOME:")), None)
-    body = lines if at is None else lines[:at] + lines[at + 1:]
-    return "\n".join([*body, "", f"OUTCOME: {outcome} — {why}"]).strip()
 
 
 def _scope(tool: str) -> str:
@@ -392,6 +370,16 @@ async def execute(runtime: Any, run: dict[str, Any]) -> None:
     with engine.begin() as conn:  # before the run, so the sidebar shows it first
         for row in recall_rows:
             store.add_activity(conn, run["run_id"], bot["bot_id"], kind="memory", **row)
+    standing = run["trigger_kind"] != "chat"  # every run but chat hands its result over as data (submit_run_result)
+    held: dict[str, Any] = {}
+    result_tools: tuple[Any, ...] = ()
+    if standing:
+        from seleric_swarm.services.live_monitor.config import meta_tenant
+
+        limits = (t := meta_tenant(int(bot["brand_id"]))) and t.actions
+        step_pct, floor = (limits.budget_step_pct, limits.min_daily_budget_minor / 100) if limits else (20, 100)
+        result_tools = (report.result_tool(held, plan_camps, step_pct=step_pct, floor=floor,
+                                           owned=proposals.owned_elsewhere(bot).values()),)
     try:
         from seleric_swarm.exploration.space import default_meta_account_id
 
@@ -407,7 +395,8 @@ async def execute(runtime: Any, run: dict[str, Any]) -> None:
                          *finding_handoff.recommend_tool(findings, decisions),
                          *meter_tool.build(bot, meters_seen),
                          *settings_tools.document_tools(bot["bot_id"], run["run_id"], documents, mem=mem),
-                         *(settings_tools.build(bot["bot_id"], run["run_id"], mem=mem) if gets_settings_tools(run) else ())),
+                         *(settings_tools.build(bot["bot_id"], run["run_id"], mem=mem) if gets_settings_tools(run) else ()),
+                         *result_tools),
         )
         result = dispatched.get("result") or {}
         status = str(result.get("status") or "failed")
@@ -456,38 +445,51 @@ async def execute(runtime: Any, run: dict[str, Any]) -> None:
         _log.warning("bot_run_requeued run=%s attempt=%s delay_s=%.1f why=%s", run["run_id"], new_attempt, delay, why)
         return
 
-    outcome, why = outcome_of(answer)
+    res = held.get("result")
+    if standing and res is None and status in ("completed", "partial") and attempt_so_far < store.BOT_LLM_MAX_REQUEUES:
+        delay = _retry_delay_s(runtime, attempt_so_far)
+        why = f"the run ended without handing over its result ({report.TOOL})"
+        with engine.begin() as conn:
+            new_attempt = store.requeue_run(conn, run["run_id"], delay_s=delay, why=why)
+            store.add_activity(
+                conn, run["run_id"], bot["bot_id"], kind="note", outcome="failed",
+                summary=f"Requeued: {why} (attempt {new_attempt}/{store.BOT_LLM_MAX_REQUEUES})",
+                detail={"attempt": new_attempt, "delay_s": delay},
+            )
+        _log.warning("bot_run_requeued run=%s attempt=%s delay_s=%.1f why=%s", run["run_id"], new_attempt, delay, why)
+        return
+
+    if res is not None:
+        outcome, why = res.outcome, res.reason
+    elif standing and answer:
+        outcome, why = "unverified", f"The bot did not hand over its result ({report.TOOL}) after retries."
+    else:
+        outcome, why = None, ""
+    bot_said = outcome
     code_verdict = settled(run, trigger, steps) if answer else None
     overruled = code_verdict is not None and code_verdict[0] != outcome
     if code_verdict:
-        bot_said = outcome
         outcome, why = code_verdict
-        answer = with_outcome(answer, outcome, why)
     made = _applied(run["run_id"])
     if outcome != "action_needed" and made:
         outcome, why = "action_needed", f"Changed on Meta without a person: {made}"
-        answer = with_outcome(answer, outcome, why)
-    if answer and proposals.pilot(bot):  # what really changed, from the log, so the email cannot claim otherwise
-        answer = pilot_state.with_changes(answer, run["run_id"])
     calls = tool_activity(steps)
-    signal_notes: list[str] = []
-    if plan_camps and answer:  # every Reduce campaign listed; seen changes are not decisions (2026-12-08)
-        from seleric_swarm.services.live_monitor.config import meta_tenant
-
-        limits = (t := meta_tenant(int(bot["brand_id"]))) and t.actions
-        answer, signal_notes = report.enforce_signals(
-            answer, plan_camps, *((limits.budget_step_pct, limits.min_daily_budget_minor / 100) if limits else ()))
-    run_report = await report.build(runtime, run, answer, steps)
-    if specs and dec_text and answer:  # after build: the decision parser reads the model's own list only
-        answer = report.with_tracking(answer, dec_text)
+    run_report = report.build(run, res, steps)
+    blocks: list[str] = []  # written by code from data, after the model's text and before the OUTCOME line
+    if plan_cfg and run_report and run_report.get("proposals"):
+        blocks.append("**Decisions this hour**\n\n" + report.decision_lines(run_report["proposals"]))
+    if specs and dec_text:  # D-279: the last brief's decisions, decided in code
+        blocks.append("**Last brief's decisions: what was done**\n\n" + dec_text)
+    if proposals.pilot(bot):  # what really changed, from the log, so the email cannot claim otherwise
+        blocks.append(pilot_state.changes(run["run_id"]))
+    if answer:
+        answer = report.final_answer(answer, blocks, outcome, why)
     if specs:  # the next brief diffs against this
         run_report = {**(run_report or {}), "live_state": live, "impact": json.loads(json.dumps(impact_data, default=str))}
     if run_report and decisions:
         run_report = {**run_report, "recommendations": list(decisions.values())}
     if run_report and meters_seen:
         run_report = {**run_report, "a06": json.loads(json.dumps(meters_seen[-1], default=str))}
-    if run_report and plan_cfg and run_report.get("proposals"):  # owner 2026-12-11: a piloted campaign is its bot's alone
-        run_report = {**run_report, "proposals": proposals.drop_owned(bot, list(run_report["proposals"]))}
     if run_report and plan_figs:  # D-281: Today › On track shows the tool-backed forecast
         run_report = {**run_report, "plan": json.loads(json.dumps(plan.summary(plan_figs), default=str))}
     memory_rows = await _retain(mem, bot, run, outcome, why)
@@ -502,8 +504,6 @@ async def execute(runtime: Any, run: dict[str, Any]) -> None:
             store.add_activity(conn, run["run_id"], bot["bot_id"], kind="memory", **row)
         if error:
             store.add_activity(conn, run["run_id"], bot["bot_id"], kind="note", outcome="failed", summary=error[:500])
-        for note in signal_notes:
-            store.add_activity(conn, run["run_id"], bot["bot_id"], kind="note", outcome="completed", summary=note)
         if overruled:
             store.add_activity(conn, run["run_id"], bot["bot_id"], kind="note", outcome="completed", decision=outcome,
                                summary=f"Verdict set in code (B34): the bot said {bot_said or 'nothing'}; {why}.")

@@ -6,7 +6,7 @@ from datetime import date, timedelta
 from seleric_swarm.agent.live_rows import HOUR_FIELD
 from seleric_swarm.agent.mcp_toolset import tool_defs
 from seleric_swarm.services import eda
-from seleric_swarm.services.bots import store, worker
+from seleric_swarm.services.bots import store, worker, report
 
 TODAY = date(2026, 11, 23)
 LPV = eda.LPV
@@ -140,5 +140,5 @@ def test_account_pacing_inside_its_band_is_settled_in_code_not_by_the_bot():
     assert worker.settled({"trigger_kind": "cron"}, trig, steps) is None
     hot = [{"kind": "tool_return", "bands": {"ad_spend": {"today_so_far": 3000, "p10": 407.24, "p90": 2564.48}}}]
     assert worker.settled(run, trig, hot) is None
-    text = worker.with_outcome("Spend is hot.\n\nOUTCOME: action_needed — slow down", outcome, why)
-    assert worker.outcome_of(text)[0] == "cleared" and "action_needed" not in text and text.startswith("Spend is hot.")
+    text = report.final_answer("Spend is hot.", [], outcome, why)
+    assert text.splitlines()[-1].startswith("OUTCOME: cleared — ") and text.startswith("Spend is hot.")

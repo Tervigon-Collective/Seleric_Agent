@@ -228,9 +228,9 @@ def test_sku_timing_and_control_recheck():
 def test_tracking_goes_before_the_outcome_line():
     from seleric_swarm.services.bots import report
 
-    out = report.with_tracking("Head\n\nOUTCOME: action_needed — x", "| a | b |")
+    out = report.final_answer("Head", ["**Last brief's decisions: what was done**\n\n| a | b |"], "action_needed", "x")
     assert out.splitlines()[-1] == "OUTCOME: action_needed — x" and "| a | b |" in out
-    assert report.with_tracking("Head", "") == "Head"
+    assert report.final_answer("Head", [""], None, "") == "Head"
 
 
 def test_checkpoint_decision_needs_settled_prior_hour():

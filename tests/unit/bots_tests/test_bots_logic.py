@@ -97,20 +97,6 @@ def test_extra_tools_widen_the_allowlist_only_for_that_call():
     assert [d["name"] for d in tool_defs(raw, ("meta_insights_live",))] == ["meta_insights_live", "metrics_query"]
 
 
-@pytest.mark.parametrize("answer,expected", [
-    ("Spend is fine.\nOUTCOME: no_action — pacing normal", ("no_action", "pacing normal")),
-    ("**OUTCOME: cleared — ROAS back above 2.1**", ("cleared", "ROAS back above 2.1")),
-    ("OUTCOME: action needed — pause adset 123", ("action_needed", "pause adset 123")),
-    ("OUTCOME: <action_needed> — x", ("action_needed", "x")),
-    ("OUTCOME: unverified — Meta insights failed twice", ("unverified", "Meta insights failed twice")),
-    ("OUTCOME: no action — fine", ("no_action", "fine")),
-    ("no closing line", (None, "")),
-    ("OUTCOME: maybe", (None, "")),
-])
-def test_outcome_line(answer, expected):
-    assert worker.outcome_of(answer) == expected
-
-
 def test_tool_steps_become_sidebar_rows():
     steps = [
         {"kind": "tool_call", "tool": "meta_insights_live", "args": {"object_id": "act_1", "date_preset": "today"}},
@@ -136,7 +122,7 @@ def test_brief_names_trigger_version_and_merged_signals():
            "merged": [{"kind": "signal", "reason": "critical finding F1"}]}
     text = worker.brief(bot, run, [])
     assert "version 3" in text and "Watch Meta." in text and "critical finding F1" in text
-    assert "OUTCOME:" in text and "never change ads yourself" in text and "unverified" in text
+    assert "submit_run_result" in text and "never change ads yourself" in text and "unverified" in text
     assert "format document" in text and "## What was achieved" not in text  # no hardcoded report outline
     assert worker.question(run).startswith("Do your standing task now.")
     assert "re-check" in worker.question({**run, "trigger_kind": "signal"})

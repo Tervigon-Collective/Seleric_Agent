@@ -1,21 +1,29 @@
-"""D-253: a run's answer as data for the Bots inbox (proposal, checks, movers), stored next to the Markdown answer.
+"""D-253: a run's result as data for the Bots inbox (decisions, checks, movers), stored next to the Markdown answer.
 
-Checks with a normal range come from the run's own ``bot_eda`` bands, in code. Proposals, movers and the bot's other
-checks are read out of its answer by one structured helper call. Nothing here changes the answer, the email or the
-verdict; a failed extraction leaves only the code checks and the page falls back to the Markdown.
+The bot hands its result over in one typed tool call, ``submit_run_result``, at the end of a run. The tool checks it in
+code before accepting it (every Reduce campaign decided, one approvable step at most, no campaign another bot
+pilots) and answers with what to fix, so the model corrects itself inside the run; nothing is read back out of its
+prose. Checks with a normal range still come from the run's own ``bot_eda`` bands, in code.
 """
 
 from __future__ import annotations
 
-import logging
+import json
 import math
+from collections.abc import Iterable
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
+from pydantic_ai import RunContext
 
+from seleric_swarm.agent.dependencies import SelericDeps
+from seleric_swarm.agent.output import ToolResult
 from seleric_swarm.services import eda
+from seleric_swarm.services.bots.tracking import _rs, _squash
 
-_log = logging.getLogger("seleric.bots")
+TOOL = "submit_run_result"
+OUTCOMES = ("action_needed", "no_action", "cleared", "unverified")
+ACTIONS = ("increase", "reduce", "pause", "resume", "keep", "watch")
 
 # where_today_sits metrics the page shows, in this order, with the unit the UI formats them in
 METRICS: dict[str, tuple[str, str]] = {
@@ -28,20 +36,21 @@ METRICS: dict[str, tuple[str, str]] = {
 
 
 class Proposal(BaseModel):
-    entity: str = Field(description="Campaign, ad set, ad or 'Account', copied exactly as the answer writes it")
+    entity: str = Field(description="Campaign, ad set or ad: its exact live name as the data returns it (typos included); 'Account' for the account")
+    campaign_id: str = Field("", description="The Meta campaign id when you have it")
     action: Literal["increase", "reduce", "pause", "resume", "keep", "watch", "other"] = Field(
-        "other", description="What the decision does: increase or reduce the budget, pause, resume (turn on), keep as is, "
-                             "watch (no change now); other only when none fits")
+        "other", description="increase or reduce the daily budget, pause, resume (turn on), keep as is, watch (no change "
+                             "now); other only when none fits")
     field: str = Field("", description="What would change, e.g. 'daily budget' or 'status'; empty when nothing changes")
-    current: float | None = Field(None, description="Current value as a plain number in rupees (no ₹, no commas); null when the answer gives none")
-    proposed: float | None = Field(None, description="Proposed value as a plain number in rupees; null when it is not a value change")
+    current: float | None = Field(None, description="Live daily budget in rupees (plain number); null when unknown")
+    proposed: float | None = Field(None, description="New daily budget in rupees for increase or reduce; null otherwise")
     condition: str = Field("", description="When to apply it, e.g. 'only if short-window CPA > 7-day CPA'; empty when unconditional")
-    reason: str = Field("", description="The answer's reason, one or two short sentences")
+    reason: str = Field("", description="One short clause with the figure behind the decision")
 
 
 class Mover(BaseModel):
-    entity: str = Field(description="Name copied exactly as the answer writes it")
-    figure: str = Field("", description="Its figure as the answer writes it, e.g. '₹1,802'")
+    entity: str = Field(description="Name as the data returns it")
+    figure: str = Field("", description="Its figure as you write it, e.g. '₹1,802'")
     note: str = Field("", description="Why it matters, a short phrase")
 
 
@@ -52,12 +61,17 @@ class Check(BaseModel):
     read: str = Field("", description="One or two words: Normal, High, Low, Too early")
 
 
-class Extracted(BaseModel):
-    headline: str = Field("", description="The answer's bold first sentence, without asterisks")
-    proposals: list[Proposal] = Field(default_factory=list, description="One per 'What to do' bullet; empty when it says nothing to change")
+class RunResult(BaseModel):
+    outcome: Literal["action_needed", "no_action", "cleared", "unverified"] = Field(
+        description="action_needed: the data shows something a person should act on. no_action: checked, all in order. "
+                    "cleared: what started this run is no longer there. unverified: you could not check (a tool failed, "
+                    "data was missing); never action_needed only because a check failed")
+    reason: str = Field(description="One line: why this outcome")
+    headline: str = Field("", description="The answer's headline sentence, plain text")
+    decisions: list[Proposal] = Field(default_factory=list, description="One per concrete decision or recommendation; empty when nothing should change")
     movers: list[Mover] = Field(default_factory=list)
-    checks: list[Check] = Field(default_factory=list, description="Rows of the checks table, except rows measuring a metric listed as already shown, however the row words it")
-    unverified: list[str] = Field(default_factory=list, description="Figures the answer says could not be checked on live data")
+    checks: list[Check] = Field(default_factory=list, description="Checks you made that the system did not already band from bot_eda")
+    unverified: list[str] = Field(default_factory=list, description="Figures you could not check on live data")
 
 
 def read_of(now: float, p10: float, p90: float) -> Literal["Low", "Normal", "High"]:
@@ -80,35 +94,6 @@ def code_checks(steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
-SYSTEM = ("You turn a marketing bot's answer into JSON for an inbox. Copy names and figures exactly as the answer has "
-          "them; never add facts, never compute. Rupee values become plain numbers (₹3,000 → 3000). Use null or an "
-          "empty list when the answer does not say.")
-
-
-async def extract(runtime: Any, answer: str, shown: list[str]) -> Extracted | None:
-    from seleric_swarm.config.settings import helper_chat_model
-    from seleric_swarm.llm.port import ChatMessage, LLMRequest, LLMRequestMetadata
-
-    model = helper_chat_model(runtime.settings)  # "" = the adapter's primary model
-    skip = (f"Already shown from code, so leave out of checks every row that measures one of these, however it is worded "
-            f"(e.g. 'ad spend' matches 'Ad spend so far'): {'; '.join(shown)}.\n\n") if shown else ""
-    req = LLMRequest(
-        messages=[ChatMessage(role="system", content=SYSTEM), ChatMessage(role="user", content=f"{skip}Answer:\n{answer}")],
-        model=model, temperature=0, max_tokens=4000, timeout_s=60,
-        metadata=LLMRequestMetadata(agent_id="bot_report", query_class="bot_report"), tags=["bot_report"])
-    # Twice: the next brief tracks these proposals, and one timeout lost a whole hour's decisions (2026-12-07 15:15).
-    for attempt in (1, 2):
-        try:
-            res = await runtime.llm.complete_structured(req, Extracted)
-            return res.value if isinstance(res.value, Extracted) else Extracted.model_validate(res.value)
-        except Exception:  # after the second failure the inbox falls back to the Markdown answer
-            _log.warning("bot_report_extract_failed attempt=%s", attempt, exc_info=True)
-    return None
-
-
-ACTIONS = ("increase", "reduce", "pause", "resume", "keep", "watch")
-
-
 def _rupees(text_: str) -> float | None:
     """The first '₹1,23,456' in the text as a number; None when there is none (e.g. '₹—')."""
     at = text_.find("₹")
@@ -121,114 +106,109 @@ def _rupees(text_: str) -> float | None:
     return float(digits) if digits else None
 
 
-def decision_list(answer: str) -> list[dict[str, Any]] | None:
-    """The answer's "Decisions this hour" bullets, read in code (format set by the bot's instructions:
-    "<campaign> — <action> — daily budget ₹<current> → ₹<proposed>"). None when the answer has no such list.
-    The next brief tracks these, so they must not depend on a helper model that can time out (2026-12-07)."""
-    lines, out, inside = answer.splitlines(), [], False
-    for raw in lines:
-        line = raw.strip().replace("**", "")
-        if not inside:
-            inside = "decisions this hour" in line.casefold()
-            continue
-        if not line:
-            continue
-        if not line.startswith(("- ", "* ")):
-            break
-        parts = [x.strip() for x in line[2:].replace(" – ", " — ").split(" — ")]
-        word = parts[1].split()[0].casefold().strip("(:,.") if len(parts) > 1 and parts[1] else ""
-        action = word if word in ACTIONS else "other"
-        value = parts[2] if len(parts) > 2 else ""
-        left, _, right = value.partition("→")
-        # pause/resume are status changes (D-274); never record them as daily-budget moves.
-        if action in ("pause", "resume"):
-            field, proposed = "status", ("PAUSED" if action == "pause" else "ACTIVE")
-            current = _rupees(left)  # live budget kept for context when the line still quotes it
-        else:
-            field = "daily budget" if "budget" in value.casefold() else ""
-            proposed = _rupees(right) if right else None
-            current = _rupees(left)
-        out.append({"entity": parts[0], "action": action, "field": field, "current": current,
-                    "proposed": proposed, "condition": "",
-                    "reason": " — ".join(parts[3:]) or parts[1]})  # D-280: the why after the budget, else the action
-    return out if inside else None
-
-
-async def build(runtime: Any, run: dict[str, Any], answer: str, steps: list[dict[str, Any]]) -> dict[str, Any] | None:
-    """The run's report, or None for chat runs and runs without an answer."""
-    if run["trigger_kind"] == "chat" or not answer.strip():
-        return None
-    checks = code_checks(steps)
-    got = await extract(runtime, answer, [c["label"] for c in checks])
-    out = {"version": 1, "eda_checks": checks, **(got.model_dump() if got else {"extract_failed": True})}
-    listed = decision_list(answer)
-    if listed is not None:  # code reads the decision list; the helper model's copy is only a fallback
-        out["proposals"] = listed
-    return out
-
-
-def with_tracking(answer: str, block: str) -> str:
-    """The email answer with the code's decision-tracking block added before its closing OUTCOME line (D-279: the
-    tracking left the PDF; the reader still sees what was done with the last brief's decisions)."""
-    if not block:
-        return answer
-    lines = answer.rstrip().splitlines()
-    at = len(lines)
-    if lines and lines[-1].strip().strip("*").strip().upper().startswith("OUTCOME:"):
-        at -= 1
-    return "\n".join([*lines[:at], "", "**Last brief's decisions: what was done**", "", block, "", *lines[at:]]).strip()
-
-
-def _bullet_name(line: str) -> str:
-    return line.strip().replace("**", "")[2:].replace(" – ", " — ").split(" — ")[0].strip()
-
-
 def cut_to(cur: float, step_pct: float, floor: float) -> float:
     """The lowest daily budget one approvable cut reaches: *step_pct* off the live budget, rounded up to ₹100 so the step
     stays inside the limit, never below the floor."""
     return max(floor, math.ceil(cur * (100 - step_pct) / 100 / 100) * 100)
 
 
-def enforce_signals(answer: str, campaigns: list[dict[str, Any]], step_pct: float = 20, floor: float = 100) -> tuple[str, list[str]]:
-    """The "Decisions this hour" list checked against the plan's profit signals, in code (owner 2026-12-08 "do all"):
-    every Meta campaign whose signal is Reduce is on the list (the model skipped them on 12-07), a bullet that only
-    restates a change already live (proposed budget = live budget) is dropped, and every reduce is sized in code to one
-    approvable step (the model cut ₹4,200 → ₹2,500, past the 20% limit, on 12-08). Returns the answer and what changed."""
-    lines = answer.splitlines()
-    head = next((i for i, ln in enumerate(lines) if "decisions this hour" in ln.casefold()), None)
-    if head is None:
-        return answer, []
-    end = head + 1
-    while end < len(lines) and (not lines[end].strip() or lines[end].strip().startswith(("- ", "* "))):
-        end += 1
-    while end > head + 1 and not lines[end - 1].strip():
-        end -= 1
+def check_result(res: RunResult, campaigns: list[dict[str, Any]], *, step_pct: float = 20, floor: float = 100,
+                 owned: Iterable[str] = ()) -> list[str]:
+    """What is wrong with a submitted result, as lines the model can act on; [] when it can be recorded.
+
+    ``campaigns``: the plan's campaign rows (name, channel, signal, budget) when the run has plan figures, else [].
+    Owner rules: every Meta campaign whose signal is Reduce is decided (2026-12-07), a reduction is at most one
+    approvable step (2026-12-08), a budget equal to the live one is not a change, and a campaign another bot pilots is
+    left to that bot (2026-12-11)."""
+    taken = {_squash(n) for n in owned}
     meta = {c["name"]: c for c in campaigns if "meta" in str(c.get("channel", "")).casefold()}
     live = {n: _rupees(str(c.get("budget", ""))) for n, c in meta.items()}
-    keep, notes, listed = [], [], set()
-    for ln in lines[head + 1:end]:
-        if not ln.strip():
-            continue
-        got = decision_list(f"Decisions this hour\n{ln.strip()}") or [{}]
-        d, name = got[0], _bullet_name(ln)
-        if d.get("action") in ("increase", "reduce") and d.get("proposed") and d["proposed"] == live.get(name):
-            notes.append(f"Dropped '{name}': ₹{d['proposed']:,.0f} is already its live budget (a change seen, not a decision).")
-            continue
-        cur = live.get(name)
-        new = cut_to(cur, step_pct, floor) if cur else None
-        if d.get("action") == "reduce" and new and new < cur and (d.get("proposed") is None or d["proposed"] < new):
-            parts = ln.strip().replace("**", "")[2:].replace(" – ", " — ").split(" — ")
-            ln = "- " + " — ".join([*parts[:2], f"daily budget ₹{cur:,.0f} → ₹{new:,.0f}", *parts[3:]])
-            notes.append(f"Resized '{name}': ₹{cur:,.0f} → ₹{new:,.0f}, one {step_pct:g}% step"
-                         + (f" (the model said ₹{d['proposed']:,.0f})." if d.get("proposed") else "."))
+    errors, listed = [], set()
+    for d in res.decisions:
+        name = d.entity.strip()
         listed.add(name)
-        keep.append(ln)
+        if _squash(name) in taken:
+            errors.append(f"{name}: another bot pilots this campaign and decides there; leave it out")
+        cur = live.get(name)
+        if d.action in ("increase", "reduce") and cur is not None and d.proposed == cur:
+            errors.append(f"{name}: {_rs(cur)} is already its live daily budget; that is keep, not {d.action}")
+        if d.action == "reduce" and cur:
+            low = cut_to(cur, step_pct, floor)
+            if low < cur and d.proposed is None:
+                errors.append(f"{name}: give the proposed daily budget (one {step_pct:g}% step down is {_rs(low)})")
+            elif low < cur and d.proposed < low:
+                errors.append(f"{name}: {_rs(cur)} → {_rs(d.proposed)} is more than one {step_pct:g}% step; the lowest "
+                              f"one approvable cut reaches is {_rs(low)}")
     for name, c in meta.items():
         if c.get("signal") == "Reduce" and name not in listed:
-            cur = live.get(name)
-            keep.append(f"- {name} — reduce — daily budget ₹{cur:,.0f} → ₹{cut_to(cur, step_pct, floor):,.0f} — Reduce signal: modelled profit negative "
-                        f"yesterday and over the prior days (added in code)" if cur else
-                        f"- {name} — reduce — Reduce signal: modelled profit negative yesterday and over the prior days "
-                        f"(added in code; live budget {c.get('budget', '—')})")
-            notes.append(f"Added '{name}': Reduce signal, missing from the list.")
-    return "\n".join(lines[:head + 1] + keep + lines[end:]), notes
+            errors.append(f"{name}: its plan signal is Reduce (modelled profit negative); add a reduce or pause decision")
+    return errors
+
+
+def as_proposal(d: Proposal) -> dict[str, Any]:
+    """A decision in the shape the ledger, the inbox and report approvals read (D-274: pause and resume are status)."""
+    p = d.model_dump()
+    if d.action in ("pause", "resume"):
+        p |= {"field": "status", "proposed": "PAUSED" if d.action == "pause" else "ACTIVE"}
+    elif d.action in ("increase", "reduce") and not p["field"]:
+        p["field"] = "daily budget"
+    return p
+
+
+def result_tool(holder: dict[str, Any], campaigns: list[dict[str, Any]], *, step_pct: float = 20, floor: float = 100,
+                owned: Iterable[str] = ()) -> Any:
+    """The run's ``submit_run_result`` tool. An accepted result lands in ``holder["result"]`` for the worker."""
+    owned = tuple(owned)
+
+    async def submit_run_result(ctx: RunContext[SelericDeps], result: RunResult) -> ToolResult:
+        """Hand over this run's result, once, after the analysis (and any report file) is done: the outcome, the
+        headline, and one decision per concrete recommendation. If it answers with problems, fix them and call it
+        again. The system writes the OUTCOME line and, for a plan run, the "Decisions this hour" list from it."""
+        try:
+            res = result if isinstance(result, RunResult) else RunResult.model_validate(result)
+        except ValidationError as exc:
+            return ToolResult(success=False, error_code="invalid_result", summary=f"Not recorded: {exc}"[:1500])
+        if errors := check_result(res, campaigns, step_pct=step_pct, floor=floor, owned=owned):
+            return ToolResult(success=False, error_code="invalid_result",
+                              summary="Not recorded. Fix these and call submit_run_result again:\n- " + "\n- ".join(errors))
+        holder["result"] = res
+        return ToolResult(success=True, summary=json.dumps({"recorded": True, "outcome": res.outcome,
+                                                            "decisions": len(res.decisions)}))
+
+    return submit_run_result
+
+
+def build(run: dict[str, Any], result: RunResult | None, steps: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """The run's report, or None for chat runs. ``result_missing`` when the bot never handed its result over."""
+    if run["trigger_kind"] == "chat":
+        return None
+    out: dict[str, Any] = {"version": 2, "eda_checks": code_checks(steps)}
+    if result is None:
+        return {**out, "result_missing": True}
+    return {**out, "headline": result.headline, "proposals": [as_proposal(d) for d in result.decisions],
+            "movers": [m.model_dump() for m in result.movers], "checks": [c.model_dump() for c in result.checks],
+            "unverified": list(result.unverified)}
+
+
+def decision_lines(decisions: list[dict[str, Any]]) -> str:
+    """The email's "Decisions this hour" list, written from the submitted decisions (one bullet each)."""
+    out = []
+    for d in decisions:
+        cur, new, why = d.get("current"), d.get("proposed"), d.get("reason") or ""
+        if d["action"] in ("increase", "reduce") and isinstance(cur, int | float) and isinstance(new, int | float):
+            line = f"- {d['entity']} — {d['action']} — daily budget {_rs(cur)} → {_rs(new)}"
+        elif d["action"] in ("keep", "watch") and isinstance(cur, int | float):
+            line = f"- {d['entity']} — {d['action']} at {_rs(cur)}"
+        else:
+            line = f"- {d['entity']} — {d['action']}"
+        out.append(line + (f" — {why}" if why else ""))
+    return "\n".join(out)
+
+
+def final_answer(body: str, blocks: list[str], outcome: str | None, why: str) -> str:
+    """The email/page answer: the model's text, then the blocks code wrote, then the OUTCOME line the Bots page and the
+    email split on (written by code from the typed result, never by the model)."""
+    parts = [body.strip(), *(b.strip() for b in blocks if b and b.strip())]
+    if outcome:
+        parts.append(f"OUTCOME: {outcome} — {why}" if why else f"OUTCOME: {outcome}")
+    return "\n\n".join(p for p in parts if p)

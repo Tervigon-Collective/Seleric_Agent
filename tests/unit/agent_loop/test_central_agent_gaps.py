@@ -159,14 +159,14 @@ def test_bot_playbook_is_in_brief_not_chat_preamble() -> None:
     from seleric_swarm.agent import prompt_modules as pm
 
     body = pm.one("playbooks", worker.BOT_PLAYBOOK)
-    assert "OUTCOME:" in body and "never change ads yourself" in body
+    assert "submit_run_result" in body and "never change ads yourself" in body
     brief = worker.brief(
         {"bot_id": "b1", "brand_id": 20, "name": "Marketing", "role": "watcher", "template": "t",
          "instructions": "Watch ads", "instructions_version": 1, "skills": []},
         {"trigger_kind": "cron", "reason": "due", "query": "", "merged": []},
         [],
     )
-    assert "OUTCOME:" in brief and "Watch ads" in brief and "never change ads yourself" in brief
+    assert "submit_run_result" in brief and "Watch ads" in brief and "never change ads yourself" in brief
 
 
 # --- technical edge cases ---
@@ -332,7 +332,7 @@ def test_user_bot_run_brief_tells_model_how_to_answer() -> None:
     q = worker.question(run, {"kind": "cron", "config": {"cron": "0 * * * *", "timezone": "Asia/Kolkata",
                                                          "title": "Hourly", "task": "Review spend and ROAS"}})
     assert "Watch Meta ads daily" in brief
-    assert "OUTCOME:" in brief and "format document" in brief and "standing section list" in brief
+    assert "submit_run_result" in brief and "format document" in brief and "standing section list" in brief
     assert "Review spend and ROAS" in q and "OUTCOME:" not in q
     assert "## What was achieved" not in brief and "## Movers" not in brief
 

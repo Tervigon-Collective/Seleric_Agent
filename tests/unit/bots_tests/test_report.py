@@ -24,79 +24,74 @@ def test_read_of_edges_are_normal():
     assert report.read_of(9.9, 10, 20) == "Low"
 
 
-def test_build_skips_chat_and_keeps_code_checks_when_extraction_fails():
-    class RT:
-        settings = None
-    assert asyncio.run(report.build(RT(), {"trigger_kind": "chat"}, "hi", [])) is None
-    report_ = asyncio.run(report.build(RT(), {"trigger_kind": "cron"}, "**x**", []))
-    assert report_ == {"version": 1, "eda_checks": [], "extract_failed": True}
+CAMPS = [{"name": "TH-1", "channel": "Meta", "signal": "Reduce", "budget": "₹3,000/day"},
+         {"name": "TH-2", "channel": "Meta", "signal": "Fund first", "budget": "₹5,000/day"},
+         {"name": "G-1", "channel": "Google", "signal": "Reduce", "budget": "—"}]
 
 
-def test_extraction_is_retried_once_after_a_timeout():
-    from types import SimpleNamespace
-
-    calls = []
-
-    class LLM:
-        async def complete_structured(self, req, schema):
-            calls.append(1)
-            if len(calls) == 1:
-                raise TimeoutError("Request timed out.")
-            return SimpleNamespace(value=schema(headline="ok", proposals=[{"entity": "A", "action": "pause"}]))
-
-    rt = SimpleNamespace(settings=None, llm=LLM())
-    got = asyncio.run(report.build(rt, {"trigger_kind": "cron"}, "**ok**", []))
-    assert len(calls) == 2 and got["proposals"][0]["action"] == "pause"
+def _res(*decisions, outcome="action_needed"):
+    return report.RunResult(outcome=outcome, reason="x", headline="Hold.", decisions=[report.Proposal(**d) for d in decisions])
 
 
-def test_decision_list_is_read_in_code():
-    answer = ("**Hold the reserve.**\n\n- Net-sales forecast ₹1,08,145\n\nDecisions this hour:\n"
-              "- Account — keep — daily budget ₹— → keep\n"
-              "- TH-474-SOFASEATCOVER-26NOV — watch (ads stopped delivering) — daily budget ₹5,600 → keep\n"
-              "- **DOG HARNESS-CTL-3DEC** — reduce — daily budget ₹5,600 → ₹3,000\n"
-              "- TH-1 — pause — daily budget ₹3,000 → ₹0 — losing money\n\n"
-              "OUTCOME: action_needed — x")
-    got = report.decision_list(answer)
-    assert [(d["entity"], d["action"], d["current"], d["proposed"]) for d in got] == [
-        ("Account", "keep", None, None), ("TH-474-SOFASEATCOVER-26NOV", "watch", 5600.0, None),
-        ("DOG HARNESS-CTL-3DEC", "reduce", 5600.0, 3000.0), ("TH-1", "pause", 3000.0, "PAUSED")]
-    assert got[3]["field"] == "status" and got[3]["reason"] == "losing money"
-    assert got[2]["reason"] == "reduce"  # D-280: the why, else the action
-    resume = report.decision_list("Decisions this hour:\n- X — resume — daily budget ₹3,000 → ₹3,000 — ads back on\n")
-    assert resume == [{"entity": "X", "action": "resume", "field": "status", "current": 3000.0,
-                       "proposed": "ACTIVE", "condition": "", "reason": "ads back on"}]
-    assert report.decision_list("No list here.") is None
+def test_every_meta_reduce_campaign_must_be_decided():
+    # owner 2026-12-07: the model skipped Reduce campaigns; Google campaigns are reported, not decided
+    errs = report.check_result(_res({"entity": "TH-2", "action": "keep", "current": 5000}), CAMPS)
+    assert len(errs) == 1 and errs[0].startswith("TH-1:") and "Reduce" in errs[0]
+    assert report.check_result(_res({"entity": "TH-1", "action": "pause"}), CAMPS) == []
 
 
-def test_code_read_decisions_survive_a_failed_extraction():
-    class RT:
-        settings = None
-    out = asyncio.run(report.build(RT(), {"trigger_kind": "cron"}, "x\n\nDecisions this hour:\n- A — keep — daily budget ₹3,000 → keep", []))
-    assert out["extract_failed"] and out["proposals"][0]["current"] == 3000.0
-
-
-def test_enforce_signals_adds_reduce_and_drops_seen_changes():
-    camps = [{"name": "TH-1", "channel": "Meta", "signal": "Reduce", "budget": "₹3,000/day"},
-             {"name": "TH-2", "channel": "Meta", "signal": "Fund first", "budget": "₹5,000/day"},
-             {"name": "G-1", "channel": "Google", "signal": "Reduce", "budget": "—"}]
-    answer = ("**Hold.**\n\nDecisions this hour:\n- Account — keep — daily budget ₹— → keep\n"
-              "- TH-2 — increase — daily budget ₹4,000 → ₹5,000\n\nOUTCOME: action_needed — x")
-    out, notes = report.enforce_signals(answer, camps)
-    got = report.decision_list(out)
-    assert [(d["entity"], d["action"]) for d in got] == [("Account", "keep"), ("TH-1", "reduce")]
-    assert got[1]["current"] == 3000.0 and out.endswith("OUTCOME: action_needed — x") and len(notes) == 2
-    assert report.enforce_signals("no list", camps) == ("no list", [])
-
-
-def test_enforce_signals_sizes_every_reduce_to_one_step():
-    camps = [{"name": "A", "channel": "Meta", "signal": "Reduce", "budget": "₹3,600/day"},
-             {"name": "B", "channel": "Meta", "signal": "Reduce", "budget": "₹3,000/day"},
-             {"name": "C", "channel": "Meta", "signal": "Reduce", "budget": "₹4,200/day"}]
-    answer = ("Decisions this hour:\n- A — reduce — daily budget ₹3,600 → ₹2,500 — ₹1,083 loss\n"
-              "- B — reduce — daily budget ₹3,000 → ₹2,500 — ₹981 loss\n")
-    out, notes = report.enforce_signals(answer, camps)
-    got = {d["entity"]: (d["proposed"], d["reason"]) for d in report.decision_list(out)}
-    # A: 31% cut resized to 20% rounded up to ₹100 (−19%); B: −17% kept; C: added by code, sized the same way
-    assert got == {"A": (2900.0, "₹1,083 loss"), "B": (2500.0, "₹981 loss"), "C": (3400.0, got["C"][1])}
-    assert sum(n.startswith("Resized") for n in notes) == 1
+def test_a_cut_is_at_most_one_approvable_step():
+    # owner 2026-12-08: the model cut ₹4,200 → ₹2,500, past the 20% limit
+    camps = [{"name": "A", "channel": "Meta", "signal": "Reduce", "budget": "₹3,600/day"}]
+    errs = report.check_result(_res({"entity": "A", "action": "reduce", "current": 3600, "proposed": 2500}), camps)
+    assert len(errs) == 1 and "₹2,900" in errs[0]
+    assert report.check_result(_res({"entity": "A", "action": "reduce", "current": 3600, "proposed": 2900}), camps) == []
+    assert "give the proposed" in report.check_result(_res({"entity": "A", "action": "reduce"}), camps)[0]
     assert report.cut_to(3000, 20, 2800) == 2800 and report.cut_to(100, 20, 100) == 100  # the floor holds
+    at_floor = [{"name": "F", "channel": "Meta", "signal": "Reduce", "budget": "₹500/day"}]
+    assert report.check_result(_res({"entity": "F", "action": "reduce", "current": 500}), at_floor, floor=500) == []
+
+
+def test_a_budget_already_live_is_not_a_change_and_piloted_campaigns_are_refused():
+    errs = report.check_result(_res({"entity": "TH-1", "action": "pause"},
+                                    {"entity": "TH-2", "action": "increase", "current": 4000, "proposed": 5000}), CAMPS)
+    assert errs == ["TH-2: ₹5,000 is already its live daily budget; that is keep, not increase"]
+    errs = report.check_result(_res({"entity": "TH-554-AVOCATNIPTOY-9DEC-PMF", "action": "pause"}), [],
+                               owned=["TH-554-AVOCATNIPTOY-9DEC-PMF"])
+    assert len(errs) == 1 and "another bot pilots" in errs[0]
+    assert report.check_result(_res(outcome="no_action"), []) == []  # no plan, no decisions: fine
+
+
+def test_the_tool_records_only_a_clean_result():
+    held: dict = {}
+    tool = report.result_tool(held, CAMPS)
+    bad = asyncio.run(tool(None, _res({"entity": "TH-2", "action": "keep"})))
+    assert not bad.success and "TH-1" in bad.summary and "result" not in held
+    ok = asyncio.run(tool(None, {"outcome": "action_needed", "reason": "cut TH-1",
+                                 "decisions": [{"entity": "TH-1", "action": "reduce", "current": 3000, "proposed": 2400}]}))
+    assert ok.success and held["result"].decisions[0].proposed == 2400
+
+
+def test_report_is_built_from_the_typed_result():
+    assert report.build({"trigger_kind": "chat"}, None, []) is None
+    assert report.build({"trigger_kind": "cron"}, None, []) == {"version": 2, "eda_checks": [], "result_missing": True}
+    out = report.build({"trigger_kind": "cron"}, _res({"entity": "TH-1", "action": "pause", "current": 3000, "reason": "losing money"},
+                                                    {"entity": "TH-2", "action": "reduce", "current": 5000, "proposed": 4000},
+                                                    {"entity": "Account", "action": "keep"}), [])
+    p = out["proposals"]
+    # D-274: pause/resume are status changes, never budget moves
+    assert (p[0]["field"], p[0]["proposed"]) == ("status", "PAUSED") and p[1]["field"] == "daily budget"
+    assert out["headline"] == "Hold." and p[2]["action"] == "keep"
+
+
+def test_decision_lines_and_answer_are_written_by_code():
+    lines = report.decision_lines([{"entity": "A", "action": "reduce", "current": 3600, "proposed": 2900, "reason": "₹1,083 loss"},
+                                   {"entity": "B", "action": "keep", "current": 5000, "reason": ""},
+                                   {"entity": "C", "action": "pause", "current": 3000, "proposed": "PAUSED", "reason": "no ad"}])
+    assert lines.splitlines() == ["- A — reduce — daily budget ₹3,600 → ₹2,900 — ₹1,083 loss", "- B — keep at ₹5,000",
+                                  "- C — pause — no ad"]
+    answer = report.final_answer("**Hold.**", ["**Decisions this hour**\n\n" + lines, "", "Changes this run: none"],
+                                 "action_needed", "cut A")
+    assert answer.splitlines()[-1] == "OUTCOME: action_needed — cut A" and answer.startswith("**Hold.**")
+    assert answer.index("Decisions this hour") < answer.index("Changes this run")
+    assert report.final_answer("hi", [], None, "") == "hi"  # chat: no OUTCOME line

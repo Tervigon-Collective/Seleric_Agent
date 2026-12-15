@@ -122,12 +122,3 @@ def changes(run_id: str) -> str:
     if filed and not (applied or held or failed):
         parts += [f"filed for approval: {s}" for s in filed]
     return "Changes this run (recorded by the system): " + ("; ".join(parts) if parts else "none — nothing was changed or filed.")
-
-
-def with_changes(answer: str, run_id: str) -> str:
-    """The answer with the system's change line before its OUTCOME line (the OUTCOME line stays last)."""
-    lines = answer.rstrip().splitlines()
-    tail = []
-    while lines and lines[-1].strip().strip("*").strip().upper().startswith("OUTCOME:"):
-        tail.insert(0, lines.pop())
-    return "\n".join([*lines, "", changes(run_id), *([""] + tail if tail else [])])

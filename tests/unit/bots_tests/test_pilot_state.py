@@ -74,9 +74,3 @@ def test_changes_line_reports_only_what_the_log_shows(monkeypatch):
     rows = [{"tool": "propose_ad_change", "outcome": "completed", "decision": "awaiting approval", "summary": "Proposed: Pause Y"}]
     monkeypatch.setattr(pilot_state.store, "engine", engine(rows))
     assert "filed for approval: Proposed: Pause Y" in pilot_state.changes("r")
-
-
-def test_change_line_goes_before_the_outcome_line(monkeypatch):
-    monkeypatch.setattr(pilot_state.store, "engine", engine([]))
-    out = pilot_state.with_changes("All checked.\n\nOUTCOME: all_clear — fine", "r")
-    assert out.splitlines()[-1].startswith("OUTCOME:") and "Changes this run" in out.splitlines()[-3]
