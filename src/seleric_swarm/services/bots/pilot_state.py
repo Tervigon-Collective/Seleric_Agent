@@ -98,7 +98,7 @@ async def block(client: Any, bot: dict[str, Any], account: str, cid: str, name: 
                                       ON t.bot_id = :b AND t.kind = 'signal' AND t.enabled
                                      AND (t.config->>'pause_on_hit')::boolean
                                      AND starts_with(f.detector, t.config->>'detector_prefix')
-                                    WHERE f.state = 'open' AND f.entity_type = 'campaign' AND f.entity_id = :c"""),
+                                    WHERE f.state IN ('open', 'ongoing') AND f.entity_type = 'campaign' AND f.entity_id = :c"""),
                             {"b": bot["bot_id"], "c": cid}).scalars().all()
     lines.insert(3, "- Stop rule (Live monitoring): " + (
         f"MET — {'; '.join(hits)}. " + ("The campaign is paused; a person resumes it." if camp.get("status") == "PAUSED"

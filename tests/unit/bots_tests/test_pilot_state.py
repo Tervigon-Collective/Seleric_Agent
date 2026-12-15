@@ -71,6 +71,14 @@ async def test_block_reports_the_stop_rules_own_finding(monkeypatch):
     out = await pilot_state.block(Meta(), {"bot_id": "p", "brand_id": 20}, "act", CID, "TH-554", 3600,
                                   now=datetime(2026, 12, 12, 13, 30, tzinfo=IST))
     assert "Stop rule (Live monitoring): MET — PMF test stop rule: spend ₹526, link CTR 0.50%. The campaign is paused" in out
+    seen = []
+    rec = Conn(["hit"])
+    rec.execute = lambda stmt, params, _run=Conn.execute: (seen.append(str(stmt)), _run(rec, stmt, params))[1]
+    monkeypatch.setattr(pilot_state.store, "engine", lambda: type("E", (), {"begin": lambda self: rec})())
+    await pilot_state.block(Meta(), {"bot_id": "p", "brand_id": 20}, "act", CID, "TH-554", 3600,
+                            now=datetime(2026, 12, 12, 13, 30, tzinfo=IST))
+    stop_sql = next(q for q in seen if "monitor.findings" in q)
+    assert "'ongoing'" in stop_sql  # a finding is 'open' for one cycle only, then 'ongoing' until it resolves
 
 
 def test_changes_line_reports_only_what_the_log_shows(monkeypatch):
