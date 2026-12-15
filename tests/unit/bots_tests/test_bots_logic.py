@@ -222,3 +222,39 @@ def test_delete_is_refused_mid_run_and_a_missing_bot_is_not_found():
     with pytest.raises(KeyError):
         store.delete_bot(_Conn(deleted=0), "bot_x")
     store.delete_bot(_Conn(), "bot_1")
+
+
+def test_a_pilot_bot_only_runs_for_findings_on_its_own_campaigns(monkeypatch):
+    from seleric_swarm.services.bots import proposals
+
+    trig = {"trigger_id": "t1", "bot_id": "b1", "config": {"detector_prefix": "live.meta.custom.pmf_", "severities": ["critical"]}}
+
+    class Conn:
+        updates: list = []
+
+        def execute(self, stmt, params=None):
+            if "UPDATE" in str(stmt):
+                self.updates.append(params)
+
+            class R:
+                def mappings(self_inner):
+                    return [trig] if "kind = 'signal'" in str(stmt) else []
+            return R()
+
+    events = [{"event_id": 1, "at": datetime(2026, 12, 15, tzinfo=UTC), "finding_id": "f1", "detector": "live.meta.custom.pmf_test_ctr_stop",
+               "severity": "critical", "summary": "x", "entity_type": "campaign", "entity_id": "999"},
+              {"event_id": 2, "at": datetime(2026, 12, 15, tzinfo=UTC), "finding_id": "f2", "detector": "live.meta.custom.pmf_test_ctr_stop",
+               "severity": "critical", "summary": "y", "entity_type": "campaign", "entity_id": "120"}]
+    fired = []
+    monkeypatch.setattr(schedule, "due_cron", lambda conn, now: [])
+    monkeypatch.setattr(schedule, "new_findings", lambda conn, t, brand: events)
+    monkeypatch.setattr(schedule, "fire", lambda conn, t, b, **kw: fired.append(kw["detail"]["finding_id"]))
+    monkeypatch.setattr(schedule.store, "get_bot", lambda conn, bot_id: {"bot_id": bot_id, "brand_id": 20})
+    monkeypatch.setattr(proposals, "pilot", lambda b: {"campaigns": {"120": "TH-554"}})
+    conn = Conn()
+    schedule.tick(conn, datetime(2026, 12, 15, 10, tzinfo=UTC))
+    assert fired == ["f2"] and conn.updates[-1]["c"] == 2  # the other campaign's finding is passed over, cursor still moves
+    monkeypatch.setattr(proposals, "pilot", lambda b: {})
+    fired.clear()
+    schedule.tick(Conn(), datetime(2026, 12, 15, 10, tzinfo=UTC))
+    assert fired == ["f1", "f2"]  # a bot that pilots nothing gets every matching finding

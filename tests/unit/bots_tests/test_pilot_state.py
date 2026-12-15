@@ -57,11 +57,20 @@ async def test_block_states_status_budget_ceiling_and_stop_rule(monkeypatch):
     assert "Status: PAUSED (delivery PAUSED)" in out
     assert "Daily budget: ₹3,000; approved ceiling ₹3,600" in out and "floor ₹500" in out
     assert "next budget change allowed from 12 Dec 15:40 IST" in out
-    assert "MET — campaign already paused" in out
+    assert "Stop rule (Live monitoring): not met" in out
     assert "Today so far (campaign): spend ₹526" in out and "link CTR 0.50%" in out
     assert "Yesterday (campaign, full day): spend ₹1,720" in out and "Meta purchases 1" in out
     assert "ad set ICP Pet Parent [CAMPAIGN_PAUSED]" in out
     assert "Waiting for a person's approval: nothing" in out
+
+
+@pytest.mark.asyncio
+async def test_block_reports_the_stop_rules_own_finding(monkeypatch):
+    monkeypatch.setattr("seleric_swarm.services.live_monitor.config.meta_tenant", lambda brand: None)
+    monkeypatch.setattr(pilot_state.store, "engine", engine(["PMF test stop rule: spend ₹526, link CTR 0.50%"]))
+    out = await pilot_state.block(Meta(), {"bot_id": "p", "brand_id": 20}, "act", CID, "TH-554", 3600,
+                                  now=datetime(2026, 12, 12, 13, 30, tzinfo=IST))
+    assert "Stop rule (Live monitoring): MET — PMF test stop rule: spend ₹526, link CTR 0.50%. The campaign is paused" in out
 
 
 def test_changes_line_reports_only_what_the_log_shows(monkeypatch):

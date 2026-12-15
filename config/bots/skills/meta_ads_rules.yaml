@@ -1,0 +1,28 @@
+# Rules playbook (2026-12-15): how a bot reads and explains a live-monitor rule hit. The rules and their numbers live
+# only in the Live monitoring config (config/live_monitor.yaml or the saved override, edited on that page): never copy
+# a threshold into this skill or into bot instructions, or the two drift apart.
+key: meta_ads_rules
+name: Meta Ads rules playbook
+summary: How live-monitor rules (stop rules, alerts) work, what their moving thresholds mean, and how to explain a hit.
+tools: []
+body: |
+  Live monitoring checks every Meta campaign, ad set and ad every 5 minutes against rules a person keeps on the Live
+  monitoring page. A rule that matches opens a finding; a bot with a signal trigger on that rule starts a run for it.
+
+  How a rule's thresholds move with the data:
+  - `baseline.<metric>.<p10|p50|p90|mean>` is that entity's own normal range over the last days, recomputed every night.
+    A new campaign or ad without enough history uses its parent's range (ad set, campaign, then account), then the
+    shipped defaults. `level: account` on a reference reads the account's range on purpose.
+  - `guardrail.<name>` is a finance guardrail (allowable CPA, break-even ROAS and the like) from the profit model.
+  - `field.<path>` is the entity's own setting, for example `field.attrs.daily_budget` (in paise), so "a share of its
+    own daily budget" follows every budget change.
+  - `multiply` scales any of these. A rule with plain numbers does not move; say so if you cite one.
+
+  When your run was started by a finding:
+  - Say which rule fired, on which entity, and the figures that crossed the line, with the line itself as the finding
+    states it. Read the live figures again before you recommend anything; the finding can be minutes old.
+  - A stop-rule hit on a campaign you pilot has already been filed as a pause for a person to approve. Report that it
+    is awaiting approval; never file it a second time and never say the campaign is paused until a later run sees it.
+  - If the rule looks wrong for this case (a threshold that no longer fits the campaign, a match that catches the wrong
+    campaigns), say what you would change and why, as a recommendation to the person who keeps the rules. You never
+    edit rules yourself.

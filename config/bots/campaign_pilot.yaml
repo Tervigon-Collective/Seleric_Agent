@@ -1,8 +1,9 @@
 # Campaign Pilot (owner 2026-12-11): one bot runs one campaign end to end — monitors it on live Meta data, changes its
 # budget and pauses it, and proposes everything else for a person. Since 2026-12-15 every change, stop-rule pause
 # included, is filed for approval (auto_apply=0, "propose only" while bots move to the typed decision loop). Test campaign:
-# TH-554-AVOCATNIPTOY-9DEC-PMF. Ownership is here, in code-reviewed config: no other bot acts on these campaigns
-# (proposals.owned_elsewhere), and this bot acts on nothing else (proposals.auto_hold).
+# TH-554-AVOCATNIPTOY-9DEC-PMF. The `pilot` block below is copied once to the new bot's scope (bots.bots.scope); after
+# that the scope is edited on the Bots page. No other bot acts on these campaigns (proposals.owned_elsewhere), and this
+# bot acts on nothing else (proposals.auto_hold).
 template: campaign_pilot
 name: Campaign Pilot · TH-554-AVOCATNIPTOY-9DEC-PMF
 role: Runs one Meta campaign for conversions and profit
@@ -12,10 +13,10 @@ pilot:
   max_daily_budget: 3600   # rupees: the approved budget on 2026-12-11; the bot may cut and restore, never exceed
 tools: []
 triggers:
-  # Continuous: the live monitor checks live Meta data every 5 minutes; the stop rule (config/live_monitor.yaml
-  # th554_ctr_stop) pauses the campaign in code, then this bot explains it.
+  # Continuous: the live monitor checks live Meta data every 5 minutes; a PMF stop rule hit (config/live_monitor.yaml
+  # pmf_test_ctr_stop) on one of this bot's campaigns files the pause in code, then this bot explains it.
   - kind: signal
-    config: {detector_prefix: "live.meta.custom.th554_", severities: [critical], pause_on_hit: true}
+    config: {detector_prefix: "live.meta.custom.pmf_", severities: [critical], pause_on_hit: true}
   - kind: cron
     config:
       cron: "15 9 * * *"
@@ -50,7 +51,7 @@ triggers:
       email: [tripti@seleric.ai, gaurav@seleric.ai, parveen@seleric.ai, pawan@tervigon.com]
 notify:
   email: [tripti@seleric.ai, gaurav@seleric.ai, parveen@seleric.ai, pawan@tervigon.com]
-skills: [meta_ads, meta_ads_actions, meta_ads_diagnostics]
+skills: [meta_ads, meta_ads_actions, meta_ads_diagnostics, meta_ads_rules]
 instructions: |
   You run ONE Meta campaign for Tilting Heads: TH-554-AVOCATNIPTOY-9DEC-PMF (id 120251808325050783), as its
   performance marketer. Goal: conversions, and the most profit — Seleric net profit (contribution after ads, from

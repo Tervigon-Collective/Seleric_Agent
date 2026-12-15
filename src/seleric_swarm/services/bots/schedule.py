@@ -100,10 +100,15 @@ def tick(conn: Connection, now: datetime | None = None) -> dict[str, int]:
     signals = conn.execute(text("""SELECT t.* FROM bots.triggers t JOIN bots.bots b ON b.bot_id = t.bot_id
                                    WHERE t.kind = 'signal' AND t.enabled AND b.enabled
                                    FOR UPDATE OF t SKIP LOCKED""")).mappings()
+    from seleric_swarm.services.bots.proposals import pilot
+
     for trig in [dict(r) for r in signals]:
         b = bot(trig["bot_id"])
         events = new_findings(conn, trig, int(b["brand_id"]))
+        scope = {str(k) for k in (pilot(b).get("campaigns") or {})}
         for ev in events:
+            if scope and ev["entity_type"] == "campaign" and str(ev["entity_id"]) not in scope:
+                continue  # a bot that pilots campaigns answers only for its own; a shared rule may cover more
             fire(conn, trig, b, kind="signal",
                   reason=f"{ev['severity']} finding {ev['finding_id']} ({ev['detector']}): {ev['summary']}",
                   dedupe_key=f"signal:{trig['trigger_id']}:{ev['event_id']}",  # a re-opened finding is a new event

@@ -57,6 +57,48 @@ def test_custom_rule_runs_with_refs():
     assert ev.findings[0].entity.id == AD
 
 
+def test_custom_rule_threshold_follows_the_entitys_own_budget():
+    import pytest
+
+    base = _only(cfg())
+    rule = {"id": "pmf_stop", "title": "PMF test: 15% of its budget spent", "platform": "meta", "level": "campaign",
+            "conditions": [{"field": "name", "op": "contains", "value": "-PMF"},
+                           {"field": "metrics.today.spend", "op": "gte",
+                            "value": {"ref": "field.attrs.daily_budget", "multiply": 0.0015}}]}  # paise -> 15% in rupees
+    config = C.validate({**base.model_dump(mode="json"), "custom_rules": [rule]})
+
+    def hits(budget, spend, name="TH-9-TOY-1DEC-PMF"):
+        snap = world(campaign={"name": name, "attrs": {"daily_budget": budget}}, metrics={"campaign": {"today": m(spend=spend)}})
+        return [f.rule_id for f in evaluate(ctx(snap, config=config), config, config.tenants[0], {"5m"}).findings]
+
+    assert hits(300000, 450) == ["custom.pmf_stop"]  # ₹3,000 budget: 15% is ₹450
+    assert hits(300000, 449) == [] and hits(600000, 450) == []  # a bigger budget moves the line
+    assert hits(300000, 450, name="TH-9-TOY-1DEC") == []  # not a PMF test campaign
+    bad = {**rule, "conditions": [{"field": "metrics.today.spend", "op": "gt", "value": {"ref": "field.name"}}]}
+    with pytest.raises(Exception, match="field.<a number field"):
+        C.validate({**base.model_dump(mode="json"), "custom_rules": [bad]})
+
+
+def test_baseline_reference_can_read_an_ancestors_band():
+    from seleric_swarm.services.live_monitor.core import conditions as K
+
+    base = _only(cfg())
+    rule = {"id": "low_ctr", "title": "CTR under the account's norm", "platform": "meta", "level": "campaign",
+            "conditions": [{"field": "metrics.today.ctr_link", "op": "lt",
+                            "value": {"ref": "baseline.ctr_link.p50", "level": "account", "multiply": 1.05}}]}
+    config = C.validate({**base.model_dump(mode="json"), "custom_rules": [rule]})
+    snap = world(metrics={"campaign": {"today": m(spend=100)}})
+    c = ctx(snap, config=config)
+    camp = snap.get(CAMPAIGN)
+    acct = c.band(snap.account(), "ctr_link")
+    got = K.resolve_value(config.custom_rules[0].conditions[0]["value"], camp, c)
+    assert acct is not None and got == acct.p50 * 1.05
+    import pytest
+    bad = {**rule, "conditions": [{"field": "metrics.today.spend", "op": "gt", "value": {"ref": "guardrail.allowable_cpa", "level": "account"}}]}
+    with pytest.raises(Exception, match="level applies"):
+        C.validate({**base.model_dump(mode="json"), "custom_rules": [bad]})
+
+
 def test_due_cadences():
     assert due_cadences({}, NOW) == {"5m", "1h", "daily"}
     recent = {"1h": (NOW - timedelta(minutes=20)).isoformat(), "daily": NOW.isoformat()}

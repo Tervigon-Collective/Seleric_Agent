@@ -70,20 +70,23 @@ stats:
 
 rules: {}
 custom_rules:
-  # Campaign Pilot stop rule (owner 2026-12-11): once TH-554-AVOCATNIPTOY-9DEC-PMF has spent ₹500 today and its link CTR
-  # is under 2%, the pilot bot pauses the whole campaign in code (signal trigger pause_on_hit). A person resumes it.
-  - id: th554_ctr_stop
-    title: "TH-554 stop rule: ₹500 spent today and link CTR under 2%"
+  # Stop rule for PMF test campaigns (owner 2026-12-11 for TH-554; generalised 2026-12-15 so no rule names a campaign).
+  # Fires once a campaign whose name contains "-PMF" has spent 14% of its own daily budget today (about ₹500 at
+  # TH-554's ₹3,600) with link CTR under 1.05x the account's median link CTR (about 2% on the 2026-12-14 median of 1.89%;
+  # recomputed nightly, so the line moves with the account). The pilot bot of that campaign files a pause for approval.
+  # Needs a campaign-level daily budget (CBO): with budgets on ad sets the spend condition never holds.
+  - id: pmf_test_ctr_stop
+    title: "PMF test stop rule: 14% of its daily budget spent and link CTR under the account norm"
     platform: meta
     level: campaign
     match: all
     severity: critical
     conditions:
-      - {field: name, op: eq, value: TH-554-AVOCATNIPTOY-9DEC-PMF}
-      - {field: metrics.today.spend, op: gte, value: 500}
-      - {field: metrics.today.ctr_link, op: lt, value: 2}
+      - {field: name, op: contains, value: "-PMF"}
+      - {field: metrics.today.spend, op: gte, value: {ref: field.attrs.daily_budget, multiply: 0.0014}}
+      - {field: metrics.today.ctr_link, op: lt, value: {ref: baseline.ctr_link.p50, level: account, multiply: 1.05}}
     actions: [open_agent]
-    explain_hint: "Approved stop threshold for the Campaign Pilot test; the pilot bot pauses the campaign."
+    explain_hint: "PMF test stop rule: spend has started and link CTR is under the account's normal; the pilot bot files a pause for approval."
 
 notify:
   quiet_hours: {start: "23:00", end: "08:00"}

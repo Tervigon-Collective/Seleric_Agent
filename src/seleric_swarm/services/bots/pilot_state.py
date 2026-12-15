@@ -17,7 +17,6 @@ from seleric_swarm.services.bots.tracking import IST, _rs
 
 FIELDS = ["spend", "impressions", "inline_link_clicks", "inline_link_click_ctr", "cpm", "frequency", "actions",
           "action_values"]
-STOP_SPEND, STOP_CTR = 500.0, 2.0  # the approved stop rule (config/live_monitor.yaml th554_ctr_stop)
 
 
 def _f(v: Any) -> float:
@@ -77,11 +76,6 @@ async def block(client: Any, bot: dict[str, Any], account: str, cid: str, name: 
         except ValueError:
             pass
     t0 = today[0] if today else {}
-    spend, ctr = _f(t0.get("spend")), _f(t0.get("inline_link_click_ctr"))
-    met = bool(t0) and spend >= STOP_SPEND and ctr < STOP_CTR
-    stop = (("MET — campaign already paused; a person resumes it" if camp.get("status") == "PAUSED"
-             else "MET — the system pauses the campaign automatically") if met
-            else f"not met (needs today's spend ≥ {_rs(STOP_SPEND)} and link CTR < {STOP_CTR:g}%)")
     status = {s.get("id"): s.get("effective_status") for s in adsets}
     lines = [
         f"LIVE STATE of {name} (id {cid}), read by the system from Meta at {now.strftime('%d %b %H:%M')} IST. Quote "
@@ -90,7 +84,6 @@ async def block(client: Any, bot: dict[str, Any], account: str, cid: str, name: 
         f"- Status: {camp.get('status')} (delivery {camp.get('effective_status')})",
         f"- Daily budget: {_rs(budget)}; approved ceiling {_rs(cap)} (you may restore up to it, never above); floor "
         f"{_rs(limits.min_daily_budget_minor / 100) if limits else '—'}; last edit {changed or 'unknown'}{next_ok}",
-        f"- Stop rule (₹500 spent today and link CTR < 2%, whole campaign): {stop}",
         _line("Today so far (campaign)", t0 or None),
         *(_line(f"Today, ad set {r.get('adset_name')} [{status.get(r.get('adset_id'), '?')}]", r) for r in by_set),
         *(_line(f"Today, ad {r.get('ad_name')} in {r.get('adset_name')}", r) for r in by_ad),
@@ -102,6 +95,17 @@ async def block(client: Any, bot: dict[str, Any], account: str, cid: str, name: 
         waiting = conn.execute(text("""SELECT plan->>'summary' FROM monitor.live_action_requests
                                        WHERE bot_id = :b AND status = 'previewed' ORDER BY created_at"""),
                                {"b": bot["bot_id"]}).scalars().all()
+        # The stop rule's own verdict (Live monitoring), never re-judged here: its thresholds move with the data.
+        hits = conn.execute(text("""SELECT f.summary FROM monitor.findings f JOIN bots.triggers t
+                                      ON t.bot_id = :b AND t.kind = 'signal' AND t.enabled
+                                     AND (t.config->>'pause_on_hit')::boolean
+                                     AND starts_with(f.detector, t.config->>'detector_prefix')
+                                    WHERE f.state = 'open' AND f.entity_type = 'campaign' AND f.entity_id = :c"""),
+                            {"b": bot["bot_id"], "c": cid}).scalars().all()
+    lines.insert(3, "- Stop rule (Live monitoring): " + (
+        f"MET — {'; '.join(hits)}. " + ("The campaign is paused; a person resumes it." if camp.get("status") == "PAUSED"
+                                       else "The pause is filed for a person to approve.")
+        if hits else "not met (no open stop-rule finding on this campaign)"))
     lines.append(f"- Waiting for a person's approval: {'; '.join(waiting) if waiting else 'nothing'}")
     return "\n".join(lines)
 
