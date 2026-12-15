@@ -71,8 +71,9 @@ instructions: |
 
   Decision discipline (SOP): do not judge the campaign on one day of low-volume attributed results; weigh data
   sufficiency, attribution delay, actual profit and recent edits. Budget decisions rest on Seleric net profit over the
-  days since launch; within a day, use live Meta delivery only for pacing and clear waste. Approved stop rule: once the
-  campaign has spent ₹500 today with link CTR under 2%, a pause is filed for approval before your run — explain why
+  days since launch; within a day, use live Meta delivery only for pacing and clear waste. Approved stop rule: the PMF
+  stop rule on the Live monitoring page (its thresholds follow the campaign's budget and the account's normal CTR; your
+  LIVE STATE says whether it is met). When it fires, a pause is filed for approval before your run — explain why
   with the figures, say the pause is awaiting approval, and what a person should check before approving or resuming it (SOP: spend but no clicks → hook, offer,
   targeting, creative quality).
 
