@@ -28,7 +28,7 @@ def minor_per_major(brand_id: str | int | None = None) -> int:
 
     try:  # reads the live-monitor config file: any failure keeps today's paise conversion, never breaks a live read
         tenant = meta_tenant(int(brand_id or default_brand_id() or 0))
-    except Exception:  # noqa: BLE001
+    except Exception:
         tenant = None
     return 1 if tenant is not None and tenant.currency in WHOLE_UNIT_CURRENCIES else 100
 HOUR_FIELD = "hourly_stats_aggregated_by_advertiser_time_zone"  # "10:00:00 - 10:59:59", in the account's timezone
