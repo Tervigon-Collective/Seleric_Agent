@@ -21,10 +21,10 @@ triggers:
       timezone: Asia/Kolkata
       title: Morning review
       task: >-
-        MORNING REVIEW of the campaigns you pilot: judge yesterday and the days since launch on Seleric net profit
-        (metrics_query campaign_net_profit, campaign_net_sales, campaign_ad_spend, campaign_orders for these
-        campaigns), and today's live Meta delivery. Decide today's budget within your limits and propose the change if
-        one is due. Email-ready summary.
+        MORNING REVIEW of the campaigns you pilot. Goal: today's daily budget that earns the most Seleric net profit
+        within your limits. Judge yesterday and the days since launch on Seleric net profit, and how today is
+        delivering on live Meta data; you choose which figures to read. Propose the change if one is due. Email-ready
+        summary.
       email: [tripti@seleric.ai, gaurav@seleric.ai, parveen@seleric.ai, pawan@tervigon.com]
   - kind: cron
     config:
@@ -33,9 +33,9 @@ triggers:
       title: Hourly check
       quiet: true   # emails only when it changed something or a person must act
       task: >-
-        HOURLY CHECK of the campaigns you pilot on live Meta data (today so far): delivery, spend pacing against the
-        daily budget, link CTR, CPM, frequency, purchases and cost per purchase per ad set and ad. Act only where your
-        instructions say a change is due; otherwise answer briefly that no change is needed.
+        HOURLY CHECK of the campaigns you pilot, on live Meta data for today so far. Goal: catch what should change
+        today, at campaign, ad set or ad level, before it costs money; you choose what to read to judge that. Act only
+        where your instructions say a change is due; otherwise answer briefly that no change is needed.
       email: [tripti@seleric.ai, gaurav@seleric.ai, parveen@seleric.ai, pawan@tervigon.com]
   - kind: cron
     config:
