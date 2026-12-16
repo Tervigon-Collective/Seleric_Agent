@@ -19,7 +19,7 @@ from seleric_swarm.services.bots import plan, store
 
 IST = ZoneInfo("Asia/Kolkata")
 TTL_S = 3600
-DEFAULT_BRAND = "20"
+DEFAULT_BRAND = "20"  # last resort when the workspace names no brand (config/scope.yaml default_brand_id)
 _log = logging.getLogger("seleric.bots.day_forecast")
 
 
@@ -222,7 +222,7 @@ async def compute(runtime: Any, brand_id: str, day: date) -> dict[str, Any]:
 
 async def get_or_refresh(
     runtime: Any,
-    brand_id: str = DEFAULT_BRAND,
+    brand_id: str | None = None,
     day: date | None = None,
     *,
     force: bool = False,
@@ -230,7 +230,11 @@ async def get_or_refresh(
 ) -> dict[str, Any]:
     """Return today's public forecast; refresh via tools when missing or older than ``ttl_s``."""
     day = day or today_ist()
-    brand_id = str(brand_id or DEFAULT_BRAND)
+    if not brand_id:
+        from seleric_swarm.exploration.space import default_brand_id
+
+        brand_id = default_brand_id() or DEFAULT_BRAND
+    brand_id = str(brand_id)
     with store.engine().begin() as conn:
         row = load(conn, brand_id, day)
         if not force and is_fresh(row, ttl_s=ttl_s):

@@ -15,8 +15,21 @@ from typing import Any
 
 # Meta reports these in the account currency's minor unit (paise for INR); spend and insights are major units.
 # Verified 2026-11-21 on brand 20: as paise, campaign-day spend sits at p50 0.35x / p90 1.06x of daily_budget.
-# shortcut: assumes 100 minor units per major (INR, brand 20 only per B12); read account currency when multi-brand.
 MINOR_UNIT_FIELDS = frozenset({"daily_budget", "lifetime_budget", "budget_remaining", "spend_cap"})
+# Currencies Meta keeps without a minor unit ("offset 1" in Meta's currency table); every other one is 100.
+WHOLE_UNIT_CURRENCIES = frozenset({"CLP", "COP", "CRC", "HUF", "ISK", "IDR", "JPY", "KRW", "PYG", "TWD", "VND"})
+
+
+def minor_per_major(brand_id: str | int | None = None) -> int:
+    """Minor units per currency unit for the brand's Meta account (tenant ``currency``; INR when none is set)."""
+    from seleric_swarm.exploration.space import default_brand_id
+    from seleric_swarm.services.live_monitor.config import meta_tenant
+
+    try:
+        tenant = meta_tenant(int(brand_id or default_brand_id() or 0))
+    except (TypeError, ValueError):
+        tenant = None
+    return 1 if tenant is not None and tenant.currency in WHOLE_UNIT_CURRENCIES else 100
 HOUR_FIELD = "hourly_stats_aggregated_by_advertiser_time_zone"  # "10:00:00 - 10:59:59", in the account's timezone
 
 
@@ -61,10 +74,11 @@ def as_query_result(tool: str, args: dict[str, Any], payload: Any, today: date) 
     measures = [k for k in keys if not _is_id(k) and k != HOUR_FIELD
                 and all(_num(r[k]) is not None for r in rows if r.get(k) not in (None, ""))
                 and any(r.get(k) not in (None, "") for r in rows)]
+    per = minor_per_major((args or {}).get("brand_id")) if any(m in MINOR_UNIT_FIELDS for m in measures) else 100
     for r in rows:
         for m in measures:
             value = _num(r.get(m)) if r.get(m) not in (None, "") else None
-            r[m] = value / 100 if value is not None and m in MINOR_UNIT_FIELDS else value
+            r[m] = value / per if value is not None and m in MINOR_UNIT_FIELDS else value
         if time_col == "date.hour":
             r[time_col] = f"{r.get('date_start')}T{str(r.get(HOUR_FIELD) or '')[:8]}"
         elif time_col:

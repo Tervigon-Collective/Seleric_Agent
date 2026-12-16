@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy import Connection, text
 
-from seleric_swarm.agent.live_rows import MINOR_UNIT_FIELDS
+from seleric_swarm.agent.live_rows import MINOR_UNIT_FIELDS, minor_per_major
 from seleric_swarm.services.bots import store
 from seleric_swarm.services.bots.cron import next_cron
 
@@ -153,11 +153,11 @@ def _row_key(row: dict[str, Any]) -> str:
     return ",".join(ids) or json.dumps(row, sort_keys=True, default=str)
 
 
-def _value(field: str, value: Any) -> Any:
-    """Budgets in rupees, as the bot reads them (live_rows), so a change reads '3000.0 -> 2500.0' not paise."""
+def _value(field: str, value: Any, per: int = 100) -> Any:
+    """Budgets in currency units, as the bot reads them (live_rows), so a change reads '3000.0 -> 2500.0' not paise."""
     if field in MINOR_UNIT_FIELDS and value not in (None, ""):
         try:
-            return float(value) / 100
+            return float(value) / per
         except (TypeError, ValueError):
             return value
     return value
@@ -174,9 +174,11 @@ def project(payload: Any, fields: list[str]) -> dict[str, dict[str, Any]] | None
     if not isinstance(payload, dict) or payload.get("success") is not True or not isinstance(payload.get("data"), list):
         return None
     out: dict[str, dict[str, Any]] = {}
+    # shortcut: the workspace brand's currency (project has no brand); pass the brand when bots span currencies.
+    per = minor_per_major() if MINOR_UNIT_FIELDS & set(fields) else 100
     for row in payload["data"]:
         if isinstance(row, dict):
-            out[_row_key(row)] = {f: _value(f, row.get(f)) for f in fields}
+            out[_row_key(row)] = {f: _value(f, row.get(f), per) for f in fields}
     return out
 
 

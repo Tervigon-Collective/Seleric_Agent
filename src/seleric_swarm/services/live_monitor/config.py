@@ -97,6 +97,7 @@ class Tenant(_Strict):
     brand_id: int = Field(ge=1)
     platform: str
     account_id: str = Field(pattern=r"^[A-Za-z0-9_\-]{3,40}$")
+    currency: str = Field(default="INR", pattern=r"^[A-Z]{3}$")  # the ad account's currency (budgets in its minor unit)
     timezone: str = "Asia/Kolkata"
     enabled: bool = True
     structure_cache_ttl_min: int = Field(default=30, ge=1, le=240)

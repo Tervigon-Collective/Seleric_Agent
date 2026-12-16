@@ -272,3 +272,17 @@ def test_trigger_reads_get_the_bots_brand_and_account_from_the_runtime(monkeypat
         for tr in tpl.get("triggers") or []:
             for spec in [tr["config"], *(tr["config"].get("snapshot") or [])]:
                 assert not {"brand_id", "account_id"} & set(spec.get("args") or {}), tpl["template"]
+
+
+def test_budgets_convert_by_the_accounts_currency(monkeypatch):
+    from seleric_swarm.agent import live_rows
+
+    tenants = {20: type("T", (), {"currency": "INR"})(), 7: type("T", (), {"currency": "JPY"})()}
+    monkeypatch.setattr("seleric_swarm.services.live_monitor.config.meta_tenant", lambda brand: tenants.get(brand))
+    assert live_rows.minor_per_major(20) == 100 and live_rows.minor_per_major(7) == 1
+    assert live_rows.minor_per_major(99) == 100  # no tenant: INR-style default
+    env = {"success": True, "data": [{"id": "1", "daily_budget": "300000"}]}
+    got = live_rows.as_query_result("meta_campaigns_list", {"brand_id": "7"}, env, __import__("datetime").date(2026, 12, 16))
+    assert got["rows"][0]["daily_budget"] == 300000.0
+    got = live_rows.as_query_result("meta_campaigns_list", {"brand_id": "20"}, env, __import__("datetime").date(2026, 12, 16))
+    assert got["rows"][0]["daily_budget"] == 3000.0
