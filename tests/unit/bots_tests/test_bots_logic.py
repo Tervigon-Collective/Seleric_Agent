@@ -286,3 +286,13 @@ def test_budgets_convert_by_the_accounts_currency(monkeypatch):
     assert got["rows"][0]["daily_budget"] == 300000.0
     got = live_rows.as_query_result("meta_campaigns_list", {"brand_id": "20"}, env, __import__("datetime").date(2026, 12, 16))
     assert got["rows"][0]["daily_budget"] == 3000.0
+
+
+def test_a_broken_monitor_config_keeps_the_paise_conversion(monkeypatch):
+    from seleric_swarm.agent import live_rows
+
+    def boom(brand):
+        raise OSError("config unreadable")
+
+    monkeypatch.setattr("seleric_swarm.services.live_monitor.config.meta_tenant", boom)
+    assert live_rows.minor_per_major(20) == 100

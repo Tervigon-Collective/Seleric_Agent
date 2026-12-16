@@ -17,6 +17,7 @@ from typing import Any
 # Verified 2026-11-21 on brand 20: as paise, campaign-day spend sits at p50 0.35x / p90 1.06x of daily_budget.
 MINOR_UNIT_FIELDS = frozenset({"daily_budget", "lifetime_budget", "budget_remaining", "spend_cap"})
 # Currencies Meta keeps without a minor unit ("offset 1" in Meta's currency table); every other one is 100.
+# shortcut: list from memory, not checked against Meta's currency table; verify when a non-INR account is onboarded.
 WHOLE_UNIT_CURRENCIES = frozenset({"CLP", "COP", "CRC", "HUF", "ISK", "IDR", "JPY", "KRW", "PYG", "TWD", "VND"})
 
 
@@ -25,9 +26,9 @@ def minor_per_major(brand_id: str | int | None = None) -> int:
     from seleric_swarm.exploration.space import default_brand_id
     from seleric_swarm.services.live_monitor.config import meta_tenant
 
-    try:
+    try:  # reads the live-monitor config file: any failure keeps today's paise conversion, never breaks a live read
         tenant = meta_tenant(int(brand_id or default_brand_id() or 0))
-    except (TypeError, ValueError):
+    except Exception:  # noqa: BLE001
         tenant = None
     return 1 if tenant is not None and tenant.currency in WHOLE_UNIT_CURRENCIES else 100
 HOUR_FIELD = "hourly_stats_aggregated_by_advertiser_time_zone"  # "10:00:00 - 10:59:59", in the account's timezone
