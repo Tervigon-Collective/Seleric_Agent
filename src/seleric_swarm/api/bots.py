@@ -95,6 +95,7 @@ class CreateBot(BaseModel):
     name: str | None = Field(default=None, max_length=80)
     role: str | None = Field(default=None, max_length=120)
     instructions: str | None = Field(default=None, max_length=20000)
+    scope: dict[str, Any] | None = None  # Campaign Pilot: {campaigns: {id: name}, max_daily_budget}; store validates
 
 
 class UpdateBot(BaseModel):
@@ -340,7 +341,7 @@ def create_bot(body: CreateBot, who: Principal = Depends(request_principal)) -> 
     try:
         with store.engine().begin() as conn:
             return store.create_bot(conn, template=body.template, name=body.name, role=body.role,
-                                    instructions=body.instructions, actor=who.user_id)
+                                    instructions=body.instructions, scope=body.scope, actor=who.user_id)
     except (store.BotError, KeyError) as exc:
         raise _bad(exc) from exc
 
