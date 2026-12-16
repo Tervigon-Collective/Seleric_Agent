@@ -200,10 +200,9 @@ def describe(name: str, change: str, m: dict[str, Any], hours: str, decision: di
            f"{_pct(a['spend'], y['spend'])} | {int(a['clicks'])} | {cpc} | {orders} | "
            f"{'pending' if no_orders else _rs(a['sales'])} |")
     said = ["orders: " + (no_orders or poisson_read(a["orders"], w["orders"]))]
-    cur, prop = (decision or {}).get("current"), (decision or {}).get("proposed")
-    if change == "none" and cur and prop is not None and float(prop) < float(cur):
-        said.append(f"change not made: about {_rs(a['spend'] * (1 - float(prop) / float(cur)))} spent that it would "
-                    "have saved")
+    cur, prop = _amount((decision or {}).get("current")), _amount((decision or {}).get("proposed"))
+    if change == "none" and cur and prop is not None and prop < cur:
+        said.append(f"change not made: about {_rs(a['spend'] * (1 - prop / cur))} spent that it would have saved")
     return row, f"**{name}**: " + "; ".join(said) + "."
 
 
@@ -218,6 +217,14 @@ HOW = ("**How to read:** Meta campaigns only. Hours are IST, from the last brief
 
 def _hour_key(stamp: str) -> tuple[str, int]:
     return stamp[:10], int(stamp[11:13])
+
+
+def _amount(v: Any) -> float | None:
+    """A budget in rupees, or None for a status value (a pause proposes "PAUSED") or nothing."""
+    try:
+        return None if v is None else float(v)
+    except (TypeError, ValueError):
+        return None
 
 
 def _f(v: Any) -> float:
@@ -496,9 +503,9 @@ def decisions(prev: dict[str, Any] | None, live: dict[str, Any]) -> str:
 
     for d in rep.get("proposals") or []:
         entity = str(d.get("entity") or "")
-        action, cur, prop = _action(d), d.get("current"), d.get("proposed")
-        rec = action + (f" {_rs(_f(cur))}→{_rs(_f(prop))}" if cur is not None and prop is not None else
-                        f" to {_rs(_f(prop))}" if prop is not None else "")
+        action, cur, prop = _action(d), _amount(d.get("current")), _amount(d.get("proposed"))
+        rec = action + (f" {_rs(cur)}→{_rs(prop)}" if cur is not None and prop is not None else
+                        f" to {_rs(prop)}" if prop is not None else "")
         if _norm(entity).startswith("account"):
             status, live_change = _account_status(action)
             key = None

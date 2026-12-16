@@ -296,3 +296,15 @@ def test_a_broken_monitor_config_keeps_the_paise_conversion(monkeypatch):
 
     monkeypatch.setattr("seleric_swarm.services.live_monitor.config.meta_tenant", boom)
     assert live_rows.minor_per_major(20) == 100
+
+
+def test_a_pause_decision_is_tracked_without_reading_paused_as_a_budget():
+    from seleric_swarm.services.bots import tracking
+
+    zero = {"spend": 0.0, "clicks": 0.0, "orders": 0.0, "sales": 0.0}
+    m = {"now": {**zero, "spend": 900.0, "clicks": 30.0}, "yesterday": zero, "avg7": zero, "before": None}
+    pause = {"action": "pause", "field": "status", "current": 3000.0, "proposed": "PAUSED"}
+    row, said = tracking.describe("TH-149", "none", m, "10:00–11:59", pause)
+    assert "TH-149" in row and "₹0" not in said
+    cut = {"action": "reduce", "current": 3000.0, "proposed": 2400.0}
+    assert "change not made" in tracking.describe("TH-149", "none", m, "10:00–11:59", cut)[1]
