@@ -47,7 +47,8 @@ def test_scope_lives_on_the_bot_row_and_new_pilots_copy_the_template():
     p = proposals.pilot(PILOT)
     assert p["campaigns"] == {CID: "TH-554-AVOCATNIPTOY-9DEC-PMF"} and p["max_daily_budget"] == 3600
     assert proposals.pilot(CE) == {}
-    assert store.check_scope(store.templates()["campaign_pilot"]["pilot"]) == PILOT["scope"]  # what create_bot stores
+    tpl = store.templates()["campaign_pilot"]
+    assert tpl["pilot"] == {} and not any(x in str(tpl) for x in (CID, "TH-554"))  # generic: scope comes at create
     assert store.check_scope({}) == {} and store.check_scope(None) == {}
     for bad in ({"campaigns": {}}, {"campaigns": {"abc": "x"}, "max_daily_budget": 100},
                 {"campaigns": {CID: "x"}, "max_daily_budget": 0}, {"campaigns": {CID: "x"}, "max_daily_budget": 100, "x": 1}):

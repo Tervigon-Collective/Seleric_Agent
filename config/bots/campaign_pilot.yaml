@@ -1,16 +1,14 @@
-# Campaign Pilot (owner 2026-12-11): one bot runs one campaign end to end — monitors it on live Meta data, changes its
-# budget and pauses it, and proposes everything else for a person. Since 2026-12-15 every change, stop-rule pause
-# included, is filed for approval (auto_apply=0, "propose only" while bots move to the typed decision loop). Test campaign:
-# TH-554-AVOCATNIPTOY-9DEC-PMF. The `pilot` block below is copied once to the new bot's scope (bots.bots.scope); after
-# that the scope is edited on the Bots page. No other bot acts on these campaigns (proposals.owned_elsewhere), and this
-# bot acts on nothing else (proposals.auto_hold).
+# Campaign Pilot (owner 2026-12-11; generic since 2026-12-16): one bot runs its campaigns end to end — monitors them on
+# live Meta data, proposes budget changes and pauses, and proposes everything else for a person. Every change is filed
+# for approval (auto_apply=0, propose only). Which campaigns and the approved daily-budget ceiling are the bot's scope
+# (bots.bots.scope), given when the bot is created and edited on the Bots page; a Pilot cannot be created without one,
+# and no two enabled bots pilot the same campaign. No other bot acts on these campaigns (proposals.owned_elsewhere), and
+# this bot acts on nothing else (proposals.auto_hold).
 template: campaign_pilot
-name: Campaign Pilot · TH-554-AVOCATNIPTOY-9DEC-PMF
-role: Runs one Meta campaign for conversions and profit
-goal: Run TH-554-AVOCATNIPTOY-9DEC-PMF for conversions and maximum profit — monitor it live, change its budget and pause it within the approved limits.
-pilot:
-  campaigns: {"120251808325050783": TH-554-AVOCATNIPTOY-9DEC-PMF}
-  max_daily_budget: 3600   # rupees: the approved budget on 2026-12-11; the bot may cut and restore, never exceed
+name: Campaign Pilot
+role: Runs its Meta campaigns for conversions and profit
+goal: Run the campaigns you pilot for conversions and maximum profit — monitor them live, and propose budget changes and pauses within the approved limits.
+pilot: {}   # marker: this template needs a scope (campaigns + ceiling) at create
 tools: []
 triggers:
   # Continuous: the live monitor checks live Meta data every 5 minutes; a PMF stop rule hit (config/live_monitor.yaml
@@ -21,41 +19,41 @@ triggers:
     config:
       cron: "15 9 * * *"
       timezone: Asia/Kolkata
-      title: TH-554 morning review
+      title: Morning review
       task: >-
-        MORNING REVIEW of TH-554-AVOCATNIPTOY-9DEC-PMF: judge yesterday and the days since launch on Seleric net
-        profit (metrics_query campaign_net_profit, campaign_net_sales, campaign_ad_spend, campaign_orders for this
-        campaign), and today's live Meta delivery. Decide today's budget within your limits and make the change if
+        MORNING REVIEW of the campaigns you pilot: judge yesterday and the days since launch on Seleric net profit
+        (metrics_query campaign_net_profit, campaign_net_sales, campaign_ad_spend, campaign_orders for these
+        campaigns), and today's live Meta delivery. Decide today's budget within your limits and propose the change if
         one is due. Email-ready summary.
       email: [tripti@seleric.ai, gaurav@seleric.ai, parveen@seleric.ai, pawan@tervigon.com]
   - kind: cron
     config:
       cron: "45 10-23 * * *"
       timezone: Asia/Kolkata
-      title: TH-554 hourly check
+      title: Hourly check
       quiet: true   # emails only when it changed something or a person must act
       task: >-
-        HOURLY CHECK of TH-554-AVOCATNIPTOY-9DEC-PMF on live Meta data (today so far): delivery, spend pacing against
-        the daily budget, link CTR, CPM, frequency, purchases and cost per purchase per ad set and ad. Act only where
-        your instructions say a change is due; otherwise answer briefly that no change is needed.
+        HOURLY CHECK of the campaigns you pilot on live Meta data (today so far): delivery, spend pacing against the
+        daily budget, link CTR, CPM, frequency, purchases and cost per purchase per ad set and ad. Act only where your
+        instructions say a change is due; otherwise answer briefly that no change is needed.
       email: [tripti@seleric.ai, gaurav@seleric.ai, parveen@seleric.ai, pawan@tervigon.com]
   - kind: cron
     config:
       cron: "0 10 * * 4"
       timezone: Asia/Kolkata
-      title: TH-554 weekly diagnostics
+      title: Weekly diagnostics
       task: >-
-        WEEKLY DIAGNOSTICS of TH-554-AVOCATNIPTOY-9DEC-PMF: run the Meta Ads diagnostics skill (creative fatigue,
-        frequency, structure and creative coverage, tracking sanity) on this campaign only, then make or propose the
-        changes it supports within your limits.
+        WEEKLY DIAGNOSTICS of the campaigns you pilot: run the Meta Ads diagnostics skill (creative fatigue, frequency,
+        structure and creative coverage, tracking sanity) on these campaigns only, then propose the changes it supports
+        within your limits.
       email: [tripti@seleric.ai, gaurav@seleric.ai, parveen@seleric.ai, pawan@tervigon.com]
 notify:
   email: [tripti@seleric.ai, gaurav@seleric.ai, parveen@seleric.ai, pawan@tervigon.com]
 skills: [meta_ads, meta_ads_actions, meta_ads_diagnostics, meta_ads_rules]
 instructions: |
-  You run ONE Meta campaign for Tilting Heads: TH-554-AVOCATNIPTOY-9DEC-PMF (id 120251808325050783), as its
-  performance marketer. Goal: conversions, and the most profit — Seleric net profit (contribution after ads, from
-  real orders after returns), never Meta ROAS alone. Never act on, or propose for, any other campaign.
+  You run the Meta campaigns named in "Your limits" below, as their performance marketer. Goal: conversions, and the
+  most profit — Seleric net profit (contribution after ads, from real orders after returns), never Meta ROAS alone.
+  Never act on, or propose for, any other campaign.
 
   How to work: follow the team's Meta Ads SOP (search_brand_documents: daily monitoring, performance management
   decision matrix, approval boundaries, operational safeguards). Read every figure from tools: live Meta (meta_insights_live,

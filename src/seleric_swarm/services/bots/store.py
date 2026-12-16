@@ -177,6 +177,16 @@ def check_scope(scope: Any) -> dict[str, Any]:
     return {"campaigns": out, "max_daily_budget": cap}
 
 
+def _scope_is_free(conn: Connection, scope: dict[str, Any], brand_id: int, bot_id: str | None) -> None:
+    """No two enabled bots of a brand pilot the same campaign: each would refuse the other's changes."""
+    for cid in (scope or {}).get("campaigns") or {}:
+        other = conn.execute(text("""SELECT name FROM bots.bots WHERE brand_id = :brand AND enabled
+                                     AND bot_id IS DISTINCT FROM :b AND scope->'campaigns' ? :c"""),
+                             {"brand": brand_id, "b": bot_id, "c": str(cid)}).scalar()
+        if other:
+            raise BotError(f"campaign {cid} is already piloted by {other}")
+
+
 def check_notify(notify: dict[str, Any]) -> dict[str, Any]:
     """B19: who gets this bot's emails. Each entry is a contact name, group or address; it must resolve in the email
     contacts (allowed domains) when mail is set up. Without mail the list is kept as typed and nothing is sent."""
@@ -229,10 +239,15 @@ def run_tools(bot: dict[str, Any]) -> list[str]:
 
 
 def create_bot(conn: Connection, *, template: str, actor: str, name: str | None = None,
-               role: str | None = None, instructions: str | None = None, brand_id: int = 20) -> dict[str, Any]:
+               role: str | None = None, instructions: str | None = None, brand_id: int = 20,
+               scope: dict[str, Any] | None = None) -> dict[str, Any]:
     tpl = templates().get(template)
     if tpl is None:
         raise BotError(f"unknown template {template!r}")
+    scope = check_scope(scope if scope is not None else tpl.get("pilot") or {})
+    if "pilot" in tpl and not scope:  # a pilot with no campaigns would have no ownership guard at all
+        raise BotError("a Campaign Pilot needs its campaigns and approved daily-budget ceiling (scope)")
+    _scope_is_free(conn, scope, brand_id, None)
     bot_id = new_id("bot")
     name = unique_name(conn, (name or tpl["name"]).strip())
     role = (role if role is not None else str(tpl.get("role") or "")).strip()[:120]
@@ -245,7 +260,7 @@ def create_bot(conn: Connection, *, template: str, actor: str, name: str | None 
                 CAST(:scope AS jsonb), :a, :a)"""),
         {"b": bot_id, "brand": brand_id, "name": name, "tpl": template, "role": role,
          "ins": ins, "tools": _j(check_tools(tpl.get("tools") or [])), "limits": _j(DEFAULT_LIMITS),
-         "notify": _j(check_notify(tpl.get("notify") or {})), "scope": _j(check_scope(tpl.get("pilot") or {})), "a": actor})
+         "notify": _j(check_notify(tpl.get("notify") or {})), "scope": _j(scope), "a": actor})
     conn.execute(text("INSERT INTO bots.instruction_versions(bot_id, version, body, author) VALUES (:b, 1, :body, :a)"),
                  {"b": bot_id, "body": ins, "a": actor})
     for trig in tpl.get("triggers") or []:
@@ -292,8 +307,12 @@ def update_bot(conn: Connection, bot_id: str, *, expected_version: int, actor: s
         sets.append("notify = CAST(:notify AS jsonb)")
         params["notify"] = _j(check_notify(changes["notify"] or {}))
     if "scope" in changes:  # a person on the Bots page only: bot_settings (chat) never passes it
+        scope = check_scope(changes["scope"])
+        if current.get("scope") and not scope:
+            raise BotError("a Campaign Pilot keeps at least one campaign; pause the bot instead")
+        _scope_is_free(conn, scope, current["brand_id"], bot_id)
         sets.append("scope = CAST(:scope AS jsonb)")
-        params["scope"] = _j(check_scope(changes["scope"]))
+        params["scope"] = _j(scope)
     if "limits" in changes:
         limits = {k: int(v) for k, v in (changes["limits"] or {}).items() if k in DEFAULT_LIMITS and int(v) >= 0}
         sets.append("limits = CAST(:limits AS jsonb)")
