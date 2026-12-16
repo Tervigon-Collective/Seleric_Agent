@@ -1,0 +1,143 @@
+{
+ "about": "Recorded bot run (live DB, read-only export 2026-12-16), replayed through worker.execute by test_replay_runs.py; the last-brief tracking block (trigger snapshot) is left out",
+ "run_id": "run_e0c18a7d666a",
+ "template": "campaign_execution",
+ "trigger_kind": "cron",
+ "trigger_config": {
+  "cron": "30 10-23 * * *",
+  "plan": {
+   "mode": "track",
+   "cap_pct": 0.4,
+   "cushion": 5000.0,
+   "weights": {
+    "last_7": 0.25,
+    "same_weekday_4": 0.5,
+    "same_weekday_8": 0.25
+   },
+   "checkpoints": [
+    11,
+    14,
+    17,
+    20
+   ],
+   "release_hour": 17,
+   "settled_days": [
+    31,
+    60
+   ],
+   "bulk_multiple": 3.0,
+   "campaign_days": 10,
+   "opening_share": 0.8
+  },
+  "task": "HOURLY run: today so far against today's plan (mode track). The same four plan pages exactly as your instructions describe, nothing before them. Page 1 judges today so far against the pace references and the spend ceiling in [[PLAN_EXECUTION]], and states which checkpoints are still ahead. A checkpoint decision at hour H needs settled data through H:00 IST — if the run note says that hour is incomplete, say so and do not call this that checkpoint's review. Title: \"Tilting Heads · Hourly campaign execution update · <PLAN DAY>\". Attach with build_report_pdf; short email body as usual.",
+  "title": "Hourly campaign execution update",
+  "timezone": "Asia/Kolkata"
+ },
+ "scope": {},
+ "outcome": "action_needed",
+ "reason": "Combined spend reached ₹31,097 against the pre-5 p.m. ceiling of ₹25,016.",
+ "model_text": "**Stop further Meta and Google spend now. Do not release the reserve before the settled 5 p.m. review.**\n\n- By 15:00 IST, combined spend reached ₹31,097, above the ₹25,016 opening ceiling and close to the ₹31,271 daily maximum.\n- Orders placed were worth ₹1,03,630 including GST, against a pace target of ₹50,185. Website visits were behind plan: 1,401 against 1,614.\n- The day’s plan was ₹86,489 in gross sales before ₹8,313 in expected returns, leaving ₹78,176 in expected net sales. The current pace points to ₹1,61,293 in net sales, but that is not permission to spend early.\n- At 5 p.m., use figures settled through 17:00 IST to recheck sales pace and the ₹5,000 profit floor. Even if both tests pass, spend already incurred counts toward the daily maximum. The 8 p.m. check is still ahead.\n- If spend can resume, Google Seasonal PMax has first priority: 9 orders yesterday and ₹34,405 estimated profit over the prior 10 days. Cut DOG JACKET CTL-8DEC first; it lost an estimated ₹1,629 yesterday.\n\nFull plan attached (PDF)",
+ "code_blocks": "**Decisions this hour**\n\n- Account — pause — ₹31,097 spent against the ₹25,016 combined ceiling.\n- TH-487-COMFYCLIMBSTAIRS-8DEC — keep at ₹4,000 — ₹3,406 estimated profit yesterday; account stop takes precedence.\n- DOG JACKET CTL-8DEC — reduce — daily budget ₹3,600 → ₹2,900 — ₹1,629 estimated loss yesterday.\n- DOG JACKET-11DEC — reduce — daily budget ₹3,000 → ₹2,400 — ₹1,313 estimated loss yesterday.\n- DOG HARNESS-CTL-9DEC — reduce — daily budget ₹3,500 → ₹2,800 — ₹1,234 estimated loss yesterday.\n- TH-149-SCRATCHLOUNGE-11DEC — reduce — daily budget ₹3,800 → ₹3,100 — ₹845 estimated loss yesterday.\n- DOG TOY CS-7DEC-NEW-CS — pause — ₹1,551 estimated loss yesterday; no active ad.\n- TH-476-EMPRESSPLUSHBED-26NOV — pause — ₹880 estimated loss yesterday; no active ad.\n- TH-149-SCRATCHLOUNGE-10DEC — pause — ₹416 estimated loss yesterday; no active ad.",
+ "outcome_line": "OUTCOME: action_needed — Combined spend reached ₹31,097 against the pre-5 p.m. ceiling of ₹25,016.",
+ "result": {
+  "outcome": "action_needed",
+  "reason": "Combined spend reached ₹31,097 against the pre-5 p.m. ceiling of ₹25,016.",
+  "headline": "Stop further Meta and Google spend until the settled 5 p.m. review.",
+  "decisions": [
+   {
+    "field": "",
+    "action": "pause",
+    "entity": "Account",
+    "reason": "₹31,097 spent against the ₹25,016 combined ceiling.",
+    "current": null,
+    "proposed": null,
+    "condition": "",
+    "campaign_id": ""
+   },
+   {
+    "field": "daily budget",
+    "action": "keep",
+    "entity": "TH-487-COMFYCLIMBSTAIRS-8DEC",
+    "reason": "₹3,406 estimated profit yesterday; account stop takes precedence.",
+    "current": 4000.0,
+    "proposed": null,
+    "condition": "",
+    "campaign_id": ""
+   },
+   {
+    "field": "daily budget",
+    "action": "reduce",
+    "entity": "DOG JACKET CTL-8DEC",
+    "reason": "₹1,629 estimated loss yesterday.",
+    "current": 3600.0,
+    "proposed": 2900.0,
+    "condition": "At least three hours since last change.",
+    "campaign_id": ""
+   },
+   {
+    "field": "daily budget",
+    "action": "reduce",
+    "entity": "DOG JACKET-11DEC",
+    "reason": "₹1,313 estimated loss yesterday.",
+    "current": 3000.0,
+    "proposed": 2400.0,
+    "condition": "At least three hours since last change.",
+    "campaign_id": ""
+   },
+   {
+    "field": "daily budget",
+    "action": "reduce",
+    "entity": "DOG HARNESS-CTL-9DEC",
+    "reason": "₹1,234 estimated loss yesterday.",
+    "current": 3500.0,
+    "proposed": 2800.0,
+    "condition": "At least three hours since last change.",
+    "campaign_id": ""
+   },
+   {
+    "field": "daily budget",
+    "action": "reduce",
+    "entity": "TH-149-SCRATCHLOUNGE-11DEC",
+    "reason": "₹845 estimated loss yesterday.",
+    "current": 3800.0,
+    "proposed": 3100.0,
+    "condition": "At least three hours since last change.",
+    "campaign_id": ""
+   },
+   {
+    "field": "",
+    "action": "pause",
+    "entity": "DOG TOY CS-7DEC-NEW-CS",
+    "reason": "₹1,551 estimated loss yesterday; no active ad.",
+    "current": 3000.0,
+    "proposed": null,
+    "condition": "Keep off if already paused.",
+    "campaign_id": ""
+   },
+   {
+    "field": "",
+    "action": "pause",
+    "entity": "TH-476-EMPRESSPLUSHBED-26NOV",
+    "reason": "₹880 estimated loss yesterday; no active ad.",
+    "current": 3000.0,
+    "proposed": null,
+    "condition": "Keep off if already paused.",
+    "campaign_id": ""
+   },
+   {
+    "field": "",
+    "action": "pause",
+    "entity": "TH-149-SCRATCHLOUNGE-10DEC",
+    "reason": "₹416 estimated loss yesterday; no active ad.",
+    "current": 3000.0,
+    "proposed": null,
+    "condition": "Keep off if already paused.",
+    "campaign_id": ""
+   }
+  ],
+  "movers": [],
+  "checks": [],
+  "unverified": []
+ },
+ "plan_day": "2026-12-16"
+}

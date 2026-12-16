@@ -1,0 +1,34 @@
+{
+ "about": "Recorded bot run (live DB, read-only export 2026-12-16), replayed through worker.execute by test_replay_runs.py",
+ "run_id": "run_400557a8d7a0",
+ "template": "campaign_pilot",
+ "trigger_kind": "cron",
+ "trigger_config": {
+  "cron": "45 10-23 * * *",
+  "task": "HOURLY CHECK of the campaigns you pilot on live Meta data (today so far): delivery, spend pacing against the daily budget, link CTR, CPM, frequency, purchases and cost per purchase per ad set and ad. Act only where your instructions say a change is due; otherwise answer briefly that no change is needed.",
+  "quiet": true,
+  "title": "Hourly check",
+  "timezone": "Asia/Kolkata"
+ },
+ "scope": {
+  "campaigns": {
+   "120251808325050783": "TH-554-AVOCATNIPTOY-9DEC-PMF"
+  },
+  "max_daily_budget": 3600
+ },
+ "outcome": "no_action",
+ "reason": "Neither ad set delivered or spent today; increasing the daily budget would not restart paused ads.",
+ "model_text": "**No change needed at 16:45 IST.** The campaign and both ad sets are active, but the ads in **ICP Pet Parent** and **Urban Pet Parent** are paused. Each recorded ₹0 spend, 0 impressions and 0 Meta purchases today. With no delivery, link CTR, CPM, frequency and cost per purchase aren’t meaningful.\n\nThe stop rule was not met. Raising the ₹3,000 daily budget would not restart delivery, so no change was proposed.",
+ "code_blocks": "Changes this run (recorded by the system): none — nothing was changed or filed.",
+ "outcome_line": "OUTCOME: no_action — Neither ad set delivered or spent today; increasing the daily budget would not restart paused ads.",
+ "result": {
+  "outcome": "no_action",
+  "reason": "Neither ad set delivered or spent today; increasing the daily budget would not restart paused ads.",
+  "headline": "No change needed: both ads are paused and the campaign stop rule was not met.",
+  "decisions": [],
+  "movers": [],
+  "checks": [],
+  "unverified": []
+ },
+ "plan_day": null
+}

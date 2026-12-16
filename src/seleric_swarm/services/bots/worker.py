@@ -21,23 +21,27 @@ from uuid import uuid4
 
 from sqlalchemy import text
 
-from seleric_swarm.agent import report_tools
-from seleric_swarm.conversations.contracts import Message, MessagePart, MessagePartType, MessageRole, Thread
+from seleric_swarm.conversations.contracts import (
+    Message,
+    MessagePart,
+    MessagePartType,
+    MessageRole,
+    Thread,
+)
 from seleric_swarm.mail.send import Attachment
 from seleric_swarm.services import creatives, eda
 from seleric_swarm.services.bots import (
+    contexts,
     delivery,
     finding_handoff,
     hindsight,
     meter_tool,
-    plan,
-    pilot_state,
     proposals,
     report,
     schedule,
     settings_tools,
-    tracking,
     store,
+    tracking,
 )
 from seleric_swarm.services.bots import decisions as ledger  # "decisions" is a run-local name below
 from seleric_swarm.services.bots.settings_tools import gets_settings_tools
@@ -319,51 +323,27 @@ async def execute(runtime: Any, run: dict[str, Any]) -> None:
                                                      brand_id=bot["brand_id"])
         except Exception:
             _log.warning("bot_impact_failed run=%s", run["run_id"], exc_info=True)
-    plan_cfg = ((trig or {}).get("config") or {}).get("plan")  # D-276: day-plan figures; net-sales P50 from shared store
-    plan_camps: list[dict[str, Any]] = []
-    plan_figs: dict[str, Any] = {}
-    if plan_cfg:
-        try:
-            from seleric_swarm.services.bots import day_forecast
-
-            brand = str(bot["brand_id"])
-            # Shared store (same row the dashboard/meter use); refresh-on-read 1h TTL — CE does not own the fetch.
-            shared = await day_forecast.get_or_refresh(runtime, brand_id=brand)
-            plan_blocks, plan_figs = await plan.build(
-                runtime.mcp, brand, plan_cfg, live=live, tool_fc=day_forecast.as_tool_fc(shared),
-            )
-            # Decision at checkpoint H needs settled (H−1)–H data (cut through H:00). Wait rather than email early.
-            if (need := plan_figs.get("settled_pending")) and int(run.get("attempt") or 0) < store.BOT_LLM_MAX_REQUEUES:
-                delay = 600.0  # 10 min — coverage usually lands shortly after the hour settles
-                cut = (plan_figs.get("today") or {}).get("cut")
-                why = (f"{need:02d}:00 decision waiting for settled data through {need:02d}:00 "
-                       f"(have through {cut})")
-                with engine.begin() as conn:
-                    new_attempt = store.requeue_run(conn, run["run_id"], delay_s=delay, why=why)
-                    store.add_activity(
-                        conn, run["run_id"], bot["bot_id"], kind="note", outcome="failed",
-                        summary=f"Requeued: {why} (attempt {new_attempt}/{store.BOT_LLM_MAX_REQUEUES})",
-                        detail={"attempt": new_attempt, "delay_s": delay, "cut": cut, "need": need},
-                    )
-                _log.warning("bot_run_requeued run=%s attempt=%s delay_s=%.1f why=%s",
-                             run["run_id"], new_attempt, delay, why)
-                return
-            plan_camps = plan_figs.get("campaigns") or []
-            report_tools.PDF_INSERTS.set({**report_tools.PDF_INSERTS.get(), **plan_blocks})
-            cut = (plan_figs.get("today") or {}).get("cut")
-            src = plan_figs.get("forecast_source") or "forecast_metrics"
-            track += (f"\n\nPLAN DAY: {plan.title_date(plan_figs['day'], cut)}"
-                      f"\n\nPLAN FIGURES (shared forecast [{src}]):\n\n"
-                      + "\n\n".join(f"{k}\n{v}" for k, v in plan_blocks.items())
-                      + "\n\nALL CAMPAIGNS:\n" + plan.campaign_list(plan_figs))
-            if need := plan_figs.get("settled_pending"):
-                track += (f"\n\nNOTE: {need:02d}:00 decision data (through {need:02d}:00) was still incomplete after "
-                          f"retries; this is not the {need:02d}:00 review pack.")
-        except Exception as exc:  # no invented figures: the brief says what is missing instead
-            _log.warning("bot_plan_failed run=%s", run["run_id"], exc_info=True)
-            track += f"\n\nPLAN FIGURES: could not be computed ({type(exc).__name__}: {str(exc)[:200]})."
-    if pilot_cfg := proposals.pilot(bot):  # Campaign Pilot: the live state read in code, quoted by the model
-        track += "\n\n" + await _pilot_state(bot, pilot_cfg)
+    used: list[contexts.Context] = []  # the contexts this run declares (trigger config / bot scope), never bot types
+    ctx_camps: list[dict[str, Any]] = []
+    ctx_report: dict[str, Any] = {}
+    for ctx, cfg in contexts.declared(bot, trig):
+        prep = await ctx.prepare(runtime, bot, run, cfg, live)
+        if prep.wait:
+            delay, why = float(prep.wait["delay_s"]), str(prep.wait["why"])
+            with engine.begin() as conn:
+                new_attempt = store.requeue_run(conn, run["run_id"], delay_s=delay, why=why)
+                store.add_activity(
+                    conn, run["run_id"], bot["bot_id"], kind="note", outcome="failed",
+                    summary=f"Requeued: {why} (attempt {new_attempt}/{store.BOT_LLM_MAX_REQUEUES})",
+                    detail={"attempt": new_attempt, **{k: v for k, v in prep.wait.items() if k != "why"}},
+                )
+            _log.warning("bot_run_requeued run=%s attempt=%s delay_s=%.1f why=%s", run["run_id"], new_attempt, delay, why)
+            return
+        used.append(ctx)
+        if prep.text:
+            track += "\n\n" + prep.text
+        ctx_camps += prep.campaigns
+        ctx_report |= prep.report
     if format_row:
         recall_rows.append(format_row)
     with engine.begin() as conn:  # before the run, so the sidebar shows it first
@@ -372,13 +352,13 @@ async def execute(runtime: Any, run: dict[str, Any]) -> None:
     standing = run["trigger_kind"] != "chat"  # every run but chat hands its result over as data (submit_run_result)
     held: dict[str, Any] = {}
     result_tools: tuple[Any, ...] = ()
-    from seleric_swarm.services.live_monitor.config import meta_tenant
+    from seleric_swarm.services.live_monitor.config import TenantActions, meta_tenant
 
     tenant, owned = meta_tenant(int(bot["brand_id"])), proposals.owned_elsewhere(bot)
     if standing:
-        limits = tenant and tenant.actions
-        step_pct, floor = (limits.budget_step_pct, limits.min_daily_budget_minor / 100) if limits else (20, 100)
-        result_tools = (report.result_tool(held, plan_camps, step_pct=step_pct, floor=floor, owned=owned.values()),)
+        limits = tenant.actions if tenant else TenantActions()  # no brand limits: the schema's defaults, one copy
+        step_pct, floor = limits.budget_step_pct, limits.min_daily_budget_minor / 100
+        result_tools = (report.result_tool(held, ctx_camps, step_pct=step_pct, floor=floor, owned=owned.values()),)
     try:
         from seleric_swarm.exploration.space import default_meta_account_id
 
@@ -474,13 +454,10 @@ async def execute(runtime: Any, run: dict[str, Any]) -> None:
         outcome, why = "action_needed", f"Changed on Meta without a person: {made}"
     calls = tool_activity(steps)
     run_report = report.build(run, res, steps)
-    blocks: list[str] = []  # written by code from data, after the model's text and before the OUTCOME line
-    if plan_cfg and run_report and run_report.get("proposals"):
-        blocks.append("**Decisions this hour**\n\n" + report.decision_lines(run_report["proposals"]))
+    # written by code from data, after the model's text and before the OUTCOME line
+    blocks: list[str] = [b for ctx in used for b in ctx.blocks(run, run_report)]
     if specs and dec_text:  # D-279: the last brief's decisions, decided in code
         blocks.append("**Last brief's decisions: what was done**\n\n" + dec_text)
-    if proposals.pilot(bot):  # what really changed, from the log, so the email cannot claim otherwise
-        blocks.append(pilot_state.changes(run["run_id"]))
     if answer:
         answer = report.final_answer(answer, blocks, outcome, why)
     if specs:  # the next brief diffs against this
@@ -489,8 +466,8 @@ async def execute(runtime: Any, run: dict[str, Any]) -> None:
         run_report = {**run_report, "recommendations": list(decisions.values())}
     if run_report and meters_seen:
         run_report = {**run_report, "a06": json.loads(json.dumps(meters_seen[-1], default=str))}
-    if run_report and plan_figs:  # D-281: Today › On track shows the tool-backed forecast
-        run_report = {**run_report, "plan": json.loads(json.dumps(plan.summary(plan_figs), default=str))}
+    if run_report and ctx_report:
+        run_report = {**run_report, **ctx_report}
     memory_rows = await _retain(mem, bot, run, outcome, why)
     with engine.begin() as conn:
         for row in calls:
@@ -513,10 +490,7 @@ async def execute(runtime: Any, run: dict[str, Any]) -> None:
         store.finish_run(conn, run["run_id"], status=status, outcome=outcome, answer=answer, error=error,
                          mission_id=mission_id, instructions_version=bot["instructions_version"], tool_calls=len(calls),
                          report=run_report)
-        # D-274: each recommendation gets its decision and thread. Owner 2026-12-08: only the plan's brief (Campaign
-        # Execution) opens budget decisions; another bot's brief is advice, so Decide shows no "Bots disagree".
-        if outcome == "action_needed" and run_report and plan_cfg:
-            ledger.recommend(conn, brand_id=bot["brand_id"], bot_name=bot["name"], run_id=run["run_id"], report=run_report)
+        contexts.record(conn, bot, run, used, outcome, run_report)
         # B31: findings are the record — every finding this run covered gets its analysis on monitor.findings.diagnosis
         written = finding_handoff.write_back(
             conn, bot_id=bot["bot_id"], run_id=run["run_id"], trigger_kind=run["trigger_kind"], trigger=trigger,
@@ -525,13 +499,11 @@ async def execute(runtime: Any, run: dict[str, Any]) -> None:
         if written:
             store.add_activity(conn, run["run_id"], bot["bot_id"], kind="note", outcome="completed",
                                summary=f"Wrote diagnosis onto finding(s): {', '.join(written)}")
-    if plan_cfg and run_report:  # owner 2026-12-11: Campaign Execution's cuts and pauses run when auto_apply is on
+    for ctx in used if run_report else ():
         try:
-            from seleric_swarm.exploration.space import default_meta_account_id
-
-            await proposals.auto_execute(bot, {**run, "report": run_report}, default_meta_account_id(bot["brand_id"]) or "")
+            await ctx.after(bot, run, run_report)
         except Exception:
-            _log.warning("bot_auto_execute_failed run=%s", run["run_id"], exc_info=True)
+            _log.warning("bot_context_after_failed run=%s context=%s", run["run_id"], ctx.name, exc_info=True)
     try:
         sent = await delivery.deliver(bot, {**run, "changed": made}, outcome, why, answer, previous, trig,
                                       attachments=run_attachments, status=status)
@@ -542,28 +514,6 @@ async def execute(runtime: Any, run: dict[str, Any]) -> None:
         with engine.begin() as conn:
             for row in sent:
                 store.add_activity(conn, run["run_id"], bot["bot_id"], kind="delivery", **row)
-
-
-async def _pilot_state(bot: dict[str, Any], cfg: dict[str, Any]) -> str:
-    """LIVE STATE blocks for each campaign the bot pilots; a failed read says so rather than leaving the model to guess."""
-    from seleric_swarm.exploration.space import default_meta_account_id
-    from seleric_swarm.services.live_monitor.mcp import McpClient
-
-    account = default_meta_account_id(bot["brand_id"]) or ""
-    client = McpClient()
-    out = []
-    try:
-        for cid, name in (cfg.get("campaigns") or {}).items():
-            try:
-                out.append(await pilot_state.block(client, bot, account, str(cid), str(name), float(cfg.get("max_daily_budget") or 0)))
-            except Exception as exc:
-                _log.warning("bot_pilot_state_failed campaign=%s", cid, exc_info=True)
-                out.append(f"LIVE STATE of {name}: could not be read ({type(exc).__name__}: {str(exc)[:160]}). Read it "
-                           "yourself with the live tools before stating status, budget or spend, and say it was not "
-                           "pre-read.")
-    finally:
-        await client.aclose()
-    return "\n\n".join(out)
 
 
 async def _stop_rule(bot: dict[str, Any], run: dict[str, Any], trigger: dict[str, Any]) -> None:
