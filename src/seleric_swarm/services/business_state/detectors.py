@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Any
 
 from seleric_swarm.contracts.lookup import TimeRangeV1
 from seleric_swarm.domain.models import StateRequest
+from seleric_swarm.services.domain_health.judge import mad_sigma
 from seleric_swarm.swarm.providers.base import AnomalyFinding, MetricReading
 
 if TYPE_CHECKING:
@@ -13,9 +14,6 @@ if TYPE_CHECKING:
 
 STRATEGY_ID = "robust_zscore"
 STRATEGY_VERSION = "v1"
-
-# Standard MAD -> sigma scale factor for a normal distribution.
-_MAD_TO_SIGMA = 1.4826
 
 
 @dataclass
@@ -39,13 +37,12 @@ def robust_zscore(history: list[float], observed: float, *, z_threshold: float =
     if not history:
         raise ValueError("robust_zscore needs at least one history point")
     median = statistics.median(history)
-    mad = statistics.median([abs(v - median) for v in history])
     # ponytail: flat history (mad == 0) falls back to a tiny epsilon sigma so
     # a genuinely flat metric doesn't divide by zero -- any nonzero move on a
     # flat metric will then score as a large anomaly, which is the correct
     # direction of error (never silently "not anomalous"). Revisit with a
     # distribution-aware minimum if flat metrics prove noisy in practice.
-    sigma = _MAD_TO_SIGMA * mad if mad else 1e-9
+    sigma = mad_sigma(history) or 1e-9
     z = (observed - median) / sigma
     deviation_pct = ((observed - median) / abs(median) * 100) if median else None  # abs keeps the sign of the move on a negative base
     direction = "up" if observed > median else ("down" if observed < median else "flat")

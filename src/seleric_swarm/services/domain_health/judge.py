@@ -66,7 +66,8 @@ def _day(ts: str) -> date | None:
         return None
 
 
-def _mad_sigma(values: list[float]) -> float:
+def mad_sigma(values: list[float]) -> float:
+    """Median absolute deviation scaled to a normal sigma (shared with business_state.detectors.robust_zscore)."""
     median = statistics.median(values)
     return MAD_TO_SIGMA * statistics.median([abs(v - median) for v in values])
 
@@ -90,9 +91,9 @@ def _baseline(history: list[tuple[date | None, float]], obs_day: date | None) ->
             for d, v in history
             if d is not None and len(by_weekday[d.weekday()]) >= 2
         ]
-        sigma = MAD_TO_SIGMA * statistics.median([abs(r) for r in residuals]) if residuals else _mad_sigma(values)
+        sigma = MAD_TO_SIGMA * statistics.median([abs(r) for r in residuals]) if residuals else mad_sigma(values)
         return statistics.median(same), sigma, "weekday"
-    return statistics.median(values), _mad_sigma(values), "trailing"
+    return statistics.median(values), mad_sigma(values), "trailing"
 
 
 def judge(
