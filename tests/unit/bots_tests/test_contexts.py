@@ -1,4 +1,4 @@
-"""Run contexts: which apply, the plan's settled-data wait, and which context opens ledger decisions."""
+"""Run contexts: which apply, the plan's last-complete-hour note, and which context opens ledger decisions."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from seleric_swarm.services.bots import contexts, plan, store
+from seleric_swarm.services.bots import contexts, plan
 
 PLAN_TRIG = {"config": {"plan": {"cap_pct": 0.4}}}
 SCOPE = {"campaigns": {"1": "X-PMF"}, "max_daily_budget": 3000}
@@ -47,15 +47,16 @@ def pending_plan(monkeypatch):
     monkeypatch.setattr(plan, "build", build)
     monkeypatch.setattr("seleric_swarm.services.bots.day_forecast.get_or_refresh", shared)
     monkeypatch.setattr("seleric_swarm.services.bots.day_forecast.as_tool_fc", lambda s: None)
+    monkeypatch.setattr("seleric_swarm.services.bots.repeats.read", lambda *a, **k: {})  # no DB in unit tests
 
 
-async def test_plan_waits_for_settled_data_then_says_it_is_incomplete(pending_plan):
-    ctx, bot = contexts.PlanFigures(), {"brand_id": 20}
-    early = await ctx.prepare(SimpleNamespace(mcp=None), bot, {"run_id": "r", "attempt": 0}, {}, {})
-    assert early.wait and early.wait["need"] == 15 and early.wait["delay_s"] == 600.0 and not early.campaigns
-    last = await ctx.prepare(SimpleNamespace(mcp=None), bot, {"run_id": "r", "attempt": store.BOT_LLM_MAX_REQUEUES}, {}, {})
-    assert last.wait is None and last.campaigns == [ROW] and "still incomplete" in last.text
-    assert last.report["plan"]["day"] == "2026-12-16"
+async def test_plan_decides_on_the_last_complete_hour_without_waiting(pending_plan):
+    # Owner 2026-12-17: the checkpoint hour settles ~75 min after it ends, so a 20-min requeue never helped.
+    out = await contexts.PlanFigures().prepare(SimpleNamespace(mcp=None), {"brand_id": 20}, {"run_id": "r", "attempt": 0},
+                                               {}, {})
+    assert out.wait is None and out.campaigns == [ROW]
+    assert "15:00 check's last hour is not settled yet" in out.text and "run to 14:00" in out.text
+    assert out.report["plan"]["day"] == "2026-12-16"
 
 
 async def test_plan_failure_says_what_is_missing(monkeypatch):

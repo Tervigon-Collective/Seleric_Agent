@@ -116,6 +116,8 @@ def recommend(conn: Connection, *, brand_id: int, bot_name: str, run_id: str, re
             continue
         value = f" {_rs(cur)} → {_rs(new)} a day" if cur is not None and new is not None and change != "pause" else ""
         why = f" Why: {said['reason']}" if said["reason"] else ""
+        _replace_others(conn, brand_id, key, change, f"**Replaced** by the {bot_name} bot at {_hm(now)} IST: it now "
+                                                     f"recommends {change}{value}.", now)
         if row is None:
             _new(conn, brand_id=brand_id, key=key, name=names.get(key, ""), change=change, state="recommended", now=now,
                  before=cur, after=new if change != "pause" else None, recommended=[said],
@@ -132,6 +134,14 @@ def recommend(conn: Connection, *, brand_id: int, bot_name: str, run_id: str, re
         if new is not None and row["after_value"] is not None and abs(float(row["after_value"]) - new) > 1:
             _event(conn, row["decision_id"], f"**Revised** by the {bot_name} bot at {_hm(now)} IST:{value}.{why}", now)
     return opened
+
+
+def _replace_others(conn: Connection, brand_id: int, key: str, change: str, line: str, now: datetime) -> None:
+    """One open recommendation per campaign: the newest brief's change drops any other kind still open on it."""
+    for (did,) in conn.execute(text("""SELECT decision_id FROM bots.decisions WHERE brand_id = :b AND campaign_key = :k
+                                       AND change <> :c AND state = 'recommended'"""),
+                               {"b": brand_id, "k": key, "c": change}).all():
+        _event(conn, did, line, now, state="dropped")
 
 
 def rejected_today(conn: Connection, brand_id: int, key: str, change: str, now: datetime) -> bool:
@@ -229,8 +239,19 @@ def observe(conn: Connection, *, brand_id: int, tool: str, before: dict[str, Any
 
 # ---------------------------------------------------------------- upkeep: drop overtaken advice, due follow-ups
 
+def _no_ad_reason(last: dict[str, Any]) -> bool:
+    """True when the brief paused because nothing was delivering (premise is stale once an ad is on)."""
+    blob = f"{last.get('reason') or ''} {last.get('condition') or ''}".casefold()
+    return "no active ad" in blob or "no_ad" in blob
+
+
 def drop_overtaken(conn: Connection, now: datetime | None = None) -> int:
-    """Recommendations the live account has overtaken, or no brief has repeated for a day, are dropped with why."""
+    """Recommendations the live account has overtaken, or no brief has repeated for a day, are dropped with why.
+
+    ``done`` (already true on Meta — e.g. pause while no ad delivers) must clear Waiting for you the same way
+    ``not_running`` / ``changed`` do. A pause filed for \"no active ad\" is also dropped once delivery resumes,
+    because that reason no longer matches the live account.
+    """
     now = now or datetime.now(UTC)
     dropped = 0
     rows = [dict(r) for r in conn.execute(text("SELECT * FROM bots.decisions WHERE state = 'recommended'")).mappings()]
@@ -240,13 +261,25 @@ def drop_overtaken(conn: Connection, now: datetime | None = None) -> int:
         live = lives.setdefault(d["brand_id"], live_state.latest(conn, d["brand_id"]))
         p = {"entity": d["campaign_name"] or d["campaign_key"], "field": "status" if d["change"] in ("pause", "resume")
              else "daily budget", "current": last.get("current"), "proposed": "PAUSED" if d["change"] == "pause"
-             else "ACTIVE" if d["change"] == "resume" else last.get("proposed")}
+             else "ACTIVE" if d["change"] == "resume" else last.get("proposed"),
+             "action": d["change"] if d["change"] in ("pause", "resume") else None}
         v = live_state.verdict(p, live, {d["campaign_key"]: d["campaign_name"]})
         read_at = str((live.get(live_state.CAMPAIGNS) or {}).get("checked_at") or "")
-        if v and v["state"] in ("not_running", "changed") and read_at > str(last.get("at") or ""):
+        stale_read = bool(v) and read_at > str(last.get("at") or "")
+        # already on Meta (pause with no delivering ad, budget already moved, resume already on)
+        if stale_read and v["state"] in ("not_running", "changed", "done"):
             _event(conn, d["decision_id"], f"**No longer applies**: {v['note']}", now, state="dropped")
             dropped += 1
-        elif d["updated_at"] < now - STALE_AFTER:
+            continue
+        # pause was for no active ad, but an ad is delivering again — reason is false
+        if (stale_read and d["change"] == "pause" and v and v["state"] == "open"
+                and _no_ad_reason(last)):
+            _event(conn, d["decision_id"],
+                   "**No longer applies**: an ad is delivering again; the pause was for no active ad.",
+                   now, state="dropped")
+            dropped += 1
+            continue
+        if d["updated_at"] < now - STALE_AFTER:
             _event(conn, d["decision_id"], "**Dropped**: no brief has repeated it for a day and it was not made.", now,
                    state="dropped")
             dropped += 1

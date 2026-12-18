@@ -30,6 +30,7 @@ from pydantic_ai.tools import Tool
 from seleric_swarm.agent.artifacts import EvidenceArtifact
 from seleric_swarm.agent.dependencies import SelericDeps
 from seleric_swarm.agent.live_rows import as_query_result, same_hours, same_hours_args
+from seleric_swarm.api.access_scope import blocked_query
 from seleric_swarm.conversations.contracts import Artifact, ArtifactProvenance
 from seleric_swarm.protocols.mcp.servers.seleric_remote import ADS_READ_TOOLS
 from seleric_swarm.services import eda
@@ -651,6 +652,11 @@ def build_mcp_tools(gateway: Any, defs_list: list[dict[str, Any]], state: TurnSt
                 state.steps.append({"kind": "tool_return", "tool": name, "ok": False, "result": scoped})
                 return json.dumps({"error": scoped}, default=str)
             args = scoped
+            denied = blocked_query(ctx.deps.data_views, name, args, ctx.deps.catalogue)
+            if denied:
+                state.steps.append({"kind": "tool_call", "tool": name, "args": args})
+                state.steps.append({"kind": "tool_return", "tool": name, "ok": False, "result": denied})
+                return json.dumps({"error": denied}, default=str)
             started = time.perf_counter()
             err = validate(defs, name, args)
             if err:

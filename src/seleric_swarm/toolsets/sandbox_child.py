@@ -74,7 +74,9 @@ def _install_hook(workdir: str) -> Any:
     """Install the audit hook (inactive until the returned ``arm`` is called, so the interpreter's own set-up is free)."""
     work = os.path.realpath(workdir)
     interpreter = tuple({os.path.realpath(p) for p in (sys.prefix, sys.base_prefix, sys.exec_prefix, sys.base_exec_prefix)})
-    readable = (work, *interpreter)
+    # timezone data (pandas / zoneinfo read it for any tz-aware date; live: 7 scripts failed on it), read-only
+    zones = tuple(os.path.realpath(p) for p in ("/usr/share/zoneinfo",) if os.path.isdir(p))
+    readable = (work, *interpreter, *zones)
     armed = {"on": False}
 
     def hook(event: str, args: tuple[Any, ...]) -> None:

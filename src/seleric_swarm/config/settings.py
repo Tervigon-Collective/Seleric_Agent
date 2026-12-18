@@ -175,6 +175,8 @@ class Settings(BaseSettings):
     # Bank ids are "<prefix>-platform", "<prefix>-b<brand>-shared", "<prefix>-b<brand>-bot-<id>"; a preview sets its
     # own prefix so it never writes into the live banks.
     hindsight_bank_prefix: str = "seleric"
+    # Agent web_search (LangSearch). No key = DuckDuckGo, which rate-limits server IPs.
+    langsearch_api_key: str = ""
     email_contacts_path: str = "config/email_contacts.yaml"
     email_allowed_domains: str = "seleric.ai"  # comma list: explicit addresses elsewhere need an entry in the contacts file
     seleric_mcp_token: str = ""
@@ -251,6 +253,12 @@ class Settings(BaseSettings):
     api_key: str = Field(
         default="",
         validation_alias=AliasChoices("api_key", "API_KEY", "SELERIC_API_KEY"),
+    )
+    # Dashboard API origin. When set, the Office UI signs in through Dashboard
+    # and browser calls carry that session. Empty keeps the shared API key path.
+    dashboard_api_url: str = Field(
+        default="",
+        validation_alias=AliasChoices("dashboard_api_url", "DASHBOARD_API_URL"),
     )
     rate_limit_enabled: bool = False
     rate_limit_per_minute: int = 60

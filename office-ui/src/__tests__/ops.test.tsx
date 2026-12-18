@@ -2,16 +2,15 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DomainView, MetricView, MonitoringState } from "../api/monitoring";
-import { monitoringApi } from "../api/monitoring";
-import { MonitoringConfig } from "../components/ops/MonitoringConfig";
 import { OpsDashboard } from "../components/ops/OpsDashboard";
 import { openPageHome } from "../components/AppFrame";
 import { formatMove, formatValue, thresholdUnit } from "../components/ops/format";
-import { draftFromConfig, isDirty, toBody, useMonitoringStore } from "../stores/monitoring";
+import { useMonitoringStore } from "../stores/monitoring";
 import { botsApi, type AdChangeRequest, type Bot, type BotRun, type Ledger, type LedgerDecision } from "../api/bots";
 import { launchMessage } from "../components/marketing/Launch";
 import { cronShort } from "../components/marketing/parts";
 import { useApproverStore } from "../hooks/useBotProposals";
+import { useSessionStore } from "../stores/session";
 import { useLedgerStore } from "../stores/ledger";
 import { useBotsStore } from "../stores/bots";
 import { useConversationStore } from "../stores/conversation";
@@ -59,9 +58,15 @@ beforeEach(() => {
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
-  useMonitoringStore.setState({ state: null, drafts: {}, catalogue: {}, busy: {}, notice: {}, error: null, loading: false });
+  useMonitoringStore.setState({ state: null, busy: {}, error: null, loading: false, plan: null, planError: null });
 });
-afterEach(() => { act(() => root.unmount()); container.remove(); vi.restoreAllMocks(); });
+afterEach(() => {
+  act(() => root.unmount());
+  container.remove();
+  vi.restoreAllMocks();
+  useSessionStore.setState({ status: "loading", user: null });
+  useApproverStore.setState({ approver: "" });
+});
 
 describe("formatting", () => {
   it("shows ratios as percent, rupees with Indian grouping, and never a percent for a signed move", () => {
@@ -76,44 +81,6 @@ describe("formatting", () => {
     expect(formatMove(-1.5, "pp")).toBe("1.5 pp better than expected");
     expect(thresholdUnit("ratio", null)).toBe("pp");
     expect(thresholdUnit("additive", "INR")).toBe("%");
-  });
-});
-
-describe("monitoring store", () => {
-  it("sends only the user's choices and tracks unsaved edits", () => {
-    const d = domain();
-    const draft = draftFromConfig(d.metrics, d.enabled);
-    expect(isDirty(d, draft)).toBe(false);
-    const edited = { ...draft, metrics: [{ ...draft.metrics[0], label: " Orders placed ", alert: { on: "worse_by" as const, threshold: 15 } }] };
-    expect(isDirty(d, edited)).toBe(true);
-    expect(toBody(edited, 4)).toEqual({
-      enabled: true, expected_version: 4,
-      metrics: [{ metric_id: "orders", label: "Orders placed", alert: { on: "worse_by", threshold: 15 }, headline: true }],
-    });
-  });
-
-  it("stops adding metrics at the server's cap", () => {
-    useMonitoringStore.setState({ state: stateWith(domain()), drafts: { commerce: draftFromConfig(domain().metrics, true) } });
-    const { toggleMetric } = useMonitoringStore.getState();
-    toggleMetric("commerce", "a", true); toggleMetric("commerce", "b", true); toggleMetric("commerce", "c", true);
-    expect(useMonitoringStore.getState().drafts.commerce.metrics.map((m) => m.metric_id)).toEqual(["orders", "a", "b"]);
-  });
-
-  it("saves, then fetches fresh numbers, and surfaces a server refusal without losing the draft", async () => {
-    const saved = domain({ custom: true, version: 1 });
-    vi.spyOn(monitoringApi, "save").mockResolvedValue(saved);
-    vi.spyOn(monitoringApi, "refresh").mockResolvedValue(saved);
-    useMonitoringStore.setState({ state: stateWith(domain()), drafts: { commerce: draftFromConfig(domain().metrics, true) } });
-    await useMonitoringStore.getState().save("commerce");
-    expect(monitoringApi.save).toHaveBeenCalledWith("commerce", expect.objectContaining({ expected_version: 0 }));
-    expect(useMonitoringStore.getState().state?.domains[0].version).toBe(1);
-
-    const { ApiError } = await import("../api/http");
-    vi.spyOn(monitoringApi, "save").mockRejectedValue(new ApiError(422, "ghost is not in the metric catalogue"));
-    useMonitoringStore.getState().toggleMetric("commerce", "x", true);
-    await useMonitoringStore.getState().save("commerce");
-    expect(useMonitoringStore.getState().notice.commerce).toEqual({ kind: "error", text: "ghost is not in the metric catalogue" });
-    expect(useMonitoringStore.getState().drafts.commerce.metrics.some((m) => m.metric_id === "x")).toBe(true);
   });
 });
 
@@ -170,9 +137,10 @@ describe("screens", () => {
     useBotsStore.setState({ inbox: [] });
   });
 
-  it("Approve on Today runs the newest brief's proposal for its bot, as the approver picked once", async () => {
+  it("Approve on Today runs the newest brief's proposal for its bot, as the signed-in owner", async () => {
     useMonitoringStore.setState({ state: stateWith(domain()) });
     useShellStore.setState({ workspace: "ops", opsPage: "dashboard" });
+    useSessionStore.setState({ status: "ready", user: { full_name: "Ada", email: "a@x.com", company_name: "Acme", is_admin: true } });
     useApproverStore.setState({ approver: "" });
     useLedgerStore.setState({ ledger: ledgerWith([change("d1", "run_1", "bot_1", "AAA"), change("d2", "run_2", "bot_2", "BBB", { before_value: 9000, after_value: 6000 })]),
       access: { bot_1: { approvers: ["a@x.com"], enabled: true }, bot_2: { approvers: ["a@x.com"], enabled: true } } });
@@ -185,10 +153,10 @@ describe("screens", () => {
     await act(async () => root.render(<OpsDashboard />));
     await settle();
     const decide = container.querySelector('[aria-label="Decide"]')!;
+    expect(decide.textContent).toContain("Approving as");
+    expect(decide.textContent).toContain("Ada");
     const approveBbb = [...decide.querySelectorAll("button")].find((b) => b.getAttribute("aria-label")?.startsWith("Approve: Cut BBB"))!;
-    expect(approveBbb.disabled).toBe(true); // nobody named yet
-    const select = decide.querySelector<HTMLSelectElement>('select[aria-label="Approver"]')!;
-    await act(async () => { select.value = "a@x.com"; select.dispatchEvent(new Event("change", { bubbles: true })); });
+    expect(approveBbb.disabled).toBe(false);
     await act(async () => approveBbb.click());
     await settle();
     expect(approve).toHaveBeenCalledWith("bot_2", "run_2", 0, "a@x.com");
@@ -272,7 +240,7 @@ describe("screens", () => {
     vi.spyOn(botsApi, "proposals").mockResolvedValue({ proposals: [], approvers: ["a@x.com"], enabled: true });
     useLedgerStore.setState({ ledger: { ...ledgerWith([change("d1", "run_1", "bot_1", "PAWTECH"),
       change("t0", "run_0", "bot_1", "PAWTECH", { state: "taken", change: "resume", source: null, taken_at: "2026-12-07T05:00:00Z", taken_by: "Meta (Ads Manager or API)",
-        events: [{ at: "2026-12-07T05:00:00Z", text: "**Restarted** on Meta by the 10:30 IST check.", posted: true }] })]),
+        events: [{ at: "2026-12-07T05:00:00Z", text: "**Restarted** on Meta by the 10:30 IST check." }] })]),
       campaigns: [{ key: "id=1", name: "PAWTECH", brand_id: 20, daily_budget: 4000, status: "ACTIVE", checked_at: "2026-12-08T07:50:00Z" }] } });
     await act(async () => root.render(<OpsDashboard />));
     expect(container.querySelector("h1")?.textContent).toBe("PAWTECH");
@@ -363,7 +331,7 @@ describe("screens", () => {
     expect(location.search).not.toContain("launch");
     expect(useShellStore.getState().opsPage).toBe("bots"); // AppFrame writes ops= from this
     expect(location.search).toContain("bot=bot_m");
-    expect(location.search).toContain("settings=chat");
+    expect(location.search).not.toContain("settings="); // the bot's thread is its chat
     history.replaceState({}, "", "/");
   });
 
@@ -456,14 +424,15 @@ describe("screens", () => {
     expect(text).toContain("Nothing goes live until a named person approves it.");
   });
 
-  it("monitoring page shows the selection per domain and enables Save only after an edit", () => {
-    useMonitoringStore.setState({ state: stateWith(domain()), drafts: { commerce: draftFromConfig(domain().metrics, true) } });
-    act(() => root.render(<MonitoringConfig />));
-    const save = [...container.querySelectorAll("button")].find((b) => b.textContent?.includes("Save"))!;
-    expect(save.disabled).toBe(true);
-    expect(container.querySelector('[aria-label="Metrics monitored in Commerce"]')?.children.length).toBe(1);
-    act(() => useMonitoringStore.getState().updateMetric("commerce", "orders", { label: "Orders placed" }));
-    expect(save.disabled).toBe(false);
-    expect(container.textContent).toContain("Unsaved changes");
+  it("Today opens the daily goal settings from the header", async () => {
+    const value = { daily_goal_net_sales: 300_000, avg_days: 28 };
+    vi.spyOn(botsApi, "todaySettings").mockResolvedValue({ value, version: 0, defaults: value });
+    useShellStore.setState({ opsPage: "dashboard" });
+    useMonitoringStore.setState({ state: stateWith(domain()) });
+    await act(async () => root.render(<OpsDashboard />));
+    const goal = [...container.querySelectorAll("button")].find((b) => b.textContent?.includes("Daily goal"))!;
+    expect(goal).toBeTruthy();
+    await act(async () => { goal.click(); await Promise.resolve(); await Promise.resolve(); });
+    expect(document.body.textContent).toContain("Daily net-sales goal");
   });
 });

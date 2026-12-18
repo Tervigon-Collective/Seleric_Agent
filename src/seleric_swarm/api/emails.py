@@ -37,6 +37,13 @@ def _principal(request: Request) -> Principal:
     return principal
 
 
+def _admin(request: Request) -> Principal:
+    principal = _principal(request)
+    if not principal.is_admin:
+        raise HTTPException(status_code=403, detail="admin role required")
+    return principal
+
+
 def _runtime() -> MailRuntime:
     runtime = get_mail_runtime()
     if runtime is None:
@@ -69,13 +76,13 @@ def _contacts_view(book: ContactBook) -> dict[str, Any]:
 
 @router.get("/contacts")
 def list_contacts(request: Request) -> dict[str, Any]:
-    _principal(request)
+    _admin(request)
     return _contacts_view(load_contacts())
 
 
 @router.post("/contacts")
 def add_contact(body: ContactBody, request: Request) -> dict[str, Any]:
-    _principal(request)
+    _admin(request)
     try:
         book = save_contacts(load_contacts().with_contact(body.name, body.email))
     except ValueError as exc:
@@ -85,7 +92,7 @@ def add_contact(body: ContactBody, request: Request) -> dict[str, Any]:
 
 @router.delete("/contacts/{email}")
 def remove_contact(email: str, request: Request) -> dict[str, Any]:
-    _principal(request)
+    _admin(request)
     try:
         book = save_contacts(load_contacts().without_email(unquote(email)))
     except KeyError as exc:

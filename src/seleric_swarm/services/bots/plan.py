@@ -694,9 +694,9 @@ def _execution(p: dict[str, Any], day: date) -> str:
                       "data runs about two hours behind the clock). The plan stands until it does."]
     if need := p.get("settled_pending"):
         reached = _hhmm(p["today"]["cut"]) if p.get("today") and p["today"].get("cut") is not None else "no full hour"
-        lines += ["", f"!!critical!! The {_ampm(need)} check needs complete data up to {_hhmm(need)}. That hour's "
-                      f"sales, ad spend and visits have not all come in yet — this update only has data to {reached}, "
-                      f"so it is not the {_ampm(need)} review."]
+        lines += ["", f"The {_ampm(need)} check is on the last complete hour: data to {reached}. The hour before "
+                      f"{_hhmm(need)} settles about 75 minutes after it ends; the first update with data to {_hhmm(need)} "
+                      f"confirms the {_ampm(need)} check."]
     if "today" in p:
         t = p["today"]
         gap = (lambda a, b: _rs(a - b) if b else "—")  # noqa: E731
@@ -925,7 +925,7 @@ def summary(p: dict[str, Any]) -> dict[str, Any]:
         "forecast_source": p.get("forecast_source"),
         "forecast_engine": p.get("forecast_engine"),
         "today": {k: t.get(k) for k in ("cut", "placement", "pace_target", "reforecast")} if t else None,
-        # D-287: checkpoint whose settled hour is still incomplete (worker requeue + page-1 banner)
+        # D-287: checkpoint whose settled hour is still incomplete (page-1 note; decided on the last complete hour)
         "settled_pending": p.get("settled_pending"),
         "no_cut": bool(p.get("no_cut")),
     }

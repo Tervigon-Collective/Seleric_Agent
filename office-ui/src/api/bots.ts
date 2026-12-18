@@ -234,6 +234,8 @@ export interface PlanSummary {
 export type Band = "good" | "average" | "bad";
 /** D-283: profit-per-rupee lines: Good at or above ``good_at`` (₹0 = break-even), Bad below ``bad_below``. */
 export interface MeterSettings { days: number; bad_below: number; good_at: number; min_spend: number }
+/** Today pace: daily net-sales goal and rolling-average window (bots.settings key ``today``). */
+export interface TodaySettings { daily_goal_net_sales: number; avg_days: number }
 export interface MeterEntity {
   id: string;
   name: string;
@@ -318,6 +320,10 @@ export interface HotDebugFunnel {
 export interface HotDebugSnapshot {
   brand_id: string;
   day: string;
+  /** Preset or custom window label when not full IST day. */
+  window?: string | null;
+  since?: string | null;
+  until?: string | null;
   refreshed_at?: string | null;
   stale?: boolean;
   errors?: Record<string, string>;
@@ -493,9 +499,16 @@ export class BotsApi {
   hot(brandId = "20"): Promise<HotSnapshot> {
     return this.http.request(`/v1/bots/hot?brand_id=${encodeURIComponent(brandId)}`);
   }
-  /** Realtime stream debug + campaign reconcile. */
-  hotDebug(brandId = "20"): Promise<HotDebugSnapshot> {
-    return this.http.request(`/v1/bots/hot/debug?brand_id=${encodeURIComponent(brandId)}`);
+  /** Realtime stream debug + campaign reconcile. Optional window (5m/30m/1h/…) or since/until ISO. */
+  hotDebug(
+    brandId = "20",
+    opts?: { window?: string; since?: string; until?: string },
+  ): Promise<HotDebugSnapshot> {
+    const q = new URLSearchParams({ brand_id: brandId });
+    if (opts?.window && opts.window !== "today") q.set("window", opts.window);
+    if (opts?.since) q.set("since", opts.since);
+    if (opts?.until) q.set("until", opts.until);
+    return this.http.request(`/v1/bots/hot/debug?${q}`);
   }
   meter(level: "campaign" | "ad", brandId = "20"): Promise<PeerMeter> {
     return this.http.request(`/v1/bots/meter?level=${level}&brand_id=${encodeURIComponent(brandId)}`);
@@ -503,6 +516,12 @@ export class BotsApi {
   meterSettings(): Promise<{ value: MeterSettings; version: number; defaults: MeterSettings }> { return this.http.request("/v1/bots/meter/settings"); }
   saveMeterSettings(expectedVersion: number, value: MeterSettings): Promise<{ value: MeterSettings; version: number; defaults: MeterSettings }> {
     return this.http.request("/v1/bots/meter/settings", {
+      method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ expected_version: expectedVersion, value }),
+    });
+  }
+  todaySettings(): Promise<{ value: TodaySettings; version: number; defaults: TodaySettings }> { return this.http.request("/v1/bots/today/settings"); }
+  saveTodaySettings(expectedVersion: number, value: TodaySettings): Promise<{ value: TodaySettings; version: number; defaults: TodaySettings }> {
+    return this.http.request("/v1/bots/today/settings", {
       method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ expected_version: expectedVersion, value }),
     });
   }

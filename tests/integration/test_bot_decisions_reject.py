@@ -50,6 +50,19 @@ def test_a_rejected_change_is_not_reopened_by_later_briefs_that_day(engine):
         assert events[-1]["rejected_by"] == "asha" and events[-1]["text"].startswith("**Rejected** by asha")
 
 
+def test_a_campaign_has_one_open_recommendation_and_keeps_the_earlier_ones_in_history(engine):
+    pause = {"proposals": [{"entity": "TH-284-CRABDASH TOY-1DEC", "field": "status", "action": "pause", "proposed": "PAUSED",
+                            "reason": "No active ad"}]}
+    with engine.begin() as conn:
+        decisions.recommend(conn, brand_id=20, bot_name="Campaign Execution", run_id="r1", report=pause, now=NOW)
+        decisions.recommend(conn, brand_id=20, bot_name="Campaign Execution", run_id="r2", report=REPORT, now=NOW + timedelta(hours=1))
+        rows = {r["change"]: r for r in conn.execute(text("SELECT change, state, events FROM bots.decisions")).mappings()}
+        assert rows["cut"]["state"] == "recommended" and rows["pause"]["state"] == "dropped"
+        assert rows["pause"]["events"][0]["text"].startswith("**Recommended**")
+        assert rows["pause"]["events"][-1]["text"].startswith("**Replaced** by the Campaign Execution bot")
+        assert len(_open(conn)) == 1
+
+
 def test_ads_switching_off_and_on_are_recorded_but_not_followed_up(engine):
     """D-280: the ads watch's delivery events stay on the campaign; only real changes get 3/24/72 h readings."""
     with engine.begin() as conn:

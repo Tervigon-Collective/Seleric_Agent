@@ -658,6 +658,9 @@ async def _main() -> None:
             listener_stop = threading.Event()
             if runtime.settings.persistence_backend == "postgres" and runtime.settings.database_url:
                 listen_for_runs(runtime.settings.database_url, worker.wake, loop, listener_stop)
+                from seleric_swarm.persistence import retention
+
+                retention.run_daily(runtime.settings.database_url, listener_stop)  # one deleter: this worker
             try:
                 await worker.run_forever(
                     poll_interval_s=args.interval,

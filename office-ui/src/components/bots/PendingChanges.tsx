@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
 import { botsApi, type AdChangeRequest, type BotCreative } from "../../api/bots";
+import { ApproverIdentity } from "../ApproverIdentity";
 import { useBotProposals } from "../../hooks/useBotProposals";
 import { AlertIcon } from "../icons";
 
@@ -48,10 +48,10 @@ export function CreativePreview({ botId, file }: { botId: string; file: BotCreat
   );
 }
 
-/** D-262: Meta changes this bot filed. A named approver runs or rejects each one; the MCP re-checks its guardrails
- * against live values at approval. No login yet (B9): the name is recorded, not verified. */
+/** D-262: Meta changes this bot filed. The signed-in owner runs or rejects each one; the MCP re-checks its guardrails
+ * against live values at approval. */
 export function PendingChanges({ botId }: { botId: string }) {
-  const { rows, approvers, enabled, approver, setApprover, busy, message, decide } = useBotProposals();
+  const { rows, enabled, approver, busy, message, decide } = useBotProposals();
 
   const today = new Date().toDateString();
   const shown = rows.filter((r) => r.status === "previewed" || new Date(r.created_at).toDateString() === today);
@@ -61,12 +61,7 @@ export function PendingChanges({ botId }: { botId: string }) {
     <section aria-label="Changes waiting for approval" className="w-full border-b px-6 py-4 max-md:px-4">
       <div className="flex flex-wrap items-center gap-3">
         <h3 className="m-0 text-sm font-bold">Waiting for approval <span className="tabular-nums text-muted-foreground">{waiting}</span></h3>
-        {waiting > 0 && (
-          <NativeSelect aria-label="Approver" value={approver} onChange={(e) => setApprover(e.target.value)}>
-            <NativeSelectOption value="">Approve as…</NativeSelectOption>
-            {approvers.map((a) => <NativeSelectOption key={a} value={a}>{a}</NativeSelectOption>)}
-          </NativeSelect>
-        )}
+        {waiting > 0 && <ApproverIdentity />}
       </div>
       {!enabled && waiting > 0 && (
         <p className="m-0 mt-2 flex gap-2 text-[12.5px] text-[var(--warning)]"><AlertIcon className="mt-0.5 size-4 shrink-0" />Ad actions are switched off on this server (ADS_ACTIONS_ENABLED); you can reject but not run changes.</p>

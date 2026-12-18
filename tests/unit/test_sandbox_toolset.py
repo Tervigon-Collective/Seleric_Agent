@@ -11,6 +11,7 @@ Fake-context pattern mirrors tests/unit/test_analytics_toolset.py.
 
 from __future__ import annotations
 
+import dataclasses
 import os
 from datetime import UTC, datetime
 
@@ -254,7 +255,7 @@ async def test_oversized_result_spills_to_workdir(tmp_path, monkeypatch) -> None
     monkeypatch.setenv("SELERIC_SANDBOX_RESULT_CHARS", "50")
     result = await sandbox.run_python(ctx, "result = list(range(500))", [eid])
     assert result.success is True
-    spill = tmp_path / ".data" / "sandbox" / "mission-spill" / "result_1.json"
+    spill = tmp_path / ".data" / "sandbox" / "thread-t1" / "result_1.json"  # the conversation's workspace
     assert spill.exists()
     assert "499" in spill.read_text(encoding="utf-8")
     assert "result_1.json" in result.summary
@@ -284,9 +285,58 @@ async def test_writes_files_to_workdir(tmp_path, monkeypatch) -> None:
         [eid],
     )
     assert result.success is True
-    assert (tmp_path / ".data" / "sandbox" / "mission-files" / "out.txt").read_text() == "hi"
+    assert (tmp_path / ".data" / "sandbox" / "thread-t1" / "out.txt").read_text() == "hi"
     assert "out.txt" in result.summary  # filenames are listed in the finding statement
     assert any("1 file" in w for w in result.warnings)
+
+
+@pytest.mark.asyncio
+async def test_workspace_and_its_log_carry_over_to_the_next_turn(tmp_path, monkeypatch) -> None:
+    """Owner 2026-12-17: scratch files and what was done with them last the whole conversation, not one turn."""
+    monkeypatch.setattr(sandbox, "repo_root", lambda: tmp_path)
+    store = InMemoryArtifactStore()
+    eid = _put_evidence(store, value=7.0)
+    first = await sandbox.run_python(
+        FakeRunContext(_deps(store, mission_id="turn-1")),
+        "import os\nopen(os.path.join(WORKDIR, 'base.json'), 'w').write(str(evidence[0]['value']))\nresult = 'saved'",
+        [eid], purpose="save the base",
+    )
+    assert first.success is True
+    later = _deps(InMemoryArtifactStore(), mission_id="turn-2")  # next message: new mission, nothing fetched yet
+    note = sandbox.workspace_note(later)
+    assert "base.json" in note and "save the base" in note
+    res = await sandbox.run_python(
+        FakeRunContext(later), "import os\nresult = float(open(os.path.join(WORKDIR, 'base.json')).read()) * 2",
+    )
+    assert res.success is True and "14.0" in res.summary
+    assert res.artifact_ids == []  # no fetched evidence: no Finding, and the model is told the figures are not current
+    assert any("earlier turns" in w for w in res.warnings)
+
+
+@pytest.mark.asyncio
+async def test_nothing_fetched_and_empty_workspace_is_still_refused(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(sandbox, "repo_root", lambda: tmp_path)
+    res = await sandbox.run_python(FakeRunContext(_deps(InMemoryArtifactStore())), "result = 1")
+    assert res.success is False and res.error_code == "INSUFFICIENT_EVIDENCE"
+
+
+def test_the_workspace_follows_the_thread() -> None:
+    deps = _deps(InMemoryArtifactStore())
+    run = dataclasses.replace(deps, principal=Principal(principal_id="p", workspace_id="ws1", user_id="bot:b7"),
+                              thread_id="bot-b7-run9")  # a standing bot run's own thread stays isolated
+    assert sandbox.workspace_key(run) == "thread-bot-b7-run9"
+    assert sandbox.workspace_key(deps) == "thread-t1"
+
+
+@pytest.mark.asyncio
+async def test_a_files_only_script_must_read_the_workspace(tmp_path, monkeypatch) -> None:
+    """With nothing fetched, a script that does not read WORKDIR would only be typed-in numbers made quotable."""
+    monkeypatch.setattr(sandbox, "repo_root", lambda: tmp_path)
+    deps = _deps(InMemoryArtifactStore())
+    (tmp_path / ".data" / "sandbox" / "thread-t1").mkdir(parents=True)
+    (tmp_path / ".data" / "sandbox" / "thread-t1" / "saved.csv").write_text("a\n1\n")
+    res = await sandbox.run_python(FakeRunContext(deps), "result = 42177")
+    assert res.success is False and res.error_code == "INSUFFICIENT_EVIDENCE"
 
 
 @pytest.mark.asyncio
@@ -478,3 +528,38 @@ async def test_disallowed_import_still_refused_with_stats_stack() -> None:
     eid = _put_evidence(store)
     res = await sandbox.run_python(FakeRunContext(_deps(store)), "import urllib.request", [eid])
     assert not res.success and res.retryable and "urllib" in res.summary
+
+
+@pytest.mark.asyncio
+async def test_round_constants_are_not_mistaken_for_typed_in_figures() -> None:
+    """Live 2026-12-03..17: 0.4 (a 40% cap), 3000 and 4800 (budgets) were refused ~90 times because some fetched value
+    sat within half a paisa of them. A round constant is a choice, not a copied figure; a specific one still is."""
+    store = InMemoryArtifactStore()
+    ids = [_put_evidence(store, value=v) for v in (0.4, 3000.0, 4800.0, 26942.7)]
+    ok = await sandbox.run_python(FakeRunContext(_deps(store)),
+                                  "cap, floor, top = 0.4, 3000, 4800\nresult = sum(e['value'] for e in evidence) * cap + floor + top", ids)
+    assert ok.success is True
+    typed = await sandbox.run_python(FakeRunContext(_deps(store)), "result = 26942.7 * 2", ids)
+    assert typed.success is False and "26942.7" in typed.summary
+
+
+@pytest.mark.asyncio
+async def test_timezone_data_can_be_read() -> None:
+    pytest.importorskip("pandas")
+    if not os.path.isdir("/usr/share/zoneinfo"):
+        pytest.skip("no system tz database")
+    store = InMemoryArtifactStore()
+    eid = _put_evidence(store)
+    res = await sandbox.run_python(FakeRunContext(_deps(store)),
+                                   "import pandas as pd\nresult = str(pd.Timestamp('2026-12-01 10:00', tz='UTC').tz_convert('Asia/Kolkata'))", [eid])
+    assert res.success is True, res.summary
+    assert "15:30" in res.summary
+
+
+@pytest.mark.asyncio
+async def test_a_none_value_error_says_where_the_nones_are() -> None:
+    store = InMemoryArtifactStore()
+    eid = _put_evidence(store)
+    rows = [{"metric_id": "net_sales", "value": 5.0, "period": "current"}, {"metric_id": "net_sales", "value": None, "period": "current"}]
+    res = await sandbox.run_python(FakeRunContext(_deps(store)), "result = sum(e['value'] for e in evidence)", [eid], rows=rows)
+    assert res.success is False and "1 of the 2 rows have value None" in res.summary

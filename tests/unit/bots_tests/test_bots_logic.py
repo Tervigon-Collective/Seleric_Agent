@@ -122,7 +122,7 @@ def test_brief_names_trigger_version_and_merged_signals():
            "merged": [{"kind": "signal", "reason": "critical finding F1"}]}
     text = worker.brief(bot, run, [])
     assert "version 3" in text and "Watch Meta." in text and "critical finding F1" in text
-    assert "submit_run_result" in text and "never change ads yourself" in text and "unverified" in text
+    assert "submit_run_result" in text and "unless a tool result says it was applied" in text and "unverified" in text
     assert "format document" in text and "## What was achieved" not in text  # no hardcoded report outline
     limits = worker.brief(bot, run, [], limits="Your limits (set by the team): ...")
     assert limits.index("Watch Meta.") < limits.index("Your limits") and "Your limits" not in text
@@ -209,6 +209,12 @@ class _Conn:
         if sql.startswith("SELECT 1 FROM bots.runs"):
             return _Rows([(1,)] if self.running else [])
         return _Rows(rowcount=self.deleted)
+
+
+def test_the_blank_template_presets_nothing():
+    tpl = store.templates()["blank"]
+    assert not any(tpl.get(k) for k in ("tools", "triggers", "skills", "instructions", "role", "pilot"))
+    assert not tpl["notify"]["email"]
 
 
 def test_a_second_bot_from_one_template_gets_a_numbered_name():

@@ -57,7 +57,7 @@ class ExecutionLimits:
     max_cube_queries: int = 600
     max_causal_queries: int = 80
     max_prediction_calls: int = 80
-    max_python_calls: int = 10
+    max_python_calls: int = 50  # a deep analysis is many small scripts over one dataset (owner 2026-12-17)
     max_runtime_seconds: float = 900.0
     # Per-MCP-call timeout to prevent stuck queries from blocking the mission.
     mcp_call_timeout_s: float = 15.0
@@ -98,6 +98,8 @@ class SelericDeps:
     # The date axis the user picked for this chat ("order_date" | "event_date"); None leaves it to Core's default.
     # Applied to MCP calls by the tool layer (mcp_toolset, toolsets/_data), never written into the prompt.
     date_axis: str | None = None
+    # Catalogue views this Dashboard session may query. None leaves the catalogue whole (bots, API key).
+    data_views: frozenset[str] | None = None
     # Bot / workspace brand forced onto every Meta/ads tool call (never a Core soft-default).
     brand_id: str | None = None
     # Meta act_… for this brand (from live-monitor); required with brand_id on ads tools that take account_id.

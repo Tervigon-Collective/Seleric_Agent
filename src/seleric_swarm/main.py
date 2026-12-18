@@ -11,7 +11,7 @@ from uuid import uuid4
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
-from starlette.responses import Response, StreamingResponse
+from starlette.responses import RedirectResponse, Response, StreamingResponse
 
 from seleric_swarm.agent.runner import run_v3_mission
 from seleric_swarm.api.async_missions import (
@@ -26,6 +26,8 @@ from seleric_swarm.api.bots import hot_hooks_router as hot_hooks_router
 from seleric_swarm.api.bots import router as bots_router
 from seleric_swarm.api.business_state import router as business_state_router
 from seleric_swarm.api.conversations import router as conversations_router
+from seleric_swarm.api.dashboard_auth import authenticate_request as dashboard_authenticate_request
+from seleric_swarm.api.dashboard_auth import router as dashboard_auth_router
 from seleric_swarm.api.emails import router as emails_router
 from seleric_swarm.api.live_config import router as live_config_router
 from seleric_swarm.api.mission_access import request_principal, require_mission_access
@@ -175,6 +177,7 @@ async def chatgpt_auth_callback(request: Request):
 
 
 app.include_router(conversations_router)
+app.include_router(dashboard_auth_router)
 app.include_router(phase7_router)
 app.include_router(emails_router)
 app.include_router(model_settings_router)
@@ -263,14 +266,21 @@ app.add_middleware(
     trust_identity_headers=bool(
         getattr(_settings_boot, "trust_identity_headers", False)
     ),
+    authenticator=(
+        dashboard_authenticate_request
+        if (getattr(_settings_boot, "dashboard_api_url", "") or "").strip()
+        else None
+    ),
 )
 app.add_middleware(RequestIdMiddleware)
 _local_cors = _settings_boot is None or _settings_boot.is_dev_surface()
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"] if _local_cors else [],
+    # Credentials cannot be combined with a wildcard origin. The regex covers
+    # the Vite dev server; production UI is same-origin under /ui.
+    allow_origins=[],
     allow_origin_regex=r"https?://(localhost|127\.0\.0\.1)(:\d+)?" if _local_cors else None,
-    allow_credentials=False,
+    allow_credentials=_local_cors,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -346,21 +356,10 @@ class PingRequest(BaseModel):
     message: str = "ping"
 
 
-@app.get("/")
-def root() -> dict[str, Any]:
-    return {
-        "name": "Seleric Intelligence Swarm",
-        "status": "ok",
-        "docs": "/docs",
-        "health": "/health",
-        "readyz": "/readyz",
-        "ready": "/ready",
-        "missions": "POST /v1/missions",
-        "mission_get": "GET /v1/missions/{mission_id}",
-        "mission_cancel": "POST /v1/missions/{mission_id}/cancel",
-        "mission_events": "GET /v1/missions/{mission_id}/events",
-        "mission_trace": "GET /v1/missions/{mission_id}/trace",
-    }
+@app.get("/", include_in_schema=False)
+def root() -> RedirectResponse:
+    """Browsers that open the bare host land on the Office UI."""
+    return RedirectResponse(url="/ui/", status_code=302)
 
 
 @app.get("/health")
@@ -449,6 +448,9 @@ def _stream_mission_response(
     onto a queue the generator drains into ``answer.delta`` frames. The final
     mission object rides the terminal ``answer.completed`` frame.
     """
+    from seleric_swarm.api.access_scope import answer_views
+
+    views = answer_views(principal)
     queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
 
     def on_stream(kind: str, text: str = "") -> None:
@@ -474,6 +476,7 @@ def _stream_mission_response(
                 thread_id=session_id,
                 run_id=request_id,
                 on_stream=on_stream,
+                data_views=views,
             )
             queue.put_nowait(("__done__", dispatched))
         except Exception as exc:  # surface as a terminal error frame, never hang
@@ -541,6 +544,10 @@ async def create_mission(
 ) -> Any:
     runtime = get_runtime()
     principal = request_principal(request)
+    from seleric_swarm.api.access_scope import answer_views
+
+    _views = answer_views(principal)
+    _view_list = None if _views is None else sorted(_views)
     if req.mode != "read_only":
         raise HTTPException(status_code=400, detail="Only read_only mode is allowed in V1")
     if req.execution_mode != "development":
@@ -649,6 +656,7 @@ async def create_mission(
             full_strategy=req.full_strategy,
             execution_mode=req.execution_mode,
             schedule=False,
+            data_views=_view_list,
         )
         background_tasks.add_task(
             publish_durable_mission,
@@ -863,14 +871,12 @@ try:
     _ui_dist = repo_root() / "office-ui" / "dist"
     if (_ui_dist / "index.html").is_file():
 
-        # MVP: hand the shared API key to the bundled UI so users need no setup.
-        # Anyone who can load /ui/ can therefore call /v1 — replace with real
-        # user login before this is more than an MVP.
+        # The shared API key stays on the server. The browser signs in through
+        # /v1/auth/login and sends the httpOnly session cookie.
         @app.get("/ui/config.js", include_in_schema=False)
         def office_ui_config() -> Response:
-            key = getattr(_settings_boot, "api_key", "") or ""
             return Response(
-                f"window.__SELERIC_API_KEY__ = {json.dumps(key)};\n",
+                'window.__SELERIC_API_KEY__ = "";\n',
                 media_type="application/javascript",
                 headers={"Cache-Control": "no-store"},
             )

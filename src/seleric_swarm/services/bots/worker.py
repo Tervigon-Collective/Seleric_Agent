@@ -3,7 +3,8 @@
     python -m seleric_swarm.services.bots.worker            # loop
     python -m seleric_swarm.services.bots.worker --once     # one tick + drain the queue, then exit
 
-A bot run is an ordinary agent mission (``run_v3_mission``) with the bot's brief and its extra read-only tools.
+A bot run is an ordinary agent mission (``run_v3_mission``) with the bot's brief: every tool the main chat has,
+plus the bot's own (its tools and skills).
 Every tool call the run made is copied into ``bots.activity`` afterwards, which is what the right sidebar shows.
 """
 
@@ -213,14 +214,13 @@ def tool_activity(steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
 BOT_TURN_BUDGET_S = float(os.getenv("BOTS_TURN_BUDGET_S", "480"))
 
 
-def policy(bot: dict[str, Any]) -> Any:
-    """The bot's own loop limits (the chat defaults are too small for a standing review) and no email tools."""
-    from seleric_swarm.agent.local_tools import ANALYSIS_TOOLS
+def policy(bot: dict[str, Any], deep: bool = False) -> Any:
+    """The bot's own loop limits (the chat defaults are too small for a standing review); every chat tool, email included.
+    ``deep``: a standing run is a report, so it starts with the deep-analysis effort and room (chat escalates itself)."""
     from seleric_swarm.agent.loop import MAX_STEPS, TurnPolicy
 
     calls = int(bot["limits"]["max_tool_calls"])
-    return TurnPolicy(max_steps=max(MAX_STEPS, calls // 2), max_tool_calls=calls, budget_s=BOT_TURN_BUDGET_S,
-                      local_tools=ANALYSIS_TOOLS)
+    return TurnPolicy(max_steps=max(MAX_STEPS, calls // 2), max_tool_calls=calls, budget_s=BOT_TURN_BUDGET_S, deep=deep)
 
 
 def thread_of(bot: dict[str, Any], run: dict[str, Any]) -> str:
@@ -292,8 +292,7 @@ async def execute(runtime: Any, run: dict[str, Any]) -> None:
         trigger = conn.execute(text("SELECT detail FROM bots.activity WHERE run_id = :r AND kind = 'trigger' ORDER BY id LIMIT 1"),
                                {"r": run["run_id"]}).scalar() or {}
         findings = finding_handoff.load_findings(conn, finding_handoff.finding_ids_from_run(trigger, run.get("merged")))
-        uploads = (creatives.recent(conn, bot["bot_id"])
-                   if run["trigger_kind"] == "chat" and proposals.TOOL in bot["run_tools"] else [])
+        uploads = creatives.recent(conn, bot["bot_id"]) if run["trigger_kind"] == "chat" else []
     if run["trigger_kind"] == "signal" and ((trig or {}).get("config") or {}).get("pause_on_hit"):
         await _stop_rule(bot, run, trigger)
     decisions: dict[str, dict[str, Any]] = {}
@@ -361,16 +360,20 @@ async def execute(runtime: Any, run: dict[str, Any]) -> None:
         result_tools = (report.result_tool(held, ctx_camps, step_pct=step_pct, floor=floor, owned=owned.values()),)
     try:
         from seleric_swarm.exploration.space import default_meta_account_id
+        from seleric_swarm.services.live_monitor.actions import actions_enabled
 
         brand = str(bot["brand_id"])
+        # Same ad tools as the main chat, on every run kind: the bot's instructions decide when to propose a change;
+        # whether it applies without a person is the bot's auto_apply limit (proposals.policy_text).
+        proposes = proposals.TOOL in bot["run_tools"] or actions_enabled()
         dispatched = await run_v3_mission(
             runtime, query=question(run, trig, format_text) + track + creatives.describe(uploads), mission_id=mission_id, thread_id=thread_of(bot, run),
             owner_user_id=f"bot:{bot['bot_id']}", bot_brief=brief(bot, run, history, recalled, documents, findings, proposals.policy_text(bot, tenant, owned)),
-            extra_tools=tuple(t for t in bot["run_tools"] if t != proposals.TOOL), policy=policy(bot), brand_id=brand,
+            extra_tools=tuple(sorted({*(t for t in bot["run_tools"] if t != proposals.TOOL),
+                                      *(proposals.chat_lookups() if proposes else ())})),
+            policy=policy(bot, deep=standing), brand_id=brand,
             meta_account_id=default_meta_account_id(brand) or None,
-            # owner 2026-12-08: scheduled briefs advise; changes are filed from chat (or opened by the plan, below)
-            local_tools=(*(proposals.build(bot, run["run_id"], default_meta_account_id(brand))
-                           if proposals.TOOL in bot["run_tools"] and run["trigger_kind"] == "chat" else ()),
+            local_tools=(*(proposals.build(bot, run["run_id"], default_meta_account_id(brand)) if proposes else ()),
                          *finding_handoff.recommend_tool(findings, decisions),
                          *meter_tool.build(bot, meters_seen),
                          *settings_tools.document_tools(bot["bot_id"], run["run_id"], documents, mem=mem),
@@ -454,6 +457,9 @@ async def execute(runtime: Any, run: dict[str, Any]) -> None:
         outcome, why = "action_needed", f"Changed on Meta without a person: {made}"
     calls = tool_activity(steps)
     run_report = report.build(run, res, steps)
+    if run_report and not made:  # owner 2026-12-18: a context restates the verdict from its data (repeats aren't new)
+        for ctx in used:
+            outcome, why = ctx.restate(run_report, ctx_report, outcome, why)
     # written by code from data, after the model's text and before the OUTCOME line
     blocks: list[str] = [b for ctx in used for b in ctx.blocks(run, run_report)]
     if specs and dec_text:  # D-279: the last brief's decisions, decided in code

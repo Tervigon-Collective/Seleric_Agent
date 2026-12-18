@@ -22,6 +22,7 @@ from sqlalchemy.engine import Connection
 
 IST = ZoneInfo("Asia/Kolkata")
 KEY = "meter"
+# Code fallback when hot_path.yaml has no meter:; prefer load_defaults().
 DEFAULTS: dict[str, Any] = {"days": 14, "bad_below": -0.5, "good_at": 0.0, "min_spend": 1000.0}
 LEVELS = {"campaign": ("campaign_name", "channel"), "ad": ("campaign_name", "channel", "ad_id", "ad_name")}
 MEASURES = ["campaign_ad_spend", "campaign_net_sales", "campaign_returns_closed"]
@@ -36,6 +37,22 @@ class SettingsError(ValueError):
 
 class Conflict(SettingsError):
     pass
+
+
+def load_defaults() -> dict[str, Any]:
+    """Operator defaults from hot_path.yaml ``meter:``; code DEFAULTS only if the file is absent."""
+    try:
+        from seleric_swarm.services.bots import hot_config
+
+        raw = hot_config.load().get("meter")
+        m = raw if isinstance(raw, dict) else {}
+        out = dict(DEFAULTS)
+        for k in DEFAULTS:
+            if k in m and m[k] is not None:
+                out[k] = m[k]
+        return check(out)
+    except Exception:
+        return dict(DEFAULTS)
 
 
 def check(value: dict[str, Any]) -> dict[str, Any]:
@@ -55,10 +72,11 @@ def check(value: dict[str, Any]) -> dict[str, Any]:
 
 
 def settings(conn: Connection) -> tuple[dict[str, Any], int]:
+    defaults = load_defaults()
     row = conn.execute(text("SELECT value, version FROM bots.settings WHERE key = :k"), {"k": KEY}).first()
     if not row:
-        return dict(DEFAULTS), 0
-    return {k: row[0].get(k, v) for k, v in DEFAULTS.items()}, int(row[1])  # keys of an older shape are dropped
+        return dict(defaults), 0
+    return {k: row[0].get(k, v) for k, v in defaults.items()}, int(row[1])  # keys of an older shape are dropped
 
 
 def save(conn: Connection, value: dict[str, Any], expected_version: int, by: str) -> tuple[dict[str, Any], int]:

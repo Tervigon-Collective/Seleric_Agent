@@ -125,13 +125,15 @@ services:
       # Who may enter the planner's figures: "Finance=Asha,Ravi;Warehouse=Meena". Empty = nobody.
       PLAN_INPUT_OWNERS: ${PLAN_INPUT_OWNERS:-}
       API_KEY: ${API_KEY:-}
+      # Live Dashboard login (https://dashboard.seleric.com). Empty keeps API-key auth.
+      DASHBOARD_API_URL: ${DASHBOARD_API_URL:-}
       # POST /v1/voice/token (the browser's room join) is served by this service.
       VOICE_ENABLED: ${VOICE_ENABLED:-false}
       LIVEKIT_URL: ${LIVEKIT_URL:-}
       LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:-}
       LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:-}
       AGENT_LLM_TIMEOUT_S: ${AGENT_LLM_TIMEOUT_S:-240}
-      MISSION_TIMEOUT_S: ${MISSION_TIMEOUT_S:-420}
+      MISSION_TIMEOUT_S: ${MISSION_TIMEOUT_S:-900}
       BUSINESS_STATE_REFRESH_ENABLED: "0"
       HOT_SQLITE_DIR: ${HOT_SQLITE_DIR:-/app/.data/hot}
       HOT_SHOPIFY_WEBHOOK_SECRET: ${HOT_SHOPIFY_WEBHOOK_SECRET:-}
@@ -159,6 +161,8 @@ services:
     volumes:
       - domain_health:/app/.data/domain_health_snapshots
       - hot_sqlite:/app/.data/hot
+      # run_python's per-conversation / per-bot workspaces: survive rebuilds, shared with recovery and bots-cron
+      - sandbox:/app/.data/sandbox
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/readyz"]
       interval: 15s
@@ -180,7 +184,7 @@ services:
     # SIGTERM makes the worker stop claiming and drain running missions (up to
     # RUN_DRAIN_TIMEOUT_S, > MISSION_TIMEOUT_S). The grace period must outlast the
     # drain, or docker SIGKILLs a mission mid-run on every redeploy.
-    stop_grace_period: ${RUN_STOP_GRACE_PERIOD:-9m}
+    stop_grace_period: ${RUN_STOP_GRACE_PERIOD:-17m}
     environment:
       APP_ENV: ${APP_ENV:-production}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
@@ -201,7 +205,7 @@ services:
       RUN_LEASE_S: ${RUN_LEASE_S:-60}
       RUN_HEARTBEAT_S: ${RUN_HEARTBEAT_S:-15}
       RUN_MAX_ATTEMPTS: ${RUN_MAX_ATTEMPTS:-3}
-      RUN_DRAIN_TIMEOUT_S: ${RUN_DRAIN_TIMEOUT_S:-480}
+      RUN_DRAIN_TIMEOUT_S: ${RUN_DRAIN_TIMEOUT_S:-960}
       RUN_RETRY_DELAY_S: ${RUN_RETRY_DELAY_S:-5}
       BLOB_BACKEND: ${BLOB_BACKEND:-minio}
       MINIO_ENDPOINT: ${MINIO_ENDPOINT:-minio:9000}
@@ -240,7 +244,7 @@ services:
       SELERIC_MCP_TOKEN: ${SELERIC_MCP_TOKEN:-}
       API_KEY: ${API_KEY:-}
       AGENT_LLM_TIMEOUT_S: ${AGENT_LLM_TIMEOUT_S:-240}
-      MISSION_TIMEOUT_S: ${MISSION_TIMEOUT_S:-420}
+      MISSION_TIMEOUT_S: ${MISSION_TIMEOUT_S:-900}
       BUSINESS_STATE_REFRESH_ENABLED: "0"
     # Join the external laya_default network so JEV/Laya is reachable as
     # http://laya-serve:8000 (its 127.0.0.1 host port is not reachable from
@@ -253,6 +257,7 @@ services:
     # snapshots the api container's refresh loop writes (see api volumes).
     volumes:
       - domain_health:/app/.data/domain_health_snapshots
+      - sandbox:/app/.data/sandbox  # missions run here; bots-cron inherits it through extends
     depends_on:
       api:
         condition: service_healthy
@@ -268,7 +273,7 @@ services:
     environment:
       RUN_WORKER_ID: bots-worker
       BOTS_ENABLED: ${BOTS_ENABLED:-true}
-      # D-268: the hourly campaign brief takes 4-5 min; room above the chat 420 s mission cap
+      # D-268: the hourly campaign brief takes 4-5 min (chat missions: 900 s since 2026-12-17, deep python analysis)
       BOTS_TURN_BUDGET_S: ${BOTS_TURN_BUDGET_S:-600}
       MISSION_TIMEOUT_S: ${BOTS_MISSION_TIMEOUT_S:-660}
       HOT_SQLITE_DIR: ${HOT_SQLITE_DIR:-/app/.data/hot}
@@ -325,8 +330,9 @@ services:
       VOICE_NARRATION_ENABLED: ${VOICE_NARRATION_ENABLED:-true}
       VOICE_MISSION_TIMEOUT_S: ${VOICE_MISSION_TIMEOUT_S:-600}
       VOICE_RECORDING_ENABLED: ${VOICE_RECORDING_ENABLED:-false}
-      # The worker calls the API as a service client and carries the real
-      # principal in identity headers (see 01_ARCHITECTURE.md §5).
+      # The worker calls the API with the short-lived grant minted for the
+      # signed-in person (voice/grant.py). API_KEY remains only for rooms
+      # minted before that grant existed.
       API_KEY: ${API_KEY:-}
       # Must be the in-network service name, not localhost — the worker runs
       # in its own container. seleric_api_url also accepts SELERIC_API_BASE_URL
@@ -529,6 +535,7 @@ volumes:
   domain_health:
   hot_sqlite:
   forecast_reports:
+  sandbox:
 
 networks:
   default:

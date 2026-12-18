@@ -31,9 +31,7 @@ function RangeStrip({ p10, p50, p90 }: { p10: number; p50: number; p90: number }
 function Forecast() {
   const f = useMeterStore((s) => s.forecast);
   const loading = useMeterStore((s) => s.forecastLoading);
-  const error = useMeterStore((s) => s.forecastError);
   if (loading && !f) return <p className="m-0 text-[13px] text-muted-foreground">Loading today’s forecast…</p>;
-  if (error && !f) return <p className="m-0 text-[13px] text-muted-foreground">Forecast not available: {error}</p>;
   if (!f || f.p50 == null) return <p className="m-0 text-[13px] text-muted-foreground">No forecast yet for today.</p>;
   const t = f.today;
   const pace = t?.placement != null && t.pace_target ? t.placement / t.pace_target : null;
@@ -48,7 +46,7 @@ function Forecast() {
   return (
     <div aria-label="Forecast">
       <div className="flex items-baseline justify-between gap-3">
-        <div className="text-[13px] font-medium">Gross sales & returns · today</div>
+        <div className="text-[13px] font-medium">Forecasted gross sales and returns</div>
         <div className="text-[12px] text-muted-foreground">Shopify</div>
       </div>
       {/* Three figures in order: gross (main) → returns → net */}

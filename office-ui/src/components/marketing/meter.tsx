@@ -18,7 +18,9 @@ const REASON: Record<NonNullable<MeterEntity["reason"]>, string> = { low_spend: 
 /** The window and basis in words, so a "Reduce" beside "Average" can be explained (different windows). */
 export function meterBasis(m: PeerMeter): string {
   const s = m.settings;
-  return `profit per ₹ over the last ${s.days} days: Good makes ${s.good_at > 0 ? `${rupees(s.good_at)} or more` : "money"}, Bad loses more than ₹${Math.abs(s.bad_below).toFixed(2)} per ₹`;
+  const good = Number.isFinite(s.good_at) && s.good_at > 0 ? `${rupees(s.good_at)} or more` : "money";
+  const bad = Number.isFinite(s.bad_below) ? `loses more than ₹${Math.abs(s.bad_below).toFixed(2)} per ₹` : "loses money";
+  return `profit per ₹ over the last ${s.days} days: Good makes ${good}, Bad ${bad}`;
 }
 
 function bandOf(v: number, cuts: { low: number; high: number }): Band {

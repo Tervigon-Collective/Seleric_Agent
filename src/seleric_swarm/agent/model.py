@@ -39,6 +39,8 @@ AGENT_LLM_TIMEOUT_S = float(os.getenv("AGENT_LLM_TIMEOUT_S", "45"))
 
 # ---- the single reasoning loop's model ----------------------------------------------------------
 LOOP_MAX_TOKENS = int(os.getenv("AGENT_MAX_TOKENS", "2000"))
+# A deep turn (escalate, a bot's standing run) writes a full analysis: the visible answer gets this much room.
+LOOP_DEEP_MAX_TOKENS = int(os.getenv("AGENT_DEEP_MAX_TOKENS", "8000"))
 # Reasoning tokens count toward the completion cap: without headroom a reasoning model spends the whole cap thinking.
 LOOP_REASONING_BUDGET = int(os.getenv("AGENT_REASONING_BUDGET", "6000"))
 LOOP_REASONING_EFFORT: Any = os.getenv("AGENT_REASONING_EFFORT", "low")
@@ -67,6 +69,18 @@ def set_loop_effort(effort: str | None) -> None:
             holder.pop("effort", None)
 
 
+def mark_deep_turn() -> None:
+    """``escalate`` also gives the rest of the turn the deep-analysis step and time budget (``loop._Budget``)."""
+    holder = _EFFORT.get()
+    if holder is not None:
+        holder["deep"] = "1"
+
+
+def is_deep_turn() -> bool:
+    holder = _EFFORT.get()
+    return bool(holder and holder.get("deep"))
+
+
 def loop_effort() -> str | None:
     holder = _EFFORT.get()
     return holder.get("effort") if holder else None
@@ -81,14 +95,26 @@ def is_reasoning_model(name: str) -> bool:
     return n.startswith("gpt-") and major.isdigit() and int(major) >= 5
 
 
+# Thinking tokens count toward the completion cap: high thinking burns it before any tool call
+# (2026-12-06 Campaign Execution: high + default 6k -> "hit its token limit before producing any output").
+THINKING_BUDGET = {"minimal": 2_000, "low": 4_000, "medium": 12_000, "high": 28_000}
+
+
 class EffortModel(WrapperModel):
-    """Raises the reasoning effort of the wrapped reasoning model once ``escalate`` has set it for this mission."""
+    """Raises the reasoning effort of the wrapped reasoning model once ``escalate`` has set it for this mission, and
+    gives a deep turn's answer room to be a full analysis."""
 
     def _with_effort(self, model_settings: ModelSettings | None) -> ModelSettings | None:
-        effort = loop_effort()
-        if not effort:
+        effort, deep = loop_effort(), is_deep_turn()
+        if not effort and not deep:
             return model_settings
-        return {**(model_settings or {}), "openai_reasoning_effort": effort}  # type: ignore[return-value]
+        out: dict[str, Any] = {**(model_settings or {})}
+        if effort:
+            out["openai_reasoning_effort"] = effort
+        if deep:
+            out["max_tokens"] = LOOP_DEEP_MAX_TOKENS + THINKING_BUDGET.get(str(effort or LOOP_REASONING_EFFORT),
+                                                                           LOOP_REASONING_BUDGET)
+        return out  # type: ignore[return-value]
 
     async def request(
         self,
@@ -145,11 +171,7 @@ def resolve_loop_model(settings: Settings) -> Model:
     def tuning_for(name: str, thinking: str | None, reasoning: bool) -> OpenAIChatModelSettings:
         if reasoning:
             effort = thinking or LOOP_REASONING_EFFORT
-            # High thinking burns completion tokens before any tool call; size the cap by effort
-            # (2026-12-06 Campaign Execution: high + default 6k → "hit its token limit before producing any output").
-            budget = {"minimal": 2_000, "low": 4_000, "medium": 12_000, "high": 28_000}.get(
-                str(effort), LOOP_REASONING_BUDGET
-            )
+            budget = THINKING_BUDGET.get(str(effort), LOOP_REASONING_BUDGET)
             return OpenAIChatModelSettings(
                 openai_reasoning_effort=effort,
                 max_tokens=LOOP_MAX_TOKENS + budget,

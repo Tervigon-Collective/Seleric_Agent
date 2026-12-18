@@ -71,6 +71,57 @@ def test_a_decision_title_says_the_change_in_words():
     assert decisions.title(d) == "Decision · Cut TH-336-PAWTECH-2DEC-UGC · ₹4,000 → ₹3,600 a day"
 
 
+def test_drop_overtaken_clears_pause_when_already_not_delivering_or_ad_returns(monkeypatch):
+    """Pause for 'no active ad' must leave Waiting for you once Meta shows done, or once delivery resumes."""
+    from seleric_swarm.services.bots import live_state
+
+    key, name = "id=99", "DOG HARNESS-CTL-9DEC"
+    when = "2026-12-14T07:00:00+00:00"
+    said = {"run_id": "r1", "bot": "Campaign Execution", "at": "2026-12-13T09:21:00+00:00",
+            "reason": "no active ad; estimated loss ₹3,865 over the prior ten days."}
+    base = {
+        "decision_id": "d1", "brand_id": 20, "campaign_key": key, "campaign_name": name,
+        "change": "pause", "state": "recommended", "recommended_by": [said],
+        "updated_at": datetime(2026, 12, 13, 9, 21, tzinfo=UTC), "events": [],
+    }
+    dropped_lines: list[str] = []
+
+    class _Map:
+        def mappings(self):
+            return [base]
+
+    class _DropConn:
+        def execute(self, sql, params=None):
+            q = str(sql)
+            if "FROM bots.decisions WHERE state = 'recommended'" in q:
+                return _Map()
+            if "UPDATE bots.decisions SET events" in q:
+                dropped_lines.append(str((params or {}).get("e") or ""))
+            return _Map()
+
+    # Case 1: still no delivering ad → verdict done → drop
+    off = live_state.annotate({
+        live_state.CAMPAIGNS: {"rows": {key: {"effective_status": "ACTIVE", "daily_budget": 3000.0}},
+                               "names": {key: name}, "checked_at": when},
+        live_state.ADS: {"rows": {}, "names": {}, "checked_at": when},
+    })
+    monkeypatch.setattr(live_state, "latest", lambda conn, brand: off)
+    assert decisions.drop_overtaken(_DropConn(), datetime(2026, 12, 14, 7, 5, tzinfo=UTC)) == 1
+    assert dropped_lines and "Already not running" in dropped_lines[0]
+
+    # Case 2: an ad is delivering again → drop stale no-active-ad pause
+    dropped_lines.clear()
+    on = live_state.annotate({
+        live_state.CAMPAIGNS: {"rows": {key: {"effective_status": "ACTIVE", "daily_budget": 3000.0}},
+                               "names": {key: name}, "checked_at": when},
+        live_state.ADS: {"rows": {"campaign_id=99,id=a1": {"campaign_id": "99", "effective_status": "ACTIVE"}},
+                         "names": {}, "checked_at": when},
+    })
+    monkeypatch.setattr(live_state, "latest", lambda conn, brand: on)
+    assert decisions.drop_overtaken(_DropConn(), datetime(2026, 12, 14, 7, 5, tzinfo=UTC)) == 1
+    assert dropped_lines and "delivering again" in dropped_lines[0].casefold()
+
+
 class _Rows:
     def __init__(self, row):
         self.row = row

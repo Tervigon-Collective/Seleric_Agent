@@ -1,0 +1,66 @@
+Metrics with full data: Marketing, Funnel, E-commerce (D-263)
+Checked against ClickHouse, brand 20, 2026-12-15. 35 metrics.
+
+MARKETING (15)
+ad_spend - Ad spend
+1 / mer - Ad spend / net sales
+pnl_cac - Blended CAC
+net_roas - Net ROAS
+cost_per_order - CPA (ad spend / orders)
+campaign_contribution_per_order - Contribution per order (break-even CPA) [branch d263/a06-metrics, not deployed]
+cpm - CPM
+link_ctr - Link CTR, Meta only [branch d263/a06-metrics, not deployed]
+cost_per_link_click - Link CPC
+active_creatives - Active creatives, Meta only [branch d263/a06-metrics, not deployed]
+hook_rate - Hook rate (filter creative_type = VIDEO)
+hold_rate_15s - Hold rate (filter creative_type = VIDEO)
+(not in catalogue) - Profitable campaign spend share (window rule open, Q-A8)
+(not in catalogue) - Creative fatigue risk (logic in bot_eda.fatigue)
+(not in catalogue) - Frequency, daily per ad (impressions / reach)
+
+FUNNEL (7)
+sessions - Sessions
+conversion_rate - Conversion rate
+product_view_rate - Session -> product view
+add_to_cart_rate - Session -> cart
+add_to_cart_to_checkout_rate - Cart -> checkout
+checkout_to_purchase_rate - Checkout -> purchase
+pdp_add_to_cart_rate - PDP add-to-cart rate (data from 2026-10-26)
+
+E-COMMERCE (13)
+net_sales - Net sales
+sale_orders - Orders
+aov - AOV
+units_per_order - Units per order
+discount_rate - Discount rate
+contribution_before_ads / net_sales - Contribution before ads %
+net_profit - Net profit
+net_margin_pct - Net margin %
+return_rate - Return rate (mature weeks only: orders 45+ days old, or event date)
+rto_orders / orders - RTO rate (mature weeks only: orders 45+ days old, or event date)
+cancel_rate - Cancel rate
+cod_orders / orders - COD share
+repeat_rate - Repeat rate
+
+NOT FULLY AVAILABLE
+Frequency over 7 / 30 days - needs window reach from the Meta API
+Spend on out-of-stock products - stock is a current snapshot only (pdp in_stock history from 2026-10-26 is a possible source)
+Payment failure rate - no data; needs checkout / gateway data
+
+DATA COVERAGE (brand 20, checked 2026-12-15, every source loaded through 2026-12-15)
+Source - data from - continuous since - notes
+Orders, units, COGS, ad spend, new customers, customers (P&L) - 2024-10-23 - 2025-09-22 - no missing days since
+Campaign P&L, Meta (contribution/order, profitable share, fatigue) - 2025-08-12 - 2025-09-22
+Campaign P&L, Google - 2025-08-12 - 2026-03-31
+Meta delivery (spend, CPM, link clicks, creatives, hook, hold, reach) - 2024-11-02 - 2026-09-23 - 44 days with no spend before that (most recent 2026-09-15..22: zero-spend rows to 09-19, no rows 09-20..22; sessions and orders fell too, so ads look paused, not a load gap)
+Google delivery - 2024-11-15 - spend 0 on 2026-09-15..24 and 09-27
+Sessions, checkout, purchases (funnel) - 2026-05-30 - no missing days
+Product-view and add-to-cart sessions - 2026-07-22 - no missing days
+PDP page views (PDP add-to-cart rate) - 2026-10-27 - no missing days
+COD orders - 2024-10-30 - zero days are real (low volume)
+Cancels / returns / RTO - 2024-11 - zero days are real (low volume); returns are bulk-closed on some days: 2026-09-28 Rs 10.8 L, 2026-12-01 Rs 3.6 L, 2026-10-15 Rs 1.2 L (net sales negative those days)
+
+Usable common window for a causal / correlation graph:
+- Marketing + E-commerce: 2025-09-22 onward (15 months)
+- With the funnel: 2026-07-22 onward (5 months)
+- With PDP: 2026-10-27 onward (7 weeks)

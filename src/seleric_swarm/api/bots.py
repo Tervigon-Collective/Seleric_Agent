@@ -18,6 +18,7 @@
                                                  taken and dropped changes with their follow-ups, and live campaign budgets
 ``GET    /v1/bots/meter?level=campaign|ad``   D-281: Bad / Average / Good by profit per rupee against every Meta campaign (ad)
 ``GET|PUT /v1/bots/meter/settings``           its window, cut points and minimum spend (``expected_version``; 409 on conflict)
+``GET|PUT /v1/bots/today/settings``           Today pace: daily net-sales goal and average window (``expected_version``; 409 on conflict)
 ``GET    /v1/bots/forecast``                      shared day forecast (forecast_metrics P50 + order-date returns); refresh-on-read 1h TTL
 ``GET    /v1/bots/hot``                           Today hot path from per-brand SQLite (live attribution + Meta); no MCP on read
 ``GET    /v1/bots/hot/debug``                     realtime streams + Meta×Shopify×attribution reconcile
@@ -137,6 +138,28 @@ class Decision(BaseModel):
     approver: str = Field(min_length=3, max_length=120)
 
 
+def _acting_approver(request: Request, claimed: str) -> str:
+    """The signed-in person when their role can change ads, or a name from ADS_APPROVERS when Dashboard login is off."""
+    from seleric_swarm.api.access_scope import ADS_MODULES
+    from seleric_swarm.conversations.contracts import PrincipalAuthMethod
+    from seleric_swarm.services.bots import proposals
+
+    principal = getattr(request.state, "principal", None)
+    if principal is not None and principal.auth_method is PrincipalAuthMethod.DASHBOARD:
+        scopes = {scope.lower() for scope in principal.scopes}
+        if not principal.is_admin and not scopes & ADS_MODULES:
+            raise proposals.ProposalError("You don't have permission to approve")
+        profile = getattr(request.state, "dashboard_profile", None)
+        email = ""
+        if isinstance(profile, dict):
+            email = str(profile.get("email") or "").strip().lower()
+        who = email or str(principal.user_id).strip().lower()
+        if len(who) < 3:
+            raise proposals.ProposalError("signed-in account has no name")
+        return who
+    return proposals.check_approver(claimed)
+
+
 class NewRun(BaseModel):
     kind: Literal["manual", "chat"] = "manual"
     message: str = Field(default="", max_length=4000)
@@ -195,7 +218,7 @@ def get_meter_settings(_: Principal = Depends(request_principal)) -> dict[str, A
 
     with store.engine().begin() as conn:
         value, version = peer_meter.settings(conn)
-    return {"value": value, "version": version, "defaults": peer_meter.DEFAULTS}
+    return {"value": value, "version": version, "defaults": peer_meter.load_defaults()}
 
 
 @router.put("/meter/settings")
@@ -207,7 +230,33 @@ def put_meter_settings(body: MeterSettings, who: Principal = Depends(request_pri
             value, version = peer_meter.save(conn, body.value, body.expected_version, str(getattr(who, "user_id", "") or ""))
     except peer_meter.SettingsError as exc:
         raise HTTPException(status_code=409 if isinstance(exc, peer_meter.Conflict) else 400, detail=str(exc)) from exc
-    return {"value": value, "version": version, "defaults": peer_meter.DEFAULTS}
+    return {"value": value, "version": version, "defaults": peer_meter.load_defaults()}
+
+
+class TodaySettings(BaseModel):
+    expected_version: int
+    value: dict[str, Any]
+
+
+@router.get("/today/settings")
+def get_today_settings(_: Principal = Depends(request_principal)) -> dict[str, Any]:
+    from seleric_swarm.services.bots import today_settings
+
+    with store.engine().begin() as conn:
+        value, version = today_settings.settings(conn)
+    return {"value": value, "version": version, "defaults": today_settings.load_defaults()}
+
+
+@router.put("/today/settings")
+def put_today_settings(body: TodaySettings, who: Principal = Depends(request_principal)) -> dict[str, Any]:
+    from seleric_swarm.services.bots import today_settings
+
+    try:
+        with store.engine().begin() as conn:
+            value, version = today_settings.save(conn, body.value, body.expected_version, str(getattr(who, "user_id", "") or ""))
+    except today_settings.SettingsError as exc:
+        raise HTTPException(status_code=409 if isinstance(exc, today_settings.Conflict) else 400, detail=str(exc)) from exc
+    return {"value": value, "version": version, "defaults": today_settings.load_defaults()}
 
 
 @router.get("/forecast")
@@ -252,13 +301,22 @@ def get_hot(brand_id: str = "20", _: Principal = Depends(request_principal)) -> 
 
 
 @router.get("/hot/debug")
-def get_hot_debug(brand_id: str = "20", _: Principal = Depends(request_principal)) -> dict[str, Any]:
-    """Realtime streams + campaign reconcile (Meta spend × Shopify orders × attribution)."""
+def get_hot_debug(
+    brand_id: str = "20",
+    window: str | None = None,
+    since: str | None = None,
+    until: str | None = None,
+    _: Principal = Depends(request_principal),
+) -> dict[str, Any]:
+    """Realtime streams + campaign reconcile (Meta spend × Shopify orders × attribution).
+
+    Optional ``window`` (5m/30m/1h/3h/6h/12h/today) or ``since``+``until`` (ISO) for a range.
+    """
     from seleric_swarm.services.bots import hot_debug
 
     brand = str(brand_id or "20")
     try:
-        return hot_debug.reconcile(brand)
+        return hot_debug.reconcile(brand, window=window, since=since, until=until)
     except FileNotFoundError:
         raise HTTPException(
             status_code=503,
@@ -309,16 +367,17 @@ async def get_meter(level: Literal["campaign", "ad"] = "campaign", brand_id: str
 
 
 @router.post("/decisions/{decision_id}/reject")
-def reject_decision(decision_id: str, body: Decision, _: Principal = Depends(request_principal)) -> dict[str, Any]:
-    """D-278: turn an open recommendation down by name; briefs do not reopen it for the rest of the IST day."""
+def reject_decision(decision_id: str, body: Decision, request: Request, _: Principal = Depends(request_principal)) -> dict[str, Any]:
+    """Turn an open recommendation down. The signed-in owner is the approver."""
     from seleric_swarm.services.bots import proposals
 
     try:
-        who = proposals.check_approver(body.approver)
+        who = _acting_approver(request, body.approver)
+    except proposals.ProposalError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    try:
         with store.engine().begin() as conn:
             return decisions.reject(conn, decision_id, who)
-    except proposals.ProposalError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
     except LookupError as exc:
         raise HTTPException(status_code=404, detail="no such decision") from exc
 
@@ -741,13 +800,14 @@ def get_proposals(bot_id: str, _: Principal = Depends(request_principal)) -> dic
 
 
 @router.post("/{bot_id}/proposals/{request_id}/approve")
-async def approve_proposal(bot_id: str, request_id: str, body: Decision, _: Principal = Depends(request_principal)) -> dict[str, Any]:
-    """No login yet (B9): the approver is a name chosen from ADS_APPROVERS, recorded on the request, not verified."""
+async def approve_proposal(bot_id: str, request_id: str, body: Decision, request: Request,
+                           _: Principal = Depends(request_principal)) -> dict[str, Any]:
+    """The signed-in owner runs the change. Their email is what gets recorded."""
     from seleric_swarm.services.bots import proposals
     from seleric_swarm.services.live_monitor import actions
 
     try:
-        who = proposals.check_approver(body.approver)
+        who = _acting_approver(request, body.approver)
     except proposals.ProposalError as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
     out = await with_mcp_client(lambda c: actions.approve(c, request_id, who, bot_id=bot_id))
@@ -762,27 +822,33 @@ async def approve_proposal(bot_id: str, request_id: str, body: Decision, _: Prin
 
 
 @router.post("/{bot_id}/proposals/{request_id}/reject")
-def reject_proposal(bot_id: str, request_id: str, body: Decision, _: Principal = Depends(request_principal)) -> dict[str, Any]:
+def reject_proposal(bot_id: str, request_id: str, body: Decision, request: Request,
+                    _: Principal = Depends(request_principal)) -> dict[str, Any]:
     from seleric_swarm.services.bots import proposals
 
     try:
+        who = _acting_approver(request, body.approver)
         with store.engine().begin() as conn:
-            run_id = proposals.reject(conn, bot_id, request_id, body.approver)
+            run_id = proposals.reject(conn, bot_id, request_id, who, trusted=True)
             if run_id:
                 store.add_activity(conn, run_id, bot_id, kind="note", tool="approve_ad_change", target=request_id,
-                                   outcome="completed", decision=f"rejected by {body.approver.strip().lower()}", summary="Rejected")
+                                   outcome="completed", decision=f"rejected by {who}", summary="Rejected")
     except proposals.ProposalError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"request_id": request_id, "status": "rejected"}
 
 
 @router.post("/{bot_id}/runs/{run_id}/proposals/{index}/approve")
-async def approve_report_proposal(bot_id: str, run_id: str, index: int, body: Decision,
+async def approve_report_proposal(bot_id: str, run_id: str, index: int, body: Decision, request: Request,
                                   _: Principal = Depends(request_principal)) -> dict[str, Any]:
     """Needs-action card Approve: reuse a filed request, or resolve the report proposal → file → run on Meta."""
     from seleric_swarm.exploration.space import default_meta_account_id
     from seleric_swarm.services.bots import proposals
 
+    try:
+        who = _acting_approver(request, body.approver)
+    except proposals.ProposalError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
     try:
         with store.engine().begin() as conn:
             bot = store.get_bot(conn, bot_id)
@@ -793,7 +859,9 @@ async def approve_report_proposal(bot_id: str, run_id: str, index: int, body: De
     if not account:
         raise HTTPException(status_code=400, detail="this brand has no Meta ad account configured")
     try:
-        return await with_mcp_client(lambda c: proposals.approve_report_proposal(c, bot, run, index, body.approver, account))
+        return await with_mcp_client(
+            lambda c: proposals.approve_report_proposal(c, bot, run, index, who, account, trusted=True)
+        )
     except proposals.ProposalError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 

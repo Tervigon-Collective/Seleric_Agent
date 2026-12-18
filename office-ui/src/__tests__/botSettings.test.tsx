@@ -29,7 +29,7 @@ afterEach(() => { act(() => root.unmount()); container.remove(); vi.restoreAllMo
 const settle = async () => { await act(async () => { for (let i = 0; i < 4; i++) await Promise.resolve(); }); };
 const button = (label: string) => [...container.querySelectorAll("button")].find((b) => b.textContent?.trim() === label)!;
 const page = (section: (typeof SECTIONS)[number]["key"]) =>
-  root.render(<BotSettingsPage bot={bot} section={section} onSection={() => {}} onBack={() => {}} onDeleted={() => {}} />);
+  root.render(<BotSettingsPage bot={bot} section={section} onSection={() => {}} onDeleted={() => {}} />);
 
 describe("schedule cron helpers", () => {
   it("round-trips the shapes the form builds and keeps anything else as custom", () => {
@@ -86,7 +86,7 @@ describe("bot settings page", () => {
     const withSchedule = { ...bot, triggers: [schedule] };
     useBotsStore.setState({ bot: withSchedule, runTrigger });
     await act(async () => {
-      root.render(<BotSettingsPage bot={withSchedule} section="schedules" onSection={() => {}} onBack={() => {}} onDeleted={() => {}} />);
+      root.render(<BotSettingsPage bot={withSchedule} section="schedules" onSection={() => {}} onDeleted={() => {}} />);
     });
     await act(async () => { button("Run now").click(); });
     expect(runTrigger).toHaveBeenCalledWith("trg_1");
@@ -113,7 +113,7 @@ describe("bot settings page", () => {
     });
     useBotsStore.setState({ bot: withSchedule, runTrigger, inbox: [] });
     await act(async () => {
-      root.render(<BotSettingsPage bot={withSchedule} section="schedules" onSection={() => {}} onBack={() => {}} onDeleted={() => {}} />);
+      root.render(<BotSettingsPage bot={withSchedule} section="schedules" onSection={() => {}} onDeleted={() => {}} />);
     });
     await act(async () => { button("Run now").click(); });
     await settle();

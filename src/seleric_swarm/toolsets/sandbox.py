@@ -90,7 +90,20 @@ def _enabled() -> bool:
     return os.environ.get("SELERIC_SANDBOX_ENABLED", "1").strip().lower() not in {"0", "false", "no"}
 
 
-WORKDIR_KEEP_S = 3 * 24 * 3600  # a mission's scratch files outlive its turn so follow-ups can use them, not forever
+WORKDIR_KEEP_S = 30 * 24 * 3600  # a workspace unused for 30 days is removed; every use resets the clock
+WORKLOG = "_worklog.jsonl"  # one line per successful script: the workspace's memory of what was done
+WORKLOG_KEEP = 200
+
+
+def workspace_key(deps: Any) -> str:
+    """One workspace per conversation thread (a bot's chat keeps one thread; each standing run has its own, so an earlier
+    run's results never feed the next as if checked); a mission without a thread gets its own."""
+    return f"thread-{deps.thread_id}" if getattr(deps, "thread_id", "") else str(getattr(deps, "mission_id", "") or "")
+
+
+def _workspace_path(deps: Any) -> Path:
+    safe = "".join(c for c in workspace_key(deps) if c.isalnum() or c in "-_") or "mission"
+    return repo_root() / ".data" / "sandbox" / safe
 
 
 def _prune_workdirs(root: Path, keep: Path) -> None:
@@ -102,13 +115,49 @@ def _prune_workdirs(root: Path, keep: Path) -> None:
                 shutil.rmtree(child)
 
 
-def _workdir(mission_id: str) -> Path:
-    safe = "".join(c for c in mission_id if c.isalnum() or c in "-_") or "mission"
-    root = repo_root() / ".data" / "sandbox"
-    path = root / safe
+def _workdir(deps: Any) -> Path:
+    path = _workspace_path(deps)
     path.mkdir(parents=True, exist_ok=True)
-    _prune_workdirs(root, path)
+    os.utime(path)  # rewriting a file does not change the directory's mtime: mark the workspace as used
+    _prune_workdirs(path.parent, path)
     return path
+
+
+def _log_work(workdir: Path, deps: Any, *, purpose: str, code: str, result_text: str, files: list[str]) -> None:
+    """Append the script to the workspace's log, keeping the newest ``WORKLOG_KEEP`` entries (best effort)."""
+    log = workdir / WORKLOG
+    entry = json.dumps({"at": time.strftime("%Y-%m-%d %H:%M"), "mission": deps.mission_id, "purpose": purpose,
+                        "files": files, "result": result_text[:600], "code": code[:4000]}, ensure_ascii=False, default=str)
+    with contextlib.suppress(OSError):
+        lines = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+        log.write_text("\n".join([*lines, entry][-WORKLOG_KEEP:]) + "\n", encoding="utf-8")
+
+
+def workspace_note(deps: Any, *, entries: int = 8, max_files: int = 30) -> str:
+    """The prompt block that tells the model what its workspace already holds: files and its latest scripts."""
+    if not workspace_key(deps):
+        return ""
+    path = _workspace_path(deps)
+    with contextlib.suppress(OSError):
+        files = sorted((p for p in path.iterdir() if p.is_file() and p.name != WORKLOG),
+                       key=lambda p: p.stat().st_mtime, reverse=True)
+        log = path / WORKLOG
+        work = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()[-entries:]] if log.exists() else []
+        if not files and not work:
+            return ""
+        lines = [("Your python workspace (WORKDIR in run_python, kept across this conversation). Build on it rather than "
+                  "redoing work; a file is as of the turn that wrote it.")]
+        if files:
+            lines.append("Files: " + ", ".join(
+                f"{p.name} ({p.stat().st_size} B, {time.strftime('%Y-%m-%d %H:%M', time.localtime(p.stat().st_mtime))})"
+                for p in files[:max_files]) + (f" and {len(files) - max_files} more" if len(files) > max_files else ""))
+        if work:
+            lines.append(f"Latest scripts (full code in WORKDIR/{WORKLOG}):")
+            lines += [f"- {w.get('at')}: {w.get('purpose') or 'script'}"
+                      + (f" -> files {', '.join(w['files'])}" if w.get("files") else "")
+                      + f" | {str(w.get('result') or '')[:200]}" for w in work]
+        return "\n".join(lines)
+    return ""
 
 
 def _fix_the_script(message: str) -> ToolResult:
@@ -118,12 +167,18 @@ def _fix_the_script(message: str) -> ToolResult:
     return ToolResult(success=False, summary=message, error_code="SANDBOX_SCRIPT_ERROR", retryable=True)
 
 
+def _significant_digits(x: float) -> int:
+    """4800 -> 2, 0.02 -> 1, 4797 -> 4, 26942.7 -> 6: a round number is a constant someone chose, not a copied figure."""
+    return len(f"{abs(x):.12g}".split("e")[0].replace(".", "").strip("0"))
+
+
 def _typed_in_values(code: str, ctx: RunContext[SelericDeps], rows: list[dict[str, Any]] | None = None) -> list[float]:
     """Numeric literals in *code* that equal a value this mission fetched (to the cent).
 
-    A literal is any constant in the parsed script; small numbers (counts, scales, thresholds) are left alone
-    by requiring a fractional part or a magnitude beyond everyday constants, and a match against a fetched
-    value — so a script that re-types the evidence instead of reading it is caught."""
+    A literal is any constant in the parsed script. Round constants (counts, scales, thresholds, budgets: 0.4, 0.02,
+    3000, 4800) are left alone by requiring three significant digits, plus a fractional part or a magnitude beyond
+    everyday constants, and a match against a fetched value — so a script that re-types the evidence instead of reading
+    it is caught. Live 2026-12-03..17: ~100 refusals, 9 in 10 of them round thresholds (0.4 alone 54 times)."""
     import ast
 
     try:
@@ -133,7 +188,7 @@ def _typed_in_values(code: str, ctx: RunContext[SelericDeps], rows: list[dict[st
     literals = {
         float(n.value) for n in ast.walk(tree)
         if isinstance(n, ast.Constant) and isinstance(n.value, (int, float)) and not isinstance(n.value, bool)
-        and (abs(float(n.value)) >= 1000 or float(n.value) != int(n.value))
+        and (abs(float(n.value)) >= 1000 or float(n.value) != int(n.value)) and _significant_digits(float(n.value)) >= 3
     }
     if not literals:
         return []
@@ -272,16 +327,22 @@ async def run_python(
         evidence_ids = [
             a.id for a in ctx.deps.artifact_store.list_for_mission(ctx.deps.mission_id) if a.artifact_type == "evidence"
         ]
-    evidence_ids, unwrapped = _unwrap_findings_to_evidence_ids(ctx, list(evidence_ids))
-    if unwrapped:
-        _note_repaired_ids(
-            ctx,
-            "derived artifacts read as the evidence they cite: "
-            + "; ".join(f"{aid} -> {len(eids)} evidence rows" for aid, eids in sorted(unwrapped.items())),
-        )
-    evidence, evidence_ids, refusal = _load_evidence(ctx, evidence_ids)
-    if refusal is not None:
-        return refusal
+    workdir = _workdir(ctx.deps)
+    # Nothing fetched this turn, but the workspace holds earlier files: a script may work on those alone (a follow-up).
+    files_only = (not evidence_ids and rows is None and "WORKDIR" in code  # it must read them, not type numbers in
+                  and any(p.name != WORKLOG for p in workdir.iterdir()))
+    evidence: list[Any] = []
+    if not files_only:
+        evidence_ids, unwrapped = _unwrap_findings_to_evidence_ids(ctx, list(evidence_ids))
+        if unwrapped:
+            _note_repaired_ids(
+                ctx,
+                "derived artifacts read as the evidence they cite: "
+                + "; ".join(f"{aid} -> {len(eids)} evidence rows" for aid, eids in sorted(unwrapped.items())),
+            )
+        evidence, evidence_ids, refusal = _load_evidence(ctx, evidence_ids)
+        if refusal is not None:
+            return refusal
 
     try:
         compile(code, "<sandbox>", "exec")  # syntax check only; the child compiles and runs it
@@ -295,8 +356,7 @@ async def run_python(
             "so the result follows the data"
         )
 
-    workdir = _workdir(ctx.deps.mission_id)
-    before = {p.name for p in workdir.iterdir()} if workdir.exists() else set()
+    before = {p.name: p.stat().st_mtime_ns for p in workdir.iterdir()}
     # `rows` are the complete rows of this turn's results (the stored evidence is capped); the ids only say what the finding cites.
     evidence_dicts = rows if rows is not None else [e.model_dump(mode="json") for e in evidence]
     cut: dict[str, str] = {}  # query id -> how much of it was kept, for the queries whose stored evidence is partial
@@ -322,10 +382,15 @@ async def run_python(
 
     if "error" in outcome:
         sample = ", ".join(sorted(evidence_dicts[0])) if evidence_dicts else ""
+        missing = sum(1 for e in evidence_dicts if e.get("value") is None)
+        # live 2026-12-03..17: 7 scripts died on None + number; say where the Nones are instead of leaving it to a retry
+        none_hint = (f"{missing} of the {len(evidence_dicts)} rows have value None (no figure in the source: missing, not "
+                     "zero). Skip them with `e['value'] is not None`, or count them, and say so if they matter.\n"
+                     if missing and "NoneType" in str(outcome.get("error")) else "")
         example = json.dumps(evidence_dicts[0], default=str)[:600] if evidence_dicts else ""
         return _fix_the_script(
             f"sandbox code raised {outcome['error']}. "
-            f"Fix the script and retry.\n{outcome.get('tb', '')[-800:]}\n"
+            f"Fix the script and retry.\n{outcome.get('tb', '')[-800:]}\n{none_hint}"
             f"The only data available is `evidence`: a list of {len(evidence_dicts)} row dicts"
             + (f" with keys {sample}" if sample else "")
             + " (there is no variable per query id; filter on row['query_id']). Set `result`; no `return`. "
@@ -336,9 +401,8 @@ async def run_python(
     result = outcome.get("result")
     if (refusal := _empty_current_period(result, evidence_dicts)) is not None:
         return _fix_the_script(refusal)
-    new_files = sorted(
-        {p.name for p in workdir.iterdir()} - before
-    ) if workdir.exists() else []
+    new_files = sorted(p.name for p in workdir.iterdir()  # written or rewritten by this script
+                       if p.name != WORKLOG and before.get(p.name) != p.stat().st_mtime_ns)
 
     if result is None and not new_files:
         printed_only = " Printed text is not recorded: assign the value to `result`." if str(outcome.get("stdout") or "").strip() else ""
@@ -363,8 +427,10 @@ async def run_python(
         statement_bits.append(f"stdout={text}")
         spilled += [spill] if spill else []
     statement = " | ".join(statement_bits)
+    _log_work(workdir, ctx.deps, purpose=purpose.strip(), code=code, result_text=statement, files=new_files)
 
-    finding_id = _write_finding(
+    # a Finding must cite evidence (rule 6); a script over earlier files alone returns its result without one
+    finding_id = None if files_only else _write_finding(
         ctx,
         finding_type="sandbox_computation",
         statement=statement,
@@ -372,7 +438,10 @@ async def run_python(
         metrics=metrics,
     )
 
-    warnings = [f"wrote {len(new_files)} file(s) to {workdir}"] if new_files else []
+    warnings = [f"wrote {len(new_files)} file(s) to WORKDIR: {', '.join(new_files)}"] if new_files else []
+    if files_only:
+        warnings.append("computed from workspace files saved in earlier turns, not from data fetched this turn: say so, "
+                        "or fetch the data again before quoting these figures as current")
     if zero_warning := _zero_field_warning(result, evidence_dicts):
         warnings.append(zero_warning)
     warnings += [
@@ -386,7 +455,7 @@ async def run_python(
     ]
     return ToolResult(
         success=True,
-        artifact_ids=[finding_id],
+        artifact_ids=[finding_id] if finding_id else [],
         summary=statement,
         provenance=_provenance(list(evidence_ids)),
         warnings=warnings,

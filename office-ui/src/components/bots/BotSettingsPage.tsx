@@ -1,10 +1,9 @@
-/* D-257: a bot's settings as one page with a section list. Each section says in one line what it is for:
+/* D-257: a bot's settings, shown in a modal, with a section list. Each section says in one line what it is for:
  * Goal (plain words) · Skills (how to do the work, with the tools they bring) · Knowledge (uploaded documents on
  * Hindsight + what it learned) · Schedules (when it runs, what to do, in what layout, to whom) · Chat · Advanced. */
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { cn } from "cn";
-import { ChevronLeftIcon, PaperclipIcon, PlayIcon, PlusIcon } from "../icons";
-import { SafeContent } from "../SafeContent";
+import { PaperclipIcon, PlayIcon, PlusIcon, SendIcon } from "../icons";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
@@ -713,7 +712,7 @@ function OtherTriggers({ bot }: { bot: Bot }) {
 
 const CREATIVE_TYPES = "image/jpeg,image/png,image/webp,video/mp4,video/quicktime";
 
-function Chat({ botId, chat }: { botId: string; chat: BotRun[] }) {
+export function ChatComposer({ botId, name }: { botId: string; name: string }) {
   const ask = useBotsStore((s) => s.ask);
   const busy = useBotsStore((s) => s.busy);
   const [text, setText] = useState("");
@@ -740,18 +739,6 @@ function Chat({ botId, chat }: { botId: string; chat: BotRun[] }) {
   };
   return (
     <div className="flex flex-col gap-3">
-      <ol className="m-0 flex list-none flex-col gap-3 p-0">
-        {chat.map((r) => (
-          <li key={r.run_id} className="flex flex-col gap-1">
-            <div className="self-end rounded-lg bg-[var(--brand-soft)] px-3 py-2 text-sm">{r.query}</div>
-            <div className="rounded-lg border px-3 py-2 text-sm leading-relaxed">
-              {r.status === "queued" || r.status === "running" ? <span className="text-muted-foreground">Working…</span>
-                : r.answer ? <SafeContent text={r.answer} /> : <span className="whitespace-pre-wrap">{r.error || "No answer."}</span>}
-            </div>
-          </li>
-        ))}
-        {!chat.length && <li className="text-sm text-muted-foreground">Ask it anything. You can also say “every Monday at 9, email me the weekly Meta report”: it sets the schedule up itself and tells you what it changed.</li>}
-      </ol>
       {(files.length > 0 || uploading || uploadError) && (
         <div className="flex flex-wrap items-center gap-2 text-xs" role="status">
           {files.map((f) => <span key={f.key} className="rounded-md border px-2 py-0.5">{f.filename} · ready</span>)}
@@ -759,16 +746,17 @@ function Chat({ botId, chat }: { botId: string; chat: BotRun[] }) {
           {uploadError && <span className="text-destructive">{uploadError}</span>}
         </div>
       )}
-      <div className="flex gap-2">
+      <div className="flex items-end gap-1 rounded-3xl border bg-card p-2 shadow-sm focus-within:border-ring">
         <input ref={picker} type="file" accept={CREATIVE_TYPES} className="hidden" aria-hidden tabIndex={-1}
           onChange={(e) => void upload(e.target.files?.[0])} />
         <Button variant="ghost" size="icon" aria-label="Upload an image or video for an ad" title="Upload an image or video for an ad"
-          className="pointer-coarse:size-11" disabled={uploading !== null} onClick={() => picker.current?.click()}>
+          className="shrink-0 rounded-full pointer-coarse:size-11" disabled={uploading !== null} onClick={() => picker.current?.click()}>
           <PaperclipIcon />
         </Button>
-        <Textarea aria-label="Message the bot" value={text} rows={2} onChange={(e) => setText(e.target.value)}
+        <Textarea aria-label="Message the bot" placeholder={`Message ${name}`} value={text} rows={1} onChange={(e) => setText(e.target.value)}
+          className="max-h-48 min-h-9 resize-none border-0 bg-transparent px-1 py-1.5 shadow-none focus-visible:ring-0 dark:bg-transparent"
           onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } }} />
-        <Button disabled={busy || uploading !== null || !text.trim()} onClick={send}>Send</Button>
+        <Button size="icon" aria-label="Send" className="shrink-0 rounded-full" disabled={busy || uploading !== null || !text.trim()} onClick={send}><SendIcon /></Button>
       </div>
     </div>
   );
@@ -843,52 +831,41 @@ export const SECTIONS = [
   { key: "skills", name: "Skills", purpose: "What it knows how to do, and the data each skill reads." },
   { key: "knowledge", name: "Knowledge", purpose: "Documents it can read, and what it has learned." },
   { key: "schedules", name: "Schedules", purpose: "When it runs, what it sends, and to whom." },
-  { key: "chat", name: "Chat", purpose: "Ask it anything, or tell it to change its goal or schedules." },
   { key: "advanced", name: "Advanced", purpose: "Extra tools, limits, and deleting the bot." },
 ] as const;
 export type SectionKey = (typeof SECTIONS)[number]["key"];
 
-export function BotSettingsPage({ bot, section, onSection, onBack, onDeleted }: {
-  bot: Bot; section: SectionKey; onSection: (s: SectionKey) => void; onBack: () => void; onDeleted: () => void;
+export function BotSettingsPage({ bot, section, onSection, onDeleted }: {
+  bot: Bot; section: SectionKey; onSection: (s: SectionKey) => void; onDeleted: () => void;
 }) {
-  const chat = useBotsStore((s) => s.chat);
   const current = SECTIONS.find((s) => s.key === section) ?? SECTIONS[0];
   const body = useMemo(() => ({
     goal: <Goal bot={bot} />, skills: <Skills bot={bot} />, knowledge: <Knowledge bot={bot} />,
-    schedules: <Schedules bot={bot} />, chat: <Chat botId={bot.bot_id} chat={chat} />, advanced: <Advanced bot={bot} onDeleted={onDeleted} />,
-  }[current.key]), [current.key, bot, chat, onDeleted]);
+    schedules: <Schedules bot={bot} />, advanced: <Advanced bot={bot} onDeleted={onDeleted} />,
+  }[current.key]), [current.key, bot, onDeleted]);
   return (
-    <div>
-      <div className="flex w-full flex-col gap-6">
-        <header className="flex flex-col gap-1">
-          <Button variant="ghost" size="sm" className="-ml-2 self-start text-muted-foreground pointer-coarse:h-11" onClick={onBack}><ChevronLeftIcon />{bot.name}</Button>
-          <h2 className="m-0 font-serif text-2xl leading-tight font-normal tracking-tight">Settings</h2>
-          <p className="m-0 text-sm text-muted-foreground">{bot.name} · changes apply from its next run</p>
-        </header>
-        <div className="grid grid-cols-[minmax(0,1fr)] gap-8 md:grid-cols-[220px_minmax(0,1fr)]">
-          <nav aria-label="Settings sections" className="min-w-0 md:sticky md:top-4 md:self-start">
-            <ul className="m-0 flex list-none flex-col gap-0.5 p-0 max-md:-mx-3 max-md:flex-row max-md:gap-1 max-md:overflow-x-auto max-md:border-b max-md:px-3 max-md:pb-2 max-md:[scrollbar-width:none]">
-              {SECTIONS.map((s) => (
-                <li key={s.key} className="max-md:shrink-0">
-                  <Button variant="ghost" aria-current={s.key === current.key ? "page" : undefined} onClick={() => onSection(s.key)}
-                    className={cn("h-auto w-full flex-col items-start gap-0 px-3 py-2 text-left font-normal whitespace-normal pointer-coarse:min-h-11",
-                      s.key === current.key && "bg-[var(--brand-soft)] hover:bg-[var(--brand-soft)]")}>
-                    <span className="font-medium">{s.name}</span>
-                    <span className="text-xs text-muted-foreground max-md:hidden">{s.purpose}</span>
-                  </Button>
-                </li>
-              ))}
-            </ul>
-          </nav>
-          <section aria-labelledby="bot-settings-section" className="flex max-w-[760px] min-w-0 flex-col gap-6">
-            <div>
-              <h3 id="bot-settings-section" className="m-0 text-lg font-semibold">{current.name}</h3>
-              <p className="m-0 text-sm text-muted-foreground">{current.purpose}</p>
-            </div>
-            {body}
-          </section>
+    <div className="grid grid-cols-[minmax(0,1fr)] gap-8 md:grid-cols-[220px_minmax(0,1fr)]">
+      <nav aria-label="Settings sections" className="min-w-0 md:sticky md:top-0 md:self-start">
+        <ul className="m-0 flex list-none flex-col gap-0.5 p-0 max-md:-mx-3 max-md:flex-row max-md:gap-1 max-md:overflow-x-auto max-md:border-b max-md:px-3 max-md:pb-2 max-md:[scrollbar-width:none]">
+          {SECTIONS.map((s) => (
+            <li key={s.key} className="max-md:shrink-0">
+              <Button variant="ghost" aria-current={s.key === current.key ? "page" : undefined} onClick={() => onSection(s.key)}
+                className={cn("h-auto w-full flex-col items-start gap-0 px-3 py-2 text-left font-normal whitespace-normal pointer-coarse:min-h-11",
+                  s.key === current.key && "bg-[var(--brand-soft)] hover:bg-[var(--brand-soft)]")}>
+                <span className="font-medium">{s.name}</span>
+                <span className="text-xs text-muted-foreground max-md:hidden">{s.purpose}</span>
+              </Button>
+            </li>
+          ))}
+        </ul>
+      </nav>
+      <section aria-labelledby="bot-settings-section" className="flex max-w-[760px] min-w-0 flex-col gap-6">
+        <div>
+          <h3 id="bot-settings-section" className="m-0 text-lg font-semibold">{current.name}</h3>
+          <p className="m-0 text-sm text-muted-foreground">{current.purpose}</p>
         </div>
-      </div>
+        {body}
+      </section>
     </div>
   );
 }

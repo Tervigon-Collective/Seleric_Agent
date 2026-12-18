@@ -86,22 +86,6 @@ export interface MonitoringState {
   domains: DomainView[];
 }
 
-export interface Candidate {
-  id: string;
-  name: string;
-  unit: string | null;
-  domain: string;
-  direction_bad: "up" | "down" | null;
-  dimensions: string[];
-}
-
-/** What the page sends when saving a domain: the user's selection, not the shipped entry details. */
-export interface SaveBody {
-  enabled: boolean;
-  metrics: { metric_id: string; label?: string; alert?: AlertRule; direction_bad?: "up" | "down" | "none"; headline?: boolean }[];
-  expected_version?: number;
-}
-
 const enc = encodeURIComponent;
 
 export class MonitoringApi {
@@ -109,15 +93,6 @@ export class MonitoringApi {
 
   state(): Promise<MonitoringState> {
     return this.http.request("/v1/monitoring/state");
-  }
-  catalogue(domain: string): Promise<{ domain: string; metrics: Candidate[] }> {
-    return this.http.request(`/v1/monitoring/catalogue/${enc(domain)}`);
-  }
-  save(domain: string, body: SaveBody): Promise<DomainView> {
-    return this.http.request(`/v1/monitoring/config/${enc(domain)}`, { method: "PUT", body: JSON.stringify(body) });
-  }
-  reset(domain: string): Promise<DomainView> {
-    return this.http.request(`/v1/monitoring/config/${enc(domain)}`, { method: "DELETE" });
   }
   refresh(domain: string): Promise<DomainView> {
     return this.http.request(`/v1/monitoring/refresh/${enc(domain)}`, { method: "POST" });

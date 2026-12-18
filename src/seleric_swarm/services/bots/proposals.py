@@ -304,8 +304,13 @@ def list_requests(conn: Any, bot_id: str, limit: int = 50) -> list[dict[str, Any
              "target": target(r["plan"].get("calls"))} for r in rows]
 
 
-def check_approver(name: str) -> str:
+def check_approver(name: str, *, trusted: bool = False) -> str:
+    """A name from ADS_APPROVERS, or the signed-in person the route already checked."""
     who = (name or "").strip().lower()
+    if trusted:
+        if len(who) < 3:
+            raise ProposalError("signed-in account has no name")
+        return who
     if who not in approvers():
         raise ProposalError("choose an approver from the list (ADS_APPROVERS)")
     return who
@@ -316,9 +321,9 @@ def run_of(conn: Any, bot_id: str, request_id: str) -> str | None:
                         {"r": request_id, "b": bot_id}).scalar()
 
 
-def reject(conn: Any, bot_id: str, request_id: str, approver: str) -> str | None:
+def reject(conn: Any, bot_id: str, request_id: str, approver: str, *, trusted: bool = False) -> str | None:
     """Returns the run that proposed it (the activity row hangs off that run)."""
-    who = check_approver(approver)
+    who = check_approver(approver, trusted=trusted)
     row = conn.execute(text("""UPDATE monitor.live_action_requests SET status = 'rejected', approved_by = :u, executed_at = NOW()
                                WHERE request_id = :r AND bot_id = :b AND status = 'previewed' RETURNING bot_run_id"""),
                        {"u": who, "r": request_id, "b": bot_id}).first()
@@ -521,7 +526,7 @@ def _record_taken(conn: Any, bot: dict[str, Any], proposal: dict[str, Any], live
 
 
 async def approve_report_proposal(client: Any, bot: dict[str, Any], run: dict[str, Any], index: int, approver: str,
-                                  account_id: str, auto: bool = False) -> dict[str, Any]:
+                                  account_id: str, auto: bool = False, *, trusted: bool = False) -> dict[str, Any]:
     """Approve the decision at report.proposals[index]: reuse a pending request, or file from the report then approve.
 
     A pause that is already live on Meta is recorded as executed without another write. ``auto``: the bot approves
@@ -529,7 +534,7 @@ async def approve_report_proposal(client: Any, bot: dict[str, Any], run: dict[st
     """
     from seleric_swarm.services.live_monitor import actions
 
-    who = f"bot:{bot['bot_id']}:auto" if auto else check_approver(approver)
+    who = f"bot:{bot['bot_id']}:auto" if auto else check_approver(approver, trusted=trusted)
     report = run.get("report") or {}
     proposals_list = list(report.get("proposals") or [])
     if index < 0 or index >= len(proposals_list):

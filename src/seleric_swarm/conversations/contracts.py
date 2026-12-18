@@ -30,6 +30,8 @@ class PrincipalAuthMethod(StrEnum):
     ANONYMOUS = "ANONYMOUS"
     SHARED_API_KEY = "SHARED_API_KEY"
     SERVICE = "SERVICE"
+    DASHBOARD = "DASHBOARD"
+    VOICE = "VOICE"
 
 
 class Principal(ContractModel):
@@ -39,6 +41,8 @@ class Principal(ContractModel):
     authenticated: bool = False
     auth_method: PrincipalAuthMethod = PrincipalAuthMethod.ANONYMOUS
     roles: set[str] = Field(default_factory=set)
+    # Dashboard modules this person may ask about (commerce, finance, …). Empty outside a Dashboard session.
+    scopes: set[str] = Field(default_factory=set)
 
     @field_validator("principal_id", "workspace_id", "user_id")
     @classmethod

@@ -1,4 +1,4 @@
-"""D-247 P0 loop defects: bot budget, per-run thread, no email tools for bots, scratchpad shown to the model."""
+"""D-247 P0 loop defects: bot budget, per-run thread, bots get every chat tool, scratchpad shown to the model."""
 from __future__ import annotations
 
 from pydantic_ai.usage import RunUsage
@@ -22,9 +22,9 @@ def test_analysis_allowlist_covers_every_non_email_tool():
     assert _names(build_local_tools(TurnState(), only=ANALYSIS_TOOLS)) == ANALYSIS_TOOLS
 
 
-def test_bot_policy_uses_its_own_limit_and_drops_email():
+def test_bot_policy_uses_its_own_limit_and_keeps_every_chat_tool():
     p = worker.policy({"limits": {"max_tool_calls": 40}})
-    assert p.max_tool_calls == 40 and p.max_steps >= 20 and not (p.local_tools & MAIL)
+    assert p.max_tool_calls == 40 and p.max_steps >= 20 and p.local_tools is None  # None = all, email included
 
 
 def test_budget_follows_the_policy():
@@ -33,6 +33,18 @@ def test_budget_follows_the_policy():
     assert _Budget(state, is_cancelled=lambda: False, started=1e18).spent(RunUsage()) is True  # chat default 20
     assert _Budget(state, is_cancelled=lambda: False, started=1e18,
                    policy=TurnPolicy(max_tool_calls=40, max_steps=20)).spent(RunUsage()) is False
+
+
+def test_escalate_opens_the_deep_analysis_budget():
+    from seleric_swarm.agent import loop
+    from seleric_swarm.agent.model import begin_loop_effort, mark_deep_turn
+
+    begin_loop_effort()
+    budget = _Budget(TurnState(), is_cancelled=lambda: False, started=1e18, deep_budget_s=510)
+    usage = RunUsage(requests=15)
+    assert budget.spent(usage) is True  # chat default: 10 steps
+    mark_deep_turn()
+    assert budget.spent(usage) is False and budget.spent(RunUsage(requests=loop.DEEP_MAX_STEPS)) is True
 
 
 def test_standing_runs_get_their_own_thread_chat_keeps_one():

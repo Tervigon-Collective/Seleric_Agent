@@ -2,9 +2,8 @@ import { create } from "zustand";
 
 export type DetailTab = "Causal" | "Debug" | "Memory";
 export type Workspace = "conversation" | "office" | "ops";
-/** D-278 Marketing pages: Today (dashboard), Campaigns (?campaign= opens one), Bots, the Alert log (notifications),
- * and Choose metrics (monitoring). */
-export type OpsPage = "dashboard" | "campaigns" | "monitoring" | "notifications" | "bots" | "hot-debug";
+/** D-278 Marketing pages: Today (dashboard), Campaigns (?campaign= opens one), Bots, the Alert log (notifications). */
+export type OpsPage = "dashboard" | "campaigns" | "notifications" | "bots" | "schedules" | "hot-debug";
 
 const DETAIL_TABS: readonly DetailTab[] = ["Debug", "Causal", "Memory"];
 const DETAILS_OPEN_KEY = "seleric.detailsOpen";
@@ -71,7 +70,9 @@ function initialOpsPage(): OpsPage {
   if (params.get("notifications") === "1") return "notifications";
   const ops = params.get("ops");
   if (ops === "live" || ops === "hot-debug") return "hot-debug";
-  if (ops === "monitoring" || ops === "notifications" || ops === "bots" || ops === "campaigns") return ops;
+  // Legacy ?ops=monitoring (Choose metrics) opens Today.
+  if (ops === "monitoring") return "dashboard";
+  if (ops === "notifications" || ops === "bots" || ops === "schedules" || ops === "campaigns") return ops;
   if (params.has("bots")) return "bots"; // Bots used to be its own workspace
   return "dashboard";
 }
@@ -90,7 +91,7 @@ interface ShellState {
   selectedArtifact: Record<string, unknown> | null;
   setDetailTab: (tab: DetailTab) => void;
   setWorkspace: (workspace: Workspace) => void;
-  /** Open the Ops workspace on one of its pages (dashboard, or the monitoring configuration). */
+  /** Open the Ops workspace on one of its pages. */
   openOps: (page: OpsPage) => void;
   toggleSidebar: () => void;
   toggleSidebarCollapsed: () => void;

@@ -15,7 +15,6 @@ import { useLedgerStore } from "../../stores/ledger";
 import { useMonitoringStore } from "../../stores/monitoring";
 import { useShellStore } from "../../stores/shell";
 import { HotDebug } from "./HotDebug";
-import { MonitoringConfig } from "./MonitoringConfig";
 import { OpsDashboard } from "./OpsDashboard";
 
 const POLL_MS = 60_000;
@@ -44,7 +43,6 @@ function AskHistory() {
 
 export function OpsWorkspace(_props: { dark?: boolean } = {}) {
   const page = useShellStore((s) => s.opsPage);
-  const openOps = useShellStore((s) => s.openOps);
   const askOpen = useShellStore((s) => s.askOpen);
   const askContext = useShellStore((s) => s.askContext);
   const setAskOpen = useShellStore((s) => s.setAskOpen);
@@ -78,18 +76,8 @@ export function OpsWorkspace(_props: { dark?: boolean } = {}) {
       sidebarBody={<ThreadSidebar />}
     >
       <main className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-y-contain scroll-smooth bg-background">
-        <div className={page === "monitoring" ? "w-full min-w-0 page-enter" : "w-full min-w-0"} key={page === "monitoring" ? "monitoring" : "board"}>
-          {page === "monitoring" ? (
-            <div className="mx-auto min-h-full max-w-[1264px] px-6 pt-8 pb-20 md:px-12">
-              <header className="mb-6 flex flex-wrap items-center justify-between gap-4">
-                <h1 className="m-0 text-[22px] font-semibold tracking-[-0.02em]">Choose what to monitor</h1>
-                <Button variant="outline" onClick={() => openOps("dashboard")}>Back to Today</Button>
-              </header>
-              <MonitoringConfig />
-            </div>
-          ) : page === "hot-debug" ? (
-            <HotDebug />
-          ) : <OpsDashboard />}
+        <div className="h-full w-full min-w-0" key={page === "hot-debug" ? "hot-debug" : "board"}>
+          {page === "hot-debug" ? <HotDebug /> : <OpsDashboard />}
         </div>
       </main>
       {askOpen && (

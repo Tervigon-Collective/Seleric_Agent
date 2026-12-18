@@ -1,0 +1,9 @@
+# What New bot creates: nothing preset. Skills, schedules, tools and email are all added in Settings.
+template: blank
+name: New bot
+role: ""
+tools: []
+triggers: []
+notify: {email: []}
+skills: []
+instructions: ""

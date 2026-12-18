@@ -22,7 +22,7 @@ from pydantic_ai import RunContext
 from seleric_swarm.agent.dependencies import SelericDeps
 from seleric_swarm.agent.mcp_toolset import TurnState
 from seleric_swarm.agent.output import ToolResult
-from seleric_swarm.mail.evidence import datasets_for
+from seleric_swarm.mail.evidence import charts_for, datasets_for
 from seleric_swarm.mail.excel import build_workbook
 from seleric_swarm.mail.send import Attachment
 
@@ -412,11 +412,23 @@ def _table(pdf: _Report, lines: list[str]) -> None:
     pdf.ln(3)
 
 
-def markdown_to_pdf(title: str, body: str) -> bytes:
+CHART_LINE = re.compile(r"^\[\[chart:\s*([^\]\s]+)\s*\]\]$")  # the session email's placement line too
+
+
+def _chart(pdf: _Report, png: bytes) -> None:
+    from io import BytesIO
+
+    pdf.image(BytesIO(png), w=pdf.epw)
+    pdf.ln(3)
+
+
+def markdown_to_pdf(title: str, body: str, charts: dict[str, list[bytes]] | None = None) -> bytes:
     """Markdown → A4 report PDF: headings, paragraphs, bullets, real pipe tables, ``---`` = new page. Inline
     ==action== (yellow marker), !!critical!! (red), ++on track++ (green), **bold**. A paragraph opening with ==, !!
     or ** is the page's call-out box; the first paragraph under a heading is its basis note (small, grey).
-    No fixed sections: the caller's markdown decides the outline."""
+    No fixed sections: the caller's markdown decides the outline. ``charts`` (query id -> PNGs): a line ``[[chart:<id>]]``
+    places that id's charts; charts no line places follow the body."""
+    left = dict(charts or {})
     title = (title or "").strip() or "Report"
     pdf = _Report(title)
     pdf.set_margins(16, 16, 16)
@@ -436,7 +448,11 @@ def markdown_to_pdf(title: str, body: str) -> bytes:
             i, note = j, False
             continue
         i += 1
-        if not stripped:
+        if (m := CHART_LINE.match(stripped)) and m.group(1) in left:
+            for png in left.pop(m.group(1)):
+                _chart(pdf, png)
+            note = False
+        elif not stripped:
             pdf.ln(1.5)
         elif set(stripped) <= set("-") and len(stripped) >= 3:
             if pdf.get_y() > 50:  # a section that spilled a line onto a fresh page keeps the next one there
@@ -461,6 +477,9 @@ def markdown_to_pdf(title: str, body: str) -> bytes:
         else:
             _write(pdf, stripped)
             pdf.ln(0.8)
+    for pngs in left.values():
+        for png in pngs:
+            _chart(pdf, png)
     out = pdf.output()
     return out if isinstance(out, (bytes, bytearray)) else bytes(out)
 
@@ -469,7 +488,8 @@ def build_report_tools(state: TurnState) -> list[Any]:
     def _store(att: Attachment) -> None:
         state.attachments.append(att)
 
-    async def build_report_pdf(ctx: RunContext[SelericDeps], title: str, body_markdown: str) -> ToolResult:
+    async def build_report_pdf(ctx: RunContext[SelericDeps], title: str, body_markdown: str,
+                               charts: list[str] | None = None) -> ToolResult:
         """Build a PDF from this run's report text and keep it as an attachment for delivery.
 
         ``title`` is the document title / file stem. ``body_markdown`` is the full body you want in the PDF
@@ -477,8 +497,21 @@ def build_report_tools(state: TurnState) -> list[Any]:
         figures are computed with run_python / data tools. The email or chat delivery attaches files this run built.
         Colour by meaning, sparingly: ==action to take== (yellow marker), !!critical figure or action!! (red),
         ++on track++ (green); a whole table cell may be wrapped too. A paragraph opening with == or !! is boxed.
+        ``charts``: query ids of fetched time series (one row per date) to draw as trend charts; put a line
+        ``[[chart:<query_id>]]`` where each belongs (one with no such line goes after the body).
         """
-        del ctx  # figures already baked into body_markdown by the model
+        pngs: dict[str, list[bytes]] = {}
+        if charts:
+            found, missing = charts_for(ctx.deps, charts, by_query=state.by_query)
+            flat = [q for q in charts if q in found and not found[q]]
+            if missing or flat:
+                return ToolResult(success=False, retryable=True, error_code="REPORT_PDF",
+                                  summary=f"Cannot chart query id(s) {missing + flat}: "
+                                          + ("no stored rows. " if missing else "")
+                                          + ("not a single time series (a chart needs one row per date, no breakdown). " if flat else "")
+                                          + f"Chartable: {[q for q in charts if found.get(q)]}. Build again with just those, "
+                                          "or show that data as a table. Nothing was built.")
+            pngs = {q: [a.content for _, a in pairs] for q, pairs in found.items()}
         name = f"{_slug(title, 'report')}.pdf"
         inserts = PDF_INSERTS.get()
         lines = (body_markdown or "").splitlines()
@@ -489,7 +522,7 @@ def build_report_tools(state: TurnState) -> list[Any]:
                                       "inserts the computed block there. Then build again.")
         body_markdown = "\n".join(_insert(lines, inserts))
         try:
-            content = markdown_to_pdf(title, body_markdown)
+            content = markdown_to_pdf(title, body_markdown, pngs)
         except Exception as exc:
             return ToolResult(success=False, retryable=True, error_code="REPORT_PDF",
                               summary=f"PDF not built: {type(exc).__name__}: {exc}")

@@ -2,8 +2,8 @@ import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { cn } from "cn";
 import { useBotsStore } from "../../stores/bots";
-import { KIND_LABEL, NewBotDialog, runLine, stamp } from "../bots/BotsWorkspace";
-import { BotIcon, InfoIcon, PlusIcon } from "../icons";
+import { KIND_LABEL, runLine, stamp } from "../bots/BotsWorkspace";
+import { BotIcon, InfoIcon } from "../icons";
 import { BotHealth, card, countKinds, HourGrid, KindLegend, PageHeader, ranToday, recipients, runBotNow, scheduleLine } from "./parts";
 
 /** D-278 Bots: every bot on one page, each saying what starts it, whether it is doing its job today and what it found. */
@@ -11,9 +11,6 @@ export function BotsOverview({ onOpen, onSettings }: { onOpen: (botId: string) =
   const bots = useBotsStore((s) => s.bots);
   const inbox = useBotsStore((s) => s.inbox);
   const error = useBotsStore((s) => s.error);
-  const templates = useBotsStore((s) => s.templates);
-  const busy = useBotsStore((s) => s.busy);
-  const [creating, setCreating] = useState(false);
   const [notice, setNotice] = useState<Record<string, string>>({});
   const runNow = async (id: string) => {
     setNotice((n) => ({ ...n, [id]: "Starting…" }));
@@ -22,10 +19,9 @@ export function BotsOverview({ onOpen, onSettings }: { onOpen: (botId: string) =
   };
   return (
     <div>
-      <PageHeader title="Bots" sub="What each bot watches, when it runs, and what it found today"
-        actions={templates.length > 0 && <Button variant="outline" disabled={busy} onClick={() => setCreating(true)}><PlusIcon />New bot</Button>} />
+      <PageHeader title="Bots" sub="What each bot watches, when it runs, and what it found today" />
       {error && <p role="alert" className="m-0 mb-4 rounded-md bg-[var(--danger-soft)] px-4 py-2 text-sm text-destructive">{error}</p>}
-      {bots.length === 0 && <p className="text-sm text-muted-foreground">No bots yet. Create one with New bot.</p>}
+      {bots.length === 0 && <p className="text-sm text-muted-foreground">No bots yet. Create one with + beside Bots.</p>}
       <div className="grid items-start gap-5 lg:grid-cols-2">
         {bots.map((b) => {
           const runs = ranToday(inbox.filter((r) => r.bot_id === b.bot_id));
@@ -79,7 +75,6 @@ export function BotsOverview({ onOpen, onSettings }: { onOpen: (botId: string) =
         <InfoIcon className="mt-0.5 size-4 shrink-0" />
         <span>Flagged runs that propose a change go to Today › Decide; they are not listed twice. Skipped runs did not happen because the bot hit its daily limit.</span>
       </p>
-      {templates.length > 0 && <NewBotDialog open={creating} onOpenChange={setCreating} templates={templates} />}
     </div>
   );
 }

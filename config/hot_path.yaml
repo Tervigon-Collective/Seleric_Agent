@@ -11,6 +11,10 @@ bot_plan:
   campaign_days: 10
   settled_days: [31, 60]
   sales_platform: shopify
+# Today page pace (also editable in Settings → Today; stored in bots.settings)
+today:
+  daily_goal_net_sales: 300000   # progress bar + "of ₹… daily goal"
+  avg_days: 28                   # "N-day average" label (defaults to bar_days when omitted)
 meter:
   days: 14
   bad_below: -0.5

@@ -26,12 +26,15 @@ class Transport:
         return out
 
 
-def _client(user: str = "u1") -> TestClient:
+def _client(user: str = "u1", *, admin: bool = False) -> TestClient:
     app = FastAPI()
 
     @app.middleware("http")
     async def principal(request: Request, call_next):
-        request.state.principal = Principal(principal_id=user, workspace_id="ws1", user_id=user, authenticated=True)
+        request.state.principal = Principal(
+            principal_id=user, workspace_id="ws1", user_id=user, authenticated=True,
+            roles={"admin"} if admin else set(),
+        )
         return await call_next(request)
 
     app.include_router(router)
@@ -104,7 +107,8 @@ def test_contacts_can_be_listed_added_and_removed(tmp_path, monkeypatch) -> None
     monkeypatch.setattr(mail_session, "allowed_domains", lambda: ("seleric.ai",))
     set_mail_runtime(MailRuntime(MailService(Transport(), InMemoryStore()), "agent@seleric.ai",
                                  ContactBook(allowed_domains=("seleric.ai",))))
-    c = _client()
+    assert _client().get("/v1/emails/contacts").status_code == 403
+    c = _client(admin=True)
     assert c.get("/v1/emails/contacts").json()["contacts"] == []
     added = c.post("/v1/emails/contacts", json={"name": "Pawan", "email": "pawan@tervigon.com"})
     assert added.status_code == 200 and added.json()["contacts"] == [{"name": "Pawan", "email": "pawan@tervigon.com"}]

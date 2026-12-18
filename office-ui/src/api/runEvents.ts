@@ -70,6 +70,7 @@ function subscribeToStream(
   external?.addEventListener("abort", () => controller.abort(), { once: true });
   const client = options.client ?? api;
   let cursor = options.afterSequence ?? 0;
+  let refreshed = false;
 
   void (async () => {
     let backoff = 500;
@@ -80,9 +81,14 @@ function subscribeToStream(
           `${client.baseUrl}${path}?after_sequence=${cursor}`,
           {
             headers: client.headers({ Accept: "text/event-stream", "Last-Event-ID": String(cursor) }),
+            credentials: "include",
             signal: controller.signal,
           },
         );
+        if (response.status === 401 && !refreshed) {
+          refreshed = true;
+          if (await client.refreshSession()) continue;
+        }
         if (!response.ok || !response.body) {
           const error = new Error(`event stream ${response.status}`);
           if ([401, 403, 404].includes(response.status)) {

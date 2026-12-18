@@ -85,6 +85,7 @@ def seed_running_mission(
     owner_user_id: str | None = None,
     thread_id: str | None = None,
     run_id: str | None = None,
+    data_views: list[str] | None = None,
 ) -> dict[str, Any]:
     """Persist a pollable running placeholder before background execution starts."""
     ts = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -99,6 +100,7 @@ def seed_running_mission(
         "owner_user_id": owner_user_id,
         "thread_id": thread_id,
         "run_id": run_id,
+        **({"data_views": data_views} if data_views is not None else {}),
         "artifacts": {
             "evidence": [],
             "anomaly": [],
@@ -151,6 +153,7 @@ async def enqueue_durable_mission(
     full_strategy: bool,
     execution_mode: str,
     schedule: bool = True,
+    data_views: list[str] | None = None,
 ) -> dict[str, Any]:
     """Persist a standalone API mission on the same durable run queue as conversations."""
     repositories = runtime.conversations
@@ -228,6 +231,7 @@ async def enqueue_durable_mission(
         owner_user_id=owner_user_id,
         thread_id=thread.id,
         run_id=run.id,
+        data_views=data_views,
     )
     with repositories.transaction() as writes:
         writes.threads.create(thread)
@@ -314,6 +318,9 @@ async def run_mission_job(
                 thread_id=ownership.get("thread_id") or session_id,
                 run_id=ownership.get("run_id") or request_id,
                 on_stream=on_stream,
+                data_views=frozenset(str(view) for view in seeded["data_views"])
+                if isinstance(seeded, dict) and isinstance(seeded.get("data_views"), list)
+                else None,
             )
         if is_cancel_requested(mission_id, runtime):
             # Cancel won — store.put refuses overwrite of cancelled; restore if needed.

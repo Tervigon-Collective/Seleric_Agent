@@ -3,7 +3,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { botsApi, type AdChangeRequest } from "../api/bots";
 import { PendingChanges } from "../components/bots/PendingChanges";
-import { BotProposalsProvider, matchPending } from "../hooks/useBotProposals";
+import { BotProposalsProvider, matchPending, useApproverStore } from "../hooks/useBotProposals";
+import { useSessionStore } from "../stores/session";
 
 const req: AdChangeRequest = {
   request_id: "lar_1", bot_run_id: "run_a", status: "previewed", summary: "Cut Snugsuit daily budget",
@@ -20,32 +21,41 @@ beforeEach(() => {
   document.body.appendChild(host);
   root = createRoot(host);
 });
-afterEach(() => { act(() => root.unmount()); host.remove(); vi.restoreAllMocks(); });
+afterEach(() => {
+  act(() => root.unmount());
+  host.remove();
+  vi.restoreAllMocks();
+  useSessionStore.setState({ status: "loading", user: null });
+  useApproverStore.setState({ approver: "" });
+});
+
+const owner = (email: string) => useSessionStore.setState({
+  status: "ready",
+  user: { full_name: "Ada", email, company_name: "Acme", is_admin: true },
+});
 
 const button = (name: string) => [...host.querySelectorAll("button")].find((b) => b.textContent === name)!;
 const render = (ui: ReactNode) => act(async () => root.render(
   <BotProposalsProvider botId="bot_1">{ui}</BotProposalsProvider>,
 ));
 
-it("approves only with a chosen approver, after confirming", async () => {
+it("approves as the signed-in owner, after confirming", async () => {
+  owner("parveen@tervigon.com");
   vi.spyOn(botsApi, "proposals").mockResolvedValue({ proposals: [req], approvers: ["parveen@tervigon.com"], enabled: true });
   const decide = vi.spyOn(botsApi, "decideProposal").mockResolvedValue({ status: "executed" });
   vi.spyOn(window, "confirm").mockReturnValue(true);
   await render(<PendingChanges botId="bot_1" />);
   expect(host.textContent).toContain("₹20,000.00 → ₹15,000.00");
-  expect(button("Approve").disabled).toBe(true);
-  const select = host.querySelector("select")!;
-  await act(async () => { select.value = "parveen@tervigon.com"; select.dispatchEvent(new Event("change", { bubbles: true })); });
+  expect(host.textContent).toContain("Approving as");
   expect(button("Approve").disabled).toBe(false);
   await act(async () => button("Approve").click());
   expect(decide).toHaveBeenCalledWith("bot_1", "lar_1", true, "parveen@tervigon.com");
 });
 
 it("blocks Approve when ad actions are off on the server", async () => {
+  owner("a@x.com");
   vi.spyOn(botsApi, "proposals").mockResolvedValue({ proposals: [req], approvers: ["a@x.com"], enabled: false });
   await render(<PendingChanges botId="bot_1" />);
-  const select = host.querySelector("select")!;
-  await act(async () => { select.value = "a@x.com"; select.dispatchEvent(new Event("change", { bubbles: true })); });
   expect(button("Approve").disabled).toBe(true);
   expect(button("Reject").disabled).toBe(false);
   expect(host.textContent).toContain("ADS_ACTIONS_ENABLED");

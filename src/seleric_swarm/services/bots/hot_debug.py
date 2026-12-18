@@ -64,7 +64,20 @@ def _funnel_stream(funnel: dict[str, Any] | None) -> dict[str, Any]:
     }
 
 
-def reconcile(brand_id: str | int = "20", *, today: date | None = None) -> dict[str, Any]:
+def reconcile(
+    brand_id: str | int = "20",
+    *,
+    today: date | None = None,
+    window: str | None = None,
+    since: str | None = None,
+    until: str | None = None,
+) -> dict[str, Any]:
+    from seleric_swarm.services.bots import hot_attribution
+
+    bounds = hot_attribution.parse_window(window=window, since=since, until=until)
+    if bounds is not None:
+        return _reconcile_window(brand_id, bounds[0], bounds[1], label=window or "custom")
+
     day = (today or datetime.now(IST).date()).isoformat()
     hot = hot_store.read_hot(brand_id, today=date.fromisoformat(day))
 
@@ -309,6 +322,261 @@ def reconcile(brand_id: str | int = "20", *, today: date | None = None) -> dict[
             "sales_gap_day_vs_attr": day_gross - attr_total,
             "ads_share": (ad_spend_total / day_gross) if day_gross > 0 else None,
             "tier_a_net": day_net,
+        },
+        "campaigns": campaigns,
+        "orders": [
+            {
+                "order_name": o.get("order_name"),
+                "total_sales": _f(o.get("total_sales")),
+                "platform": o.get("platform"),
+                "channel": o.get("channel"),
+                "campaign_name": o.get("campaign_name"),
+                "bucket": _order_bucket(o)[0],
+                "source": o.get("source"),
+                "as_of": o.get("as_of"),
+            }
+            for o in orders
+        ],
+        "generated_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+    }
+
+
+def _reconcile_window(
+    brand_id: str | int,
+    since: datetime,
+    until: datetime,
+    *,
+    label: str,
+) -> dict[str, Any]:
+    """Live snapshot for a sliding/custom window — ClickHouse direct, same response shape as today."""
+    from seleric_swarm.services.bots import hot_attribution
+
+    brand = str(brand_id)
+    errors: dict[str, str] = {}
+    sales: dict[str, Any] = {}
+    channels: list[dict[str, Any]] = []
+    attr: list[dict[str, Any]] = []
+    orders: list[dict[str, Any]] = []
+    funnel: dict[str, Any] = {}
+    meta_spend: dict[str, Any] = {}
+    google_spend: dict[str, Any] = {}
+
+    try:
+        sales = hot_attribution.query_today_window(brand, since, until)
+    except Exception as exc:
+        errors["live_orders"] = f"{type(exc).__name__}: {exc}"[:300]
+    try:
+        channels = list((hot_attribution.query_breakdown_window(brand, since, until, ["lt_channel"]).get("rows") or []))
+    except Exception as exc:
+        errors["channels"] = f"{type(exc).__name__}: {exc}"[:300]
+    try:
+        attr = list((hot_attribution.query_breakdown_window(brand, since, until, ["lt_campaign_id"]).get("rows") or []))
+    except Exception as exc:
+        errors["attr"] = f"{type(exc).__name__}: {exc}"[:300]
+    try:
+        orders = list((hot_attribution.query_order_list_window(brand, since, until).get("rows") or []))
+    except Exception as exc:
+        errors["orders"] = f"{type(exc).__name__}: {exc}"[:300]
+    try:
+        funnel = hot_attribution.query_funnel_window(brand, since, until)
+    except Exception as exc:
+        errors["live_funnel"] = f"{type(exc).__name__}: {exc}"[:300]
+    try:
+        meta_spend = hot_attribution.query_meta_spend_window(brand, since, until)
+    except Exception as exc:
+        errors["meta_spend"] = f"{type(exc).__name__}: {exc}"[:300]
+    try:
+        google_spend = hot_attribution.query_google_spend_window(brand, since, until)
+    except Exception as exc:
+        errors["google_spend"] = f"{type(exc).__name__}: {exc}"[:300]
+    meta_camps: list[dict[str, Any]] = []
+    try:
+        meta_camps = list(
+            (hot_attribution.query_meta_campaign_spend_window(brand, since, until).get("rows") or [])
+        )
+    except Exception as exc:
+        errors["meta_campaigns"] = f"{type(exc).__name__}: {exc}"[:300]
+
+    def _attr_gross(c: dict[str, Any]) -> float:
+        # Live data page is Gross-first; Tier A net_sales alone looked like a fake attribution gap.
+        if c.get("gross_sales") is not None:
+            return _f(c.get("gross_sales"))
+        return _f(c.get("net_sales"))
+
+    no_campaign_attr = 0.0
+    no_campaign_orders = 0
+    by: dict[str, dict[str, Any]] = {}
+
+    def row_for(name: str, *, campaign_id: str | None = None, key: str | None = None) -> dict[str, Any]:
+        k = key or _key(name) or _key(campaign_id) or "unknown"
+        if k not in by:
+            by[k] = {
+                "key": k, "name": name or campaign_id or "unknown", "campaign_id": campaign_id,
+                "meta_spend": 0.0, "cube_spend": 0.0, "attr_sales": 0.0, "cube_sales": 0.0,
+                "order_sales": 0.0, "orders": 0, "order_names": [], "sources": set(),
+            }
+        return by[k]
+
+    for c in meta_camps:
+        r = row_for(str(c.get("name") or ""), campaign_id=str(c.get("campaign_id") or "") or None)
+        r["meta_spend"] += _f(c.get("spend"))
+        r["sources"].add("meta_ads_hourly")
+
+    for c in attr:
+        cid = str(c.get("lt_campaign_id") or "")
+        name = str(c.get("lt_campaign_name") or cid or "")
+        sales_c = _attr_gross(c)
+        if cid in ("", NONE_CAMPAIGN) or name in ("(no campaign)",):
+            no_campaign_attr += sales_c
+            no_campaign_orders += int(_f(c.get("orders")))
+            r = row_for("(no campaign — live Tier A)", campaign_id=NONE_CAMPAIGN, key="nocampaignlive")
+        else:
+            r = row_for(name, campaign_id=cid or None)
+        r["attr_sales"] += sales_c
+        r["orders"] += int(_f(c.get("orders")))
+        r["sources"].add("live_attribution")
+
+    true_unattr = 0.0
+    channel_no_camp = 0.0
+    for o in orders:
+        label_o, key = _order_bucket(o)
+        r = row_for(label_o, key=key)
+        sales_o = _f(o.get("total_sales"))
+        r["order_sales"] += sales_o
+        r["order_names"].append(str(o.get("order_name")))
+        r["sources"].add("live_orders")
+        if key == "unattributed":
+            true_unattr += sales_o
+        elif not o.get("campaign_name"):
+            channel_no_camp += sales_o
+
+    campaigns = []
+    for r in by.values():
+        meta_s = r["meta_spend"]
+        sales_ref = r["attr_sales"] or r["order_sales"]
+        campaigns.append({
+            "key": r["key"], "name": r["name"], "campaign_id": r["campaign_id"],
+            "meta_spend": meta_s, "cube_spend": 0.0, "spend_delta": meta_s,
+            "attr_sales": r["attr_sales"], "cube_sales": 0.0, "order_sales": r["order_sales"],
+            "sales_delta_attr_vs_orders": r["attr_sales"] - r["order_sales"] if (r["attr_sales"] or r["order_sales"]) else 0.0,
+            "roas_meta": (sales_ref / meta_s) if meta_s > 0 and sales_ref else None,
+            "orders": r["orders"] or len(r["order_names"]),
+            "order_names": r["order_names"][:20],
+            "sources": sorted(r["sources"]),
+            "flags": (["true_unattributed"] if r["key"] == "unattributed" else [])
+            + (["live_no_campaign_id"] if r["key"] == "nocampaignlive" else [])
+            + (["meta_only"] if meta_s > 0 and sales_ref <= 0 else []),
+        })
+    campaigns.sort(key=lambda c: (-(c["meta_spend"] or 0), -(c["attr_sales"] or c["order_sales"] or 0)))
+
+    order_total = sum(_f(o.get("total_sales")) for o in orders)
+    attr_named = sum(
+        _attr_gross(c) for c in attr if str(c.get("lt_campaign_id") or "") not in ("", NONE_CAMPAIGN)
+    )
+    day_gross = _f(sales.get("gross")) or order_total
+    meta_total = _f(meta_spend.get("spend"))
+    google_total = _f(google_spend.get("spend"))
+    ad_spend_total = meta_total + google_total
+    since_iso = since.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+    until_iso = until.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+    day = until.astimezone(IST).date().isoformat()
+    orders_ok = "orders" not in errors
+    attr_ok = "attr" not in errors and "channels" not in errors
+
+    return {
+        "brand_id": brand,
+        "day": day,
+        "window": label,
+        "since": since_iso,
+        "until": until_iso,
+        "refreshed_at": until_iso,
+        "stale": False,
+        "errors": errors,
+        "funnel": {
+            "sessions": _f(funnel.get("sessions")),
+            "pdp_sessions": _f(funnel.get("pdp_sessions")),
+            "atc_sessions": _f(funnel.get("atc_sessions")),
+            "checkout_sessions": _f(funnel.get("checkout_sessions")),
+            "converted_sessions": _f(funnel.get("converted_sessions")),
+            "purchases": _f(funnel.get("purchases")),
+            "sessionless_purchases": _f(funnel.get("sessionless_purchases")),
+            "revenue": _f(funnel.get("revenue")),
+            "atc_rate": funnel.get("atc_rate"),
+            "checkout_rate": funnel.get("checkout_rate"),
+            "conversion_rate": funnel.get("conversion_rate"),
+            "purchase_cvr": funnel.get("purchase_cvr"),
+            "as_of": funnel.get("as_of"),
+            "data_source": funnel.get("data_source"),
+            "source": funnel.get("source") or "serve.live_funnel_hourly",
+            "hourly": [],
+            "grain": funnel.get("grain"),
+        } if funnel else None,
+        "streams": {
+            "meta_live": {
+                "ok": "meta_spend" not in errors,
+                "as_of": meta_spend.get("as_of"),
+                "account_spend": meta_spend.get("spend"),
+                "campaigns": int(meta_spend.get("campaigns") or 0),
+                "source": meta_spend.get("source") or "serve.meta_ads_hourly",
+            },
+            "google_live": {
+                "ok": "google_spend" not in errors,
+                "as_of": google_spend.get("as_of"),
+                "account_spend": google_spend.get("spend"),
+                "campaigns": int(google_spend.get("campaigns") or 0),
+                "source": google_spend.get("source") or "serve.google_ads_hourly",
+            },
+            "shopify_orders": {
+                "ok": orders_ok,
+                "as_of": (orders[0].get("as_of") if orders else sales.get("as_of")),
+                "orders": len(orders),
+                "total_sales": order_total,
+                "source": "live_orders",
+            },
+            "attribution": {
+                "ok": attr_ok,
+                "campaigns": len([c for c in attr if str(c.get("lt_campaign_id") or "") not in ("", NONE_CAMPAIGN)]),
+                "net_sales": attr_named,
+                "no_campaign_sales": no_campaign_attr,
+                "no_campaign_orders": no_campaign_orders,
+                "source": "live_attribution",
+                "engine": "live_tier_a",
+                "as_of": sales.get("as_of"),
+            },
+            "live_funnel": _funnel_stream(funnel),
+        },
+        "channels": [
+            {
+                "lt_channel": c.get("lt_channel"),
+                "net_sales": _f(c.get("net_sales")),
+                "gross_sales": _f(c.get("gross_sales")) if c.get("gross_sales") is not None else _f(c.get("net_sales")),
+                "orders": int(_f(c.get("orders"))),
+                "as_of": c.get("as_of"),
+            }
+            for c in channels
+        ],
+        "attribution_gaps": {
+            "live_day_sales": day_gross,
+            "live_named_campaign_sales": attr_named,
+            "live_no_campaign_id": no_campaign_attr,
+            "live_no_campaign_orders": no_campaign_orders,
+            "commerce_true_unattributed": true_unattr,
+            "commerce_channel_without_campaign": channel_no_camp,
+            "note": "Named campaign uses Shopify webhook Gross (same basis as live day sales).",
+        },
+        "totals": {
+            "meta_spend": meta_total,
+            "google_spend": google_total,
+            "ad_spend_total": ad_spend_total,
+            "sales_day": day_gross,
+            "sales_source": sales.get("source"),
+            "order_sales": order_total,
+            "attributed_sales": attr_named,
+            "unattributed_to_campaign": no_campaign_attr,
+            "sales_gap_day_vs_orders": day_gross - order_total,
+            "sales_gap_day_vs_attr": day_gross - (attr_named + no_campaign_attr),
+            "ads_share": (ad_spend_total / day_gross) if day_gross > 0 else None,
+            "tier_a_net": _f(sales.get("net_sales")),
         },
         "campaigns": campaigns,
         "orders": [

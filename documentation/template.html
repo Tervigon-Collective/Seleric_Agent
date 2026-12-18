@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{title}</title>
+<style>
+:root{{--bg:#ffffff;--fg:#1b2430;--muted:#5b6776;--line:#dfe4ea;--accent:#1f5fbf;--accent-bg:#eaf1fb;--code-bg:#f4f6f9;--side:#f7f9fb;--warn:#8a5a00;--warn-bg:#fff6e0}}
+@media (prefers-color-scheme: dark){{:root:not([data-theme="light"]){{--bg:#10151c;--fg:#e4e9ef;--muted:#9aa6b4;--line:#2a3340;--accent:#7db0ff;--accent-bg:#17263b;--code-bg:#18202a;--side:#141b24;--warn:#f0c46a;--warn-bg:#2b2410}}}}
+:root[data-theme="dark"]{{--bg:#10151c;--fg:#e4e9ef;--muted:#9aa6b4;--line:#2a3340;--accent:#7db0ff;--accent-bg:#17263b;--code-bg:#18202a;--side:#141b24;--warn:#f0c46a;--warn-bg:#2b2410}}
+*{{box-sizing:border-box}}
+html{{scroll-behavior:smooth;scroll-padding-top:16px}}
+body{{margin:0;background:var(--bg);color:var(--fg);font:15px/1.6 -apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}}
+.layout{{display:flex;min-height:100vh}}
+nav{{position:sticky;top:0;align-self:flex-start;width:300px;height:100vh;overflow:auto;background:var(--side);border-right:1px solid var(--line);padding:18px 14px}}
+nav .brand{{font-weight:700;font-size:15px;margin-bottom:4px}}
+nav .sub{{color:var(--muted);font-size:12px;margin-bottom:12px}}
+nav input{{width:100%;padding:7px 9px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--fg);margin-bottom:10px}}
+nav a{{display:block;color:var(--fg);text-decoration:none;padding:3px 8px;border-radius:5px;font-size:13px;line-height:1.35}}
+nav a.l1{{font-weight:650;margin-top:10px}}
+nav a.l2{{padding-left:20px;color:var(--muted)}}
+nav a:hover,nav a.on{{background:var(--accent-bg);color:var(--accent)}}
+main{{flex:1;min-width:0;max-width:1100px;padding:28px 40px 80px}}
+header.top{{border-bottom:1px solid var(--line);margin-bottom:8px;padding-bottom:14px}}
+header.top h1{{margin:0 0 4px;font-size:28px}}
+header.top p{{margin:0;color:var(--muted)}}
+h1{{font-size:25px;margin:44px 0 10px;padding-top:10px;border-top:2px solid var(--line)}}
+section:first-of-type h1:first-of-type{{border-top:0;margin-top:20px}}
+h2{{font-size:19px;margin:30px 0 8px}}
+h3{{font-size:16px;margin:22px 0 6px}}
+.anchor{{opacity:0;margin-left:8px;color:var(--muted);text-decoration:none;font-weight:400}}
+h1:hover .anchor,h2:hover .anchor,h3:hover .anchor{{opacity:1}}
+p,li{{max-width:92ch}}
+code{{font:12.5px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;background:var(--code-bg);padding:1px 5px;border-radius:4px}}
+pre{{background:var(--code-bg);padding:12px 14px;border-radius:8px;overflow:auto;border:1px solid var(--line)}}
+pre code{{background:none;padding:0}}
+.table-wrap{{overflow-x:auto;margin:12px 0;border:1px solid var(--line);border-radius:8px}}
+table{{border-collapse:collapse;width:100%;font-size:13px}}
+th,td{{padding:7px 10px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}}
+th{{background:var(--side);font-weight:650;position:sticky;top:0}}
+tr:last-child td{{border-bottom:0}}
+blockquote{{margin:14px 0;padding:8px 14px;border-left:4px solid var(--accent);background:var(--accent-bg);border-radius:0 6px 6px 0}}
+blockquote p{{margin:4px 0}}
+.diagram{{margin:14px 0;padding:14px;border:1px solid var(--line);border-radius:10px;overflow:auto;background:var(--bg)}}
+pre.mermaid{{background:none;border:0;padding:0;text-align:center}}
+footer{{margin-top:60px;color:var(--muted);font-size:12px;border-top:1px solid var(--line);padding-top:12px}}
+.theme{{position:fixed;right:16px;top:12px;z-index:5;border:1px solid var(--line);background:var(--bg);color:var(--fg);border-radius:6px;padding:5px 10px;cursor:pointer;font-size:12px}}
+@media (max-width:900px){{.layout{{display:block}}nav{{position:static;width:auto;height:auto;max-height:50vh;border-right:0;border-bottom:1px solid var(--line)}}main{{padding:18px 16px 60px}}}}
+@media print{{nav,.theme{{display:none}}main{{max-width:none;padding:0}}}}
+</style>
+</head>
+<body>
+<button class="theme" id="theme" aria-label="Toggle theme">Theme</button>
+<div class="layout">
+<nav>
+<div class="brand">{title}</div>
+<div class="sub">Generated {date} from the code</div>
+<input id="q" type="search" placeholder="Filter sections…" aria-label="Filter sections">
+<div id="navlinks">{nav}</div>
+</nav>
+<main>
+<header class="top"><h1>{title}</h1><p>{subtitle}</p></header>
+{body}
+<footer>Source of truth is the code and configuration in the repository. Figures marked with a date are a snapshot; re-generate or re-check against the files named beside them.</footer>
+</main>
+</div>
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+<script>
+(function(){{
+  var root=document.documentElement;
+  function dark(){{var t=root.getAttribute('data-theme');return t?t==='dark':window.matchMedia('(prefers-color-scheme: dark)').matches}}
+  try{{var s=localStorage.getItem('theme');if(s)root.setAttribute('data-theme',s)}}catch(e){{}}
+  document.getElementById('theme').onclick=function(){{var n=dark()?'light':'dark';root.setAttribute('data-theme',n);try{{localStorage.setItem('theme',n)}}catch(e){{}};location.reload()}};
+  if(window.mermaid){{mermaid.initialize({{startOnLoad:true,theme:dark()?'dark':'default',securityLevel:'loose',flowchart:{{useMaxWidth:true,htmlLabels:true}},sequence:{{useMaxWidth:true}}}})}}
+  document.querySelectorAll('table').forEach(function(t){{var w=document.createElement('div');w.className='table-wrap';t.parentNode.insertBefore(w,t);w.appendChild(t)}});
+  var links=[].slice.call(document.querySelectorAll('#navlinks a'));
+  document.getElementById('q').addEventListener('input',function(e){{var v=e.target.value.toLowerCase();links.forEach(function(a){{a.style.display=a.textContent.toLowerCase().indexOf(v)>-1?'':'none'}})}});
+  var heads=links.map(function(a){{return document.getElementById(a.getAttribute('href').slice(1))}});
+  window.addEventListener('scroll',function(){{var y=window.scrollY+80,cur=0;heads.forEach(function(h,i){{if(h&&h.offsetTop<=y)cur=i}});links.forEach(function(a,i){{a.classList.toggle('on',i===cur)}})}},{{passive:true}});
+}})();
+</script>
+</body>
+</html>

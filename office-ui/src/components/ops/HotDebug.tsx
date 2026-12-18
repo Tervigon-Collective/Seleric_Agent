@@ -1,9 +1,35 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
+import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
 import { botsApi, type HotDebugSnapshot } from "../../api/bots";
 import { useShellStore } from "../../stores/shell";
 
 const POLL_MS = 15_000;
+
+const RANGE_OPTS = [
+  { id: "5m", label: "Last 5 min" },
+  { id: "30m", label: "Last 30 min" },
+  { id: "1h", label: "Last 1 hr" },
+  { id: "3h", label: "Last 3 hr" },
+  { id: "6h", label: "Last 6 hr" },
+  { id: "12h", label: "Last 12 hr" },
+  { id: "today", label: "Today" },
+  { id: "custom", label: "Custom" },
+] as const;
+
+type RangeId = (typeof RANGE_OPTS)[number]["id"];
+
+/** datetime-local value in local wall time. */
+function toLocalInput(d: Date): string {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function localInputToIso(v: string): string | undefined {
+  if (!v) return undefined;
+  const t = Date.parse(v);
+  return Number.isFinite(t) ? new Date(t).toISOString() : undefined;
+}
 
 const inr = (n: number | null | undefined) =>
   n == null || Number.isNaN(n)
@@ -87,11 +113,24 @@ export function HotDebug() {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [tick, setTick] = useState(0);
+  const [range, setRange] = useState<RangeId>("today");
+  const [customFrom, setCustomFrom] = useState(() => toLocalInput(new Date(Date.now() - 3_600_000)));
+  const [customTo, setCustomTo] = useState(() => toLocalInput(new Date()));
+
+  const queryOpts = useMemo(() => {
+    if (range === "today") return undefined;
+    if (range === "custom") {
+      const since = localInputToIso(customFrom);
+      const until = localInputToIso(customTo);
+      return since ? { since, until } : undefined;
+    }
+    return { window: range };
+  }, [range, customFrom, customTo]);
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      setData(await botsApi.hotDebug("20"));
+      setData(await botsApi.hotDebug("20", queryOpts));
       setError(null);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -99,7 +138,7 @@ export function HotDebug() {
       setLoading(false);
       setTick((n) => n + 1);
     }
-  }, []);
+  }, [queryOpts]);
 
   useEffect(() => {
     void load();
@@ -110,6 +149,7 @@ export function HotDebug() {
   const t = data?.totals;
   const streams = data?.streams;
   const funnel = data?.funnel ?? streams?.live_funnel;
+  const rangeLabel = RANGE_OPTS.find((o) => o.id === range)?.label ?? "Today";
 
   return (
     <div className="mx-auto min-h-full max-w-[1100px] px-6 pt-8 pb-16 md:px-10">
@@ -124,7 +164,36 @@ export function HotDebug() {
             Realtime funnel, spend, and orders for Tilting Heads — bots read the same streams.
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          <NativeSelect
+            size="sm"
+            aria-label="Time range"
+            value={range}
+            onChange={(e) => setRange(e.target.value as RangeId)}
+          >
+            {RANGE_OPTS.map((o) => (
+              <NativeSelectOption key={o.id} value={o.id}>{o.label}</NativeSelectOption>
+            ))}
+          </NativeSelect>
+          {range === "custom" && (
+            <>
+              <input
+                type="datetime-local"
+                aria-label="From"
+                className="h-7 rounded-[min(var(--radius-md),10px)] border border-input bg-transparent px-2 text-[12px] dark:bg-input/30"
+                value={customFrom}
+                onChange={(e) => setCustomFrom(e.target.value)}
+              />
+              <span className="text-[11px] text-muted-foreground">→</span>
+              <input
+                type="datetime-local"
+                aria-label="To"
+                className="h-7 rounded-[min(var(--radius-md),10px)] border border-input bg-transparent px-2 text-[12px] dark:bg-input/30"
+                value={customTo}
+                onChange={(e) => setCustomTo(e.target.value)}
+              />
+            </>
+          )}
           <span className="text-[12px] text-muted-foreground" aria-live="polite">
             {loading ? "Updating…" : `Updated ${ageLabel(data?.generated_at)}`}
           </span>
@@ -142,7 +211,7 @@ export function HotDebug() {
       {data && (
         <>
           <p className="m-0 mb-4 text-[12px] text-muted-foreground" key={tick}>
-            Day {data.day}
+            {range === "today" ? `Day ${data.day}` : rangeLabel}
             {data.refreshed_at ? ` · store ${ageLabel(data.refreshed_at)}` : ""}
             {data.stale ? " · stale" : ""}
             {` · Ads ${inr(t?.ad_spend_total ?? ((t?.meta_spend || 0) + (t?.google_spend || 0)))} (Meta ${inr(t?.meta_spend)} · Google ${inr(t?.google_spend)}) · sales ${inr(t?.sales_day)} · ${data.orders?.length ?? 0} orders`}
@@ -158,16 +227,15 @@ export function HotDebug() {
                 {(funnel && "source" in funnel && funnel.source) || "serve.live_funnel_hourly"}
               </span>
             </div>
-            <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-6">
+            <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-5">
               <FunnelStage label="Sessions" value={funnel?.sessions} />
               <FunnelStage label="Add to cart" value={funnel?.atc_sessions} rate={"atc_rate" in (funnel || {}) ? funnel?.atc_rate : undefined} />
               <FunnelStage label="Checkout" value={funnel?.checkout_sessions} rate={"checkout_rate" in (funnel || {}) ? funnel?.checkout_rate : undefined} />
-              <FunnelStage label="Converted" value={funnel?.converted_sessions} rate={"conversion_rate" in (funnel || {}) ? funnel?.conversion_rate : undefined} />
               <FunnelStage label="Purchases" value={funnel?.purchases} />
               <div className="min-w-0">
-                <div className="text-[11px] uppercase tracking-wide text-muted-foreground">Funnel revenue</div>
+                <div className="text-[11px] uppercase tracking-wide text-muted-foreground">Gross</div>
                 <div className="mt-0.5 text-[20px] font-semibold tabular-nums text-foreground">
-                  {inr(data.funnel?.revenue)}
+                  {inr(funnel && "revenue" in funnel ? funnel.revenue : undefined)}
                 </div>
               </div>
             </div>
@@ -234,29 +302,6 @@ export function HotDebug() {
             </FullSection>
           )}
 
-          {data.attribution_gaps && (
-            <FullSection title="Unattributed / no-campaign">
-              <div className="grid gap-3 p-3 sm:grid-cols-2 lg:grid-cols-4 text-[13px]">
-                <div>
-                  <div className="text-muted-foreground">Live day sales</div>
-                  <div className="text-[16px] font-semibold tabular-nums">{inr(data.attribution_gaps.live_day_sales)}</div>
-                </div>
-                <div>
-                  <div className="text-muted-foreground">Named campaign</div>
-                  <div className="text-[16px] font-semibold tabular-nums">{inr(data.attribution_gaps.live_named_campaign_sales)}</div>
-                </div>
-                <div>
-                  <div className="text-muted-foreground">No campaign id</div>
-                  <div className="text-[16px] font-semibold tabular-nums">{inr(data.attribution_gaps.live_no_campaign_id)}</div>
-                </div>
-                <div>
-                  <div className="text-muted-foreground">True unattributed</div>
-                  <div className="text-[16px] font-semibold tabular-nums">{inr(data.attribution_gaps.commerce_true_unattributed)}</div>
-                </div>
-              </div>
-            </FullSection>
-          )}
-
           {Object.keys(data.errors ?? {}).length > 0 && (
             <section className="mb-4 rounded-xl border px-4 py-2.5 text-[13px]">
               <h2 className="m-0 mb-2 text-[13px] font-semibold">Stream errors ({Object.keys(data.errors ?? {}).length})</h2>
@@ -310,7 +355,7 @@ export function HotDebug() {
             </table>
           </FullSection>
 
-          <FullSection title="Orders today" count={data.orders?.length}>
+          <FullSection title={range === "today" ? "Orders today" : `Orders · ${rangeLabel}`} count={data.orders?.length}>
             <table className="w-full min-w-[640px] border-collapse text-left text-[12px]">
               <thead className="bg-muted/40 text-muted-foreground">
                 <tr>

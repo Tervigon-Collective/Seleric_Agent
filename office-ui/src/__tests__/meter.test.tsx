@@ -94,7 +94,7 @@ describe("On track: forecast and campaign meter", () => {
     await act(async () => root.render(<ForecastMeter />));
     await act(async () => { await Promise.resolve(); await Promise.resolve(); });
     const f = container.querySelector('[aria-label="Forecast"]')!.textContent;
-    expect(f).toContain("Gross sales & returns");
+    expect(f).toContain("Forecasted gross sales and returns");
     expect(f).toContain("Gross sales");
     expect(f).toContain("₹1,27,229"); // gross = net / (1 − 15%)
     expect(f).toContain("Returns");

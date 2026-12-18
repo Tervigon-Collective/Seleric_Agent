@@ -37,6 +37,7 @@ def load() -> dict[str, Any]:
             "retention_days": 45,
             "bot_pack_interval_s": 300,
             "bot_plan": {"campaign_days": 10, "settled_days": [31, 60], "sales_platform": "shopify"},
+            "today": {"daily_goal_net_sales": 300_000, "avg_days": 28},
             "meter": {"days": 14, "bad_below": -0.5, "good_at": 0.0, "min_spend": 1000.0},
             "brands": [{"brand_id": "20", "meta_account_id": "act_1685189008684458", "enabled": True}],
         }

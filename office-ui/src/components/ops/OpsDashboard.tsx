@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "cn";
@@ -6,10 +6,12 @@ import { useBotsStore } from "../../stores/bots";
 import { useMonitoringStore } from "../../stores/monitoring";
 import { useShellStore } from "../../stores/shell";
 import { BotsPanel } from "../bots/BotsWorkspace";
+import { SchedulesPage } from "../bots/SchedulesPage";
 import { CampaignsPage } from "../marketing/Campaigns";
 import { MessageIcon } from "../icons";
 import { PageHeader } from "../marketing/parts";
 import { NotificationsPanel } from "../notifications/NotificationCenter";
+import { TodaySettingsDialog } from "./TodaySettings";
 import { TodayView } from "./TodayView";
 
 import { ago } from "./format";
@@ -35,7 +37,7 @@ function freshnessLine(days: string[], oldest: number): string {
 
 /**
  * D-278 Marketing pages, one per sidebar item: Today (numbers, decisions, follow-ups), Campaigns (with the Alert log
- * one button away) and Bots. Choose metrics (monitoring) is a page of its own reached from Today.
+ * one button away) and Bots.
  */
 export function OpsDashboard() {
   const state = useMonitoringStore((s) => s.state);
@@ -47,6 +49,7 @@ export function OpsDashboard() {
   const setAskOpen = useShellStore((s) => s.setAskOpen);
   const refresh = useMonitoringStore((s) => s.refresh);
   const busy = useMonitoringStore((s) => s.busy);
+  const [goalOpen, setGoalOpen] = useState(false);
   const ask = <Button type="button" aria-expanded={askOpen} onClick={() => setAskOpen(!askOpen)} className="bg-foreground text-background hover:bg-foreground/85"><MessageIcon />Ask Seleric</Button>;
 
   const frame = (body: ReactNode) => (
@@ -60,7 +63,8 @@ export function OpsDashboard() {
     <PageHeader title="Alert log" crumb={{ label: "Campaigns", onClick: () => openOps("campaigns") }} sub="Every ad alert, open and resolved." />
     <NotificationsPanel />
   </>);
-  if (opsPage === "bots") return frame(<BotsPanel />);
+  if (opsPage === "bots") return <BotsPanel />; // three panes, full height: not in the page frame
+  if (opsPage === "schedules") return frame(<SchedulesPage />);
 
   if (!state) {
     if (loading && !error) return frame(<div className="flex flex-col gap-3" role="status" aria-busy="true" aria-label="Loading the latest numbers">
@@ -79,6 +83,7 @@ export function OpsDashboard() {
   const checked = live.map((d) => d.snapshot!.computed_at).sort()[0];
   const dateLine = new Date().toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", timeZone: "Asia/Kolkata" });
   return frame(<>
+    <TodaySettingsDialog open={goalOpen} onOpenChange={setGoalOpen} />
     <PageHeader title="Today" sub={<>
       <span>{dateLine}</span>
       {live.length > 0 && <span className="inline-flex items-center gap-1.5 rounded-full border bg-card px-2.5 py-0.5 text-[12.5px]" title={freshness}>
@@ -87,10 +92,10 @@ export function OpsDashboard() {
       </span>}
     </>} actions={<>
       <Button type="button" variant="ghost" size="sm" className="font-normal text-muted-foreground" disabled={refreshing} onClick={() => state.domains.filter((d) => d.enabled).forEach((d) => void refresh(d.id))}>{refreshing ? "Refreshing…" : "Refresh"}</Button>
-      <Button type="button" variant="ghost" size="sm" className="font-normal text-muted-foreground" onClick={() => openOps("monitoring")}>Choose metrics</Button>
+      <Button type="button" variant="ghost" size="sm" className="font-normal text-muted-foreground" onClick={() => setGoalOpen(true)}>Daily goal</Button>
       {ask}
     </>} />
-    {live.length === 0 && <p role="status" className="m-0 mb-6 text-sm text-muted-foreground">No numbers yet. They appear after the first scheduled run, or press Refresh. Switched-off domains are under Choose metrics.</p>}
+    {live.length === 0 && <p role="status" className="m-0 mb-6 text-sm text-muted-foreground">No numbers yet. They appear after the first scheduled run, or press Refresh.</p>}
     <TodayView domains={state.domains} />
   </>);
 }

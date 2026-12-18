@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Composer } from "./components/Composer";
@@ -13,11 +13,13 @@ import { useWakeWord } from "./wakeWord";
 import { Skeleton } from "@/components/ui/skeleton";
 import { CheckIcon, LinkIcon, PanelRightIcon } from "./components/icons";
 import { SelericAssistantRuntimeProvider } from "./providers/SelericAssistantRuntime";
+import { LoginScreen } from "./components/LoginScreen";
 import { useConversationStore } from "./stores/conversation";
+import { canSeeMarketing, useSessionStore } from "./stores/session";
 import { useShellStore } from "./stores/shell";
 import { useThemeStore } from "./stores/theme";
 import { isTraceableMissionId, useOffice } from "./store";
-import { readRoute, writeRoute } from "./routing";
+import { readRoute, shouldOpenToday, writeRoute } from "./routing";
 
 // Rarely-used surfaces load on demand: the canvas/ops workspaces on navigation, the dialogs on first open.
 const OfficeWorkspace = lazy(() => import("./components/OfficeWorkspace").then((m) => ({ default: m.OfficeWorkspace })));
@@ -69,7 +71,10 @@ function ShareButton({ threadId, className }: { threadId: string | null; classNa
 }
 
 export default function App() {
-  useWakeWord();
+  const sessionStatus = useSessionStore((s) => s.status);
+  const marketing = canSeeMarketing(useSessionStore((s) => s.user));
+  const loadSession = useSessionStore((s) => s.load);
+  useWakeWord(sessionStatus === "ready");
   const [searchOpen, setSearchOpen] = useState(false);
   const [promptsOpen, setPromptsOpen] = useState(false);
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
@@ -102,9 +107,20 @@ export default function App() {
   const workspace = useShellStore((s) => s.workspace);
   const opsPage = useShellStore((s) => s.opsPage);
   const setWorkspace = useShellStore((s) => s.setWorkspace);
+  useEffect(() => {
+    if (sessionStatus === "ready" && !marketing && workspace === "ops") setWorkspace("conversation");
+  }, [sessionStatus, marketing, setWorkspace, workspace]);
+  const openedHome = useRef(false);
+  useLayoutEffect(() => {
+    // Before paint, so a signed-in operator does not flash the empty chat.
+    if (sessionStatus !== "ready" || openedHome.current) return;
+    openedHome.current = true;
+    if (shouldOpenToday(marketing)) useShellStore.getState().openOps("dashboard");
+  }, [sessionStatus, marketing]);
   const detailsOpen = useShellStore((s) => s.detailsOpen);
   const toggleDetails = useShellStore((s) => s.toggleDetails);
   const loadThreads = useConversationStore((s) => s.loadThreads);
+  useEffect(() => { void loadSession(); }, [loadSession]);
   const error = useConversationStore((s) => s.error);
   const chatEmpty = useConversationStore((s) => !s.selectedThreadId || !(s.messages[s.selectedThreadId]?.length));
   const selectThread = useConversationStore((s) => s.selectThread);
@@ -121,6 +137,7 @@ export default function App() {
     }
   }, []);
   useEffect(() => {
+    if (sessionStatus !== "ready") return;
     let alive = true;
     void loadThreads().then(async () => {
       const route = readRoute();
@@ -129,7 +146,7 @@ export default function App() {
       void useConversationStore.getState().pruneEmptyThreads();
     });
     return () => { alive = false; };
-  }, [loadThreads, selectThread]);
+  }, [sessionStatus, loadThreads, selectThread]);
   useEffect(() => {
     if (!routingReady) return;
     writeRoute({
@@ -169,7 +186,8 @@ export default function App() {
     };
     const popstate = () => {
       const route = readRoute();
-      if (route.workspace === "ops") useShellStore.getState().openOps(route.opsPage);
+      if (route.workspace === "ops" && canSeeMarketing(useSessionStore.getState().user)) useShellStore.getState().openOps(route.opsPage);
+      else if (route.workspace === "ops") setWorkspace("conversation");
       else setWorkspace(route.workspace);
       if (route.threadId && route.threadId !== useConversationStore.getState().selectedThreadId) {
         void selectThread(route.threadId);
@@ -203,6 +221,10 @@ export default function App() {
       <VoiceOverlay />
     </>
   );
+
+  if (sessionStatus !== "ready") {
+    return sessionStatus === "loading" ? workspaceFallback : <LoginScreen />;
+  }
 
   if (workspace === "ops") {
     return (

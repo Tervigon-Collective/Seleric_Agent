@@ -1,9 +1,17 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { readRoute, writeRoute } from "../routing";
+import { readRoute, shouldOpenToday, writeRoute } from "../routing";
 
 describe("URL routing", () => {
   const original = location.href;
   afterEach(() => history.replaceState({}, "", original));
+
+  it("opens Today for a marketing user with no thread, and keeps a chat, office, or page link", () => {
+    expect(shouldOpenToday(true, new URL("http://localhost/ui/"))).toBe(true);
+    expect(shouldOpenToday(false, new URL("http://localhost/ui/"))).toBe(false);
+    expect(shouldOpenToday(true, new URL("http://localhost/ui/?thread=t1"))).toBe(false);
+    expect(shouldOpenToday(true, new URL("http://localhost/ui/?office=1"))).toBe(false);
+    expect(shouldOpenToday(true, new URL("http://localhost/ui/?ops=campaigns"))).toBe(false);
+  });
 
   it("round-trips conversation and office deep links through history", () => {
     history.replaceState({}, "", "/app?thread=t%2F1");
@@ -20,11 +28,9 @@ describe("URL routing", () => {
     });
   });
 
-  it("round-trips the ops dashboard and monitoring pages", () => {
-    writeRoute({ workspace: "ops", opsPage: "monitoring" });
-    expect(location.search).toContain("ops=monitoring");
-    expect(location.search).not.toContain("office=");
-    expect(readRoute()).toMatchObject({ workspace: "ops", opsPage: "monitoring" });
+  it("round-trips the ops dashboard; legacy monitoring opens Today", () => {
+    history.replaceState({}, "", "/app?ops=monitoring");
+    expect(readRoute()).toMatchObject({ workspace: "ops", opsPage: "dashboard" });
 
     writeRoute({ workspace: "ops", opsPage: "dashboard" });
     expect(readRoute()).toMatchObject({ workspace: "ops", opsPage: "dashboard" });
@@ -41,10 +47,17 @@ describe("URL routing", () => {
     writeRoute({ workspace: "ops", opsPage: "notifications" });
     expect(location.search).not.toContain("notifications=");
     history.replaceState({}, "", "/app?ops=live");
-    expect(readRoute()).toMatchObject({ workspace: "ops", opsPage: "notifications" });
+    expect(readRoute()).toMatchObject({ workspace: "ops", opsPage: "hot-debug" });
 
     writeRoute({ workspace: "ops", opsPage: "notifications" });
     expect(readRoute().opsPage).toBe("notifications");
+  });
+
+  it("opens the Schedules page and drops bot params on it", () => {
+    history.replaceState({}, "", "/app?ops=bots&bot=b1&settings=schedules");
+    writeRoute({ workspace: "ops", opsPage: "schedules" });
+    expect(location.search).toBe("?ops=schedules");
+    expect(readRoute()).toMatchObject({ workspace: "ops", opsPage: "schedules" });
   });
 
   it("drops the ops card anchor when the chat opens a thread", () => {

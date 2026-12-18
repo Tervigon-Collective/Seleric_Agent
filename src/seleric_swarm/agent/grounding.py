@@ -411,6 +411,7 @@ def grounding(answer: str, payloads: list[Any]) -> dict[str, Any]:
     loose: set[float] = set()
     small: list[list[float]] = []
     labelled: set[float] = set()
+    beside: dict[str, set[str]] = {}  # day label -> the days of the rows next to it in its result (the day before/after)
     for p in payloads:
         if not is_query_payload(p):
             continue  # catalogue/metadata results can be quoted (measured) but never feed arithmetic or entity labels
@@ -418,8 +419,15 @@ def grounding(answer: str, payloads: list[Any]) -> dict[str, Any]:
         metric_names = {_norm(m) for m in (p.get("columns") or []) + ((prov or {}).get("metric_ids") or []) if isinstance(m, str)}
         pn = {abs(x) for x in payload_numbers(p, [])}
         in_rows: set[float] = set()
+        prev: set[str] = set()
         for labels, nums in payload_rows(p, []):
             in_rows.update(abs(n) for n in nums)
+            row = {_norm(_day(lab)) for lab in labels if _day_aliases(_day(lab))}  # days only: a campaign list has no order
+            for lab in prev:
+                beside.setdefault(lab, set()).update(row)
+            for lab in row:
+                beside.setdefault(lab, set()).update(prev)
+            prev = row
             for lab in labels:
                 lab = _day(lab)
                 if len(lab) >= 4 and _as_num(lab) is None and _norm(lab) not in metric_names:  # a metric name is not an entity
@@ -499,7 +507,7 @@ def grounding(answer: str, payloads: list[Any]) -> dict[str, Any]:
         if len(left) == len(pending):
             break
         pending = left
-    swapped: dict[int, list[str]] = {}  # answer line -> the "wrong row" notes it would raise
+    swapped: dict[int, list[tuple[str, bool]]] = {}  # answer line -> its out-of-scope figures: (note, read as "the day before")
     for i, an in enumerate(ans_nums):
         kind = status.get(i)
         if kind == "sign":
@@ -515,14 +523,17 @@ def grounding(answer: str, payloads: list[Any]) -> dict[str, Any]:
         scope = scoped.get(an["text"] + "|" + str(an["value"]), set())
         if scope and not classify(an, sorted(group(scope)), [group(scope) | accepted, *small]):
             owners = sorted(lab for lab, ns in by_label.items() if lab not in scope and classify(an, sorted(ns)) == "measured")
+            # A line comparing two or more rows may quote the row beside one of them by position ("up from ₹34,377 the
+            # day before"); a single-row line has no such reading, so a swap there is still flagged.
             if len(owners) == 1:  # a figure found in several rows is a coincidence, not a swap
-                swapped.setdefault(line_of.get(an["text"] + "|" + str(an["value"]), -1), []).append(
-                    f"{an['text']} on the line about {', '.join(sorted(shown[s] for s in scope))} is not in that row; "
-                    f"it is in the row for {', '.join(shown[o] for o in owners[:3])}")
+                relative = len(scope) >= 2 and bool(beside.get(owners[0], set()) & scope)
+                note = (f"{an['text']} on the line about {', '.join(sorted(shown[s] for s in scope))} is not in that row; "
+                        f"it is in the row for {', '.join(shown[o] for o in owners[:3])}")
+                swapped.setdefault(line_of.get(an["text"] + "|" + str(an["value"]), -1), []).append((note, relative))
     # shortcut: 3+ out-of-scope rows on one line = a series listing ("week 10-20 -> 10-26: a, b, c, d"), not a swapped figure
     for notes in swapped.values():
         if len(notes) < SERIES_LINE:
-            out["misbound"].extend(notes)
+            out["misbound"].extend(note for note, relative in notes if not relative)
     return out
 
 

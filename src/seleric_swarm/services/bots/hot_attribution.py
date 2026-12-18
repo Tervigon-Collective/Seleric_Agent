@@ -20,12 +20,12 @@ IST = ZoneInfo("Asia/Kolkata")
 _DEFAULT_CUBE_ENV = Path("/opt/seleric/mage-ai/infra/cube/.env")
 _STALE_AFTER_S = 300
 
+# Cancelled stay in Gross / order counts (same as funnel purchases). Drop only tests + superseded C2P.
 _BASE_FILTER = """
   brand_id = {brand}
   AND toDate(toTimeZone(order_created_at, 'Asia/Kolkata')) = toDate('{day}')
   AND ifNull(is_test, 0) = 0
   AND ifNull(is_superseded_order, 0) = 0
-  AND cancelled_at IS NULL
 """
 
 # Realtime Gross Sales from Shopify webhook fields on serve.live_orders only.
@@ -244,7 +244,6 @@ WHERE brand_id = {brand}
   AND toDate(toTimeZone(order_created_at, 'Asia/Kolkata')) <= toDate('{end_d.isoformat()}')
   AND ifNull(is_test, 0) = 0
   AND ifNull(is_superseded_order, 0) = 0
-  AND cancelled_at IS NULL
 GROUP BY day
 ORDER BY day
 FORMAT JSONEachRow
@@ -274,9 +273,12 @@ def query_funnel_today(brand_id: str | int, day: str | None = None) -> dict[str,
     """Today's live web funnel from serve.live_funnel_hourly (sessions ← live.funnel_sessions / atomic).
 
     Returns day totals + hourly sessions for Campaign Execution overlay. Source refreshes ~30s.
+    Revenue is Shopify webhook Gross for the same order set as funnel purchases (tests /
+    exchanges / superseded out) — not live_funnel_hourly.net_revenue_excl_tax (0 for COD pending).
     """
     d = _day(day)
     brand = int(brand_id)
+    live_gross = _LIVE_GROSS.format(alias="")
     sql = f"""
 SELECT
   sum(sessions) AS sessions,
@@ -286,7 +288,6 @@ SELECT
   sum(converted_sessions) AS converted_sessions,
   sum(purchases) AS purchases,
   sum(sessionless_purchases) AS sessionless_purchases,
-  sum(revenue) AS revenue,
   max(as_of) AS as_of,
   any(data_source) AS data_source
 FROM serve.live_funnel_hourly
@@ -296,6 +297,27 @@ FORMAT JSONEachRow
 """
     rows = ch_json_rows(sql)
     row = rows[0] if rows else {}
+    # Same keep-set as serve.live_funnel_hourly purchase rows; money = dashboard Gross.
+    gross_sql = f"""
+SELECT
+  sum({live_gross}) AS revenue,
+  max(as_of) AS as_of
+FROM serve.live_orders
+WHERE brand_id = {brand}
+  AND toDate(toTimeZone(order_created_at, 'Asia/Kolkata')) = toDate('{d.isoformat()}')
+  AND ifNull(is_test, 0) = 0
+  AND ifNull(is_superseded_order, 0) = 0
+  AND ifNull(is_exchange_replacement, 0) = 0
+  AND order_status IN ('active', 'partially_refunded', 'payment_pending', 'refunded', 'cancelled', 'voided')
+FORMAT JSONEachRow
+"""
+    try:
+        gross_row = (ch_json_rows(gross_sql) or [{}])[0]
+        revenue = float(gross_row.get("revenue") or 0)
+        gross_as_of = _as_of_utc(gross_row.get("as_of"))
+    except Exception:
+        revenue = 0.0
+        gross_as_of = None
     hourly_sql = f"""
 SELECT
   report_hour,
@@ -337,15 +359,16 @@ FORMAT JSONEachRow
         "converted_sessions": converted,
         "purchases": purchases,
         "sessionless_purchases": float(row.get("sessionless_purchases") or 0),
-        "revenue": float(row.get("revenue") or 0),
+        "revenue": revenue,
         "atc_rate": (atc / sessions) if sessions > 0 else None,
         "checkout_rate": (checkout / sessions) if sessions > 0 else None,
         "conversion_rate": (converted / sessions) if sessions > 0 else None,
         "purchase_cvr": (purchases / sessions) if sessions > 0 else None,
         "hourly": hourly,
-        "as_of": _as_of_utc(row.get("as_of")),
+        "as_of": gross_as_of or _as_of_utc(row.get("as_of")),
         "data_source": row.get("data_source") or "live",
         "source": "serve.live_funnel_hourly",
+        "sales_basis": "shopify_webhook_gross",
         "provisional": True,
     }
 
@@ -425,3 +448,331 @@ FORMAT JSONEachRow
         "provisional": True,
         "platform": "google",
     }
+
+
+# --- Sliding / custom windows (Live data time range) ---------------------------------
+
+_WINDOWS_M = {"5m": 5, "30m": 30, "1h": 60, "3h": 180, "6h": 360, "12h": 720}
+
+
+def parse_window(
+    window: str | None = None,
+    since: str | None = None,
+    until: str | None = None,
+) -> tuple[datetime, datetime] | None:
+    """Return UTC [since, until) for a preset or custom range; None means full IST today (hot store)."""
+    now = datetime.now(timezone.utc)
+    if since:
+        lo = datetime.fromisoformat(since.replace("Z", "+00:00"))
+        if lo.tzinfo is None:
+            lo = lo.replace(tzinfo=IST).astimezone(timezone.utc)
+        else:
+            lo = lo.astimezone(timezone.utc)
+        hi = datetime.fromisoformat(until.replace("Z", "+00:00")) if until else now
+        if hi.tzinfo is None:
+            hi = hi.replace(tzinfo=IST).astimezone(timezone.utc)
+        else:
+            hi = hi.astimezone(timezone.utc)
+        if hi <= lo:
+            raise ValueError("until must be after since")
+        return lo, hi
+    key = (window or "today").strip().lower()
+    if key in ("", "today"):
+        return None
+    mins = _WINDOWS_M.get(key)
+    if mins is None:
+        raise ValueError(f"unknown window {window!r}; use {sorted(_WINDOWS_M)} or today")
+    return now - timedelta(minutes=mins), now
+
+
+def _ch_ts(dt: datetime) -> str:
+    return dt.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _order_window_filter(brand: int, since: datetime, until: datetime) -> str:
+    return f"""
+  brand_id = {brand}
+  AND order_created_at >= toDateTime64('{_ch_ts(since)}', 3, 'UTC')
+  AND order_created_at < toDateTime64('{_ch_ts(until)}', 3, 'UTC')
+  AND ifNull(is_test, 0) = 0
+  AND ifNull(is_superseded_order, 0) = 0
+  AND cancelled_at IS NULL
+"""
+
+
+def query_today_window(brand_id: str | int, since: datetime, until: datetime) -> dict[str, Any]:
+    brand = int(brand_id)
+    live_gross = _LIVE_GROSS.format(alias="")
+    sql = f"""
+SELECT
+  sum(net_revenue) AS net_sales,
+  sum({live_gross}) AS gross,
+  count() AS orders,
+  countIf(is_new_customer) AS new_customers,
+  max(as_of) AS as_of
+FROM serve.live_orders
+WHERE {_order_window_filter(brand, since, until)}
+FORMAT JSONEachRow
+"""
+    row = (ch_json_rows(sql) or [{}])[0]
+    return {
+        "brand_id": str(brand),
+        "net_sales": float(row.get("net_sales") or 0),
+        "gross": float(row.get("gross") or 0),
+        "orders": int(row.get("orders") or 0),
+        "new_customers": int(row.get("new_customers") or 0),
+        "as_of": _as_of_utc(row.get("as_of")),
+        "source": "serve.live_orders",
+        "sales_basis": "shopify_webhook_gross",
+        "attribution_engine": "live_tier_a",
+        "provisional": True,
+    }
+
+
+def query_breakdown_window(
+    brand_id: str | int,
+    since: datetime,
+    until: datetime,
+    dimensions: list[str] | None = None,
+) -> dict[str, Any]:
+    brand = int(brand_id)
+    dims = dimensions or ["lt_channel"]
+    bad = [x for x in dims if x not in _DIMS]
+    if bad:
+        raise ValueError(f"unsupported dimensions {bad}; use {sorted(_DIMS)}")
+    select_dims = ", ".join(_DIMS[x] for x in dims)
+    extra = ""
+    if "lt_campaign_id" in dims:
+        extra += ", any(lt_campaign_name) AS lt_campaign_name"
+    live_gross = _LIVE_GROSS.format(alias="")
+    sql = f"""
+SELECT
+  {select_dims}{extra},
+  sum(net_revenue) AS net_sales,
+  sum({live_gross}) AS gross_sales,
+  count() AS orders,
+  max(as_of) AS as_of
+FROM serve.live_orders
+WHERE {_order_window_filter(brand, since, until)}
+GROUP BY {select_dims}
+ORDER BY gross_sales DESC
+LIMIT 500
+FORMAT JSONEachRow
+"""
+    out_rows = []
+    for r in ch_json_rows(sql):
+        item = {k: r.get(k) for k in dims}
+        if "lt_campaign_id" in dims:
+            item["lt_campaign_name"] = r.get("lt_campaign_name")
+        tier_a_net = float(r.get("net_sales") or 0)
+        live_gross_v = float(r.get("gross_sales") or 0)
+        item["net_sales"] = live_gross_v if dims == ["lt_channel"] and live_gross_v else tier_a_net
+        item["gross_sales"] = live_gross_v
+        item["orders"] = int(r.get("orders") or 0)
+        item["as_of"] = _as_of_utc(r.get("as_of"))
+        out_rows.append(item)
+    return {"brand_id": str(brand), "dimensions": dims, "rows": out_rows, "source": "serve.live_orders"}
+
+
+def query_order_list_window(
+    brand_id: str | int, since: datetime, until: datetime, *, limit: int = 200,
+) -> dict[str, Any]:
+    brand = int(brand_id)
+    lim = max(1, min(int(limit), 500))
+    live_gross = _LIVE_GROSS.format(alias="")
+    sql = f"""
+SELECT
+  order_name,
+  {live_gross} AS total_sales,
+  lt_platform AS platform,
+  lt_channel AS channel,
+  ifNull(lt_campaign_name, '') AS campaign_name,
+  order_created_at,
+  as_of
+FROM serve.live_orders
+WHERE {_order_window_filter(brand, since, until)}
+ORDER BY order_created_at DESC
+LIMIT {lim}
+FORMAT JSONEachRow
+"""
+    rows = [
+        {
+            "order_name": r.get("order_name"),
+            "total_sales": float(r.get("total_sales") or 0),
+            "platform": r.get("platform") or None,
+            "channel": r.get("channel") or None,
+            "campaign_name": (r.get("campaign_name") or None) or None,
+            "source": "live_orders",
+            "as_of": _as_of_utc(r.get("as_of")),
+            "order_created_at": _as_of_utc(r.get("order_created_at")),
+        }
+        for r in ch_json_rows(sql)
+        if r.get("order_name")
+    ]
+    return {"brand_id": str(brand), "rows": rows, "source": "serve.live_orders"}
+
+
+def query_funnel_window(brand_id: str | int, since: datetime, until: datetime) -> dict[str, Any]:
+    """Funnel for a window.
+
+    Sessions/ATC/checkout: hour grain (overlapping hours). Purchases + Gross: exact order window
+    so they never disagree (was: hour purchases + exact gross → Purchases 1 / Gross ₹0).
+    """
+    brand = int(brand_id)
+    lo, hi = _ch_ts(since), _ch_ts(until)
+    sql = f"""
+SELECT
+  sum(sessions) AS sessions,
+  sum(pdp_sessions) AS pdp_sessions,
+  sum(atc_sessions) AS atc_sessions,
+  sum(checkout_sessions) AS checkout_sessions,
+  sum(converted_sessions) AS converted_sessions,
+  max(as_of) AS as_of,
+  any(data_source) AS data_source
+FROM serve.live_funnel_hourly
+WHERE brand_id = {brand}
+  AND {_hour_overlap(lo, hi)}
+FORMAT JSONEachRow
+"""
+    row = (ch_json_rows(sql) or [{}])[0]
+    live_gross = _LIVE_GROSS.format(alias="")
+    # Same keep-set as day funnel purchases; money = dashboard Gross.
+    orders_sql = f"""
+SELECT
+  count() AS purchases,
+  sum({live_gross}) AS revenue,
+  max(as_of) AS as_of
+FROM serve.live_orders
+WHERE {_order_window_filter(brand, since, until)}
+  AND ifNull(is_exchange_replacement, 0) = 0
+  AND order_status IN ('active', 'partially_refunded', 'payment_pending', 'refunded', 'cancelled', 'voided')
+FORMAT JSONEachRow
+"""
+    try:
+        o_row = (ch_json_rows(orders_sql) or [{}])[0]
+        purchases = float(o_row.get("purchases") or 0)
+        revenue = float(o_row.get("revenue") or 0)
+        orders_as_of = _as_of_utc(o_row.get("as_of"))
+    except Exception:
+        purchases, revenue, orders_as_of = 0.0, 0.0, None
+    sessions = float(row.get("sessions") or 0)
+    atc = float(row.get("atc_sessions") or 0)
+    checkout = float(row.get("checkout_sessions") or 0)
+    converted = float(row.get("converted_sessions") or 0)
+    return {
+        "brand_id": str(brand),
+        "sessions": sessions,
+        "pdp_sessions": float(row.get("pdp_sessions") or 0),
+        "atc_sessions": atc,
+        "checkout_sessions": checkout,
+        "converted_sessions": converted,
+        "purchases": purchases,
+        "sessionless_purchases": 0.0,
+        "revenue": revenue,
+        "atc_rate": (atc / sessions) if sessions > 0 else None,
+        "checkout_rate": (checkout / sessions) if sessions > 0 else None,
+        "conversion_rate": (converted / sessions) if sessions > 0 else None,
+        "purchase_cvr": (purchases / sessions) if sessions > 0 else None,
+        "hourly": [],
+        "as_of": orders_as_of or _as_of_utc(row.get("as_of")),
+        "data_source": row.get("data_source") or "live",
+        "source": "serve.live_funnel_hourly+live_orders",
+        "sales_basis": "shopify_webhook_gross",
+        "provisional": True,
+        "grain": "hour_sessions_exact_orders",
+    }
+
+
+def _hour_overlap(lo: str, hi: str) -> str:
+    """Hours whose [ts, ts+1h) overlaps [lo, hi). Handles IST-offset report_hour_ts on Meta/Google."""
+    return (
+        f"report_hour_ts < toDateTime64('{hi}', 3, 'UTC') "
+        f"AND addHours(report_hour_ts, 1) > toDateTime64('{lo}', 3, 'UTC')"
+    )
+
+
+def query_google_spend_window(brand_id: str | int, since: datetime, until: datetime) -> dict[str, Any]:
+    """Google spend for overlapping hours. shortcut: hour grain via report_hour_ts."""
+    brand = int(brand_id)
+    lo, hi = _ch_ts(since), _ch_ts(until)
+    sql = f"""
+SELECT
+  sum(google_spend) AS spend,
+  uniqExact(campaign_id) AS campaigns,
+  max(data_as_of) AS as_of
+FROM serve.google_ads_hourly
+WHERE brand_id = {brand}
+  AND {_hour_overlap(lo, hi)}
+FORMAT JSONEachRow
+"""
+    row = (ch_json_rows(sql) or [{}])[0]
+    return {
+        "brand_id": str(brand),
+        "spend": float(row.get("spend") or 0),
+        "campaigns": int(row.get("campaigns") or 0),
+        "as_of": _as_of_utc(row.get("as_of")),
+        "source": "serve.google_ads_hourly",
+        "provisional": True,
+        "grain": "hour",
+        "platform": "google",
+    }
+
+
+def query_meta_spend_window(brand_id: str | int, since: datetime, until: datetime) -> dict[str, Any]:
+    """Meta spend from meta_ads_hourly for overlapping hours. shortcut: hour grain (serve.live_ad_hourly not deployed)."""
+    brand = int(brand_id)
+    lo, hi = _ch_ts(since), _ch_ts(until)
+    sql = f"""
+SELECT
+  sum(meta_spend) AS spend,
+  uniqExact(campaign_id) AS campaigns,
+  max(data_as_of) AS as_of
+FROM serve.meta_ads_hourly
+WHERE brand_id = {brand}
+  AND {_hour_overlap(lo, hi)}
+FORMAT JSONEachRow
+"""
+    row = (ch_json_rows(sql) or [{}])[0]
+    return {
+        "brand_id": str(brand),
+        "spend": float(row.get("spend") or 0),
+        "campaigns": int(row.get("campaigns") or 0),
+        "as_of": _as_of_utc(row.get("as_of")),
+        "source": "serve.meta_ads_hourly",
+        "provisional": True,
+        "grain": "hour",
+        "platform": "meta",
+    }
+
+
+def query_meta_campaign_spend_window(
+    brand_id: str | int, since: datetime, until: datetime, *, limit: int = 200,
+) -> dict[str, Any]:
+    """Per-campaign Meta spend for overlapping hours (campaign reconcile Meta column)."""
+    brand = int(brand_id)
+    lo, hi = _ch_ts(since), _ch_ts(until)
+    lim = max(1, min(int(limit), 500))
+    sql = f"""
+SELECT
+  campaign_id,
+  any(campaign_name) AS campaign_name,
+  sum(meta_spend) AS spend
+FROM serve.meta_ads_hourly
+WHERE brand_id = {brand}
+  AND {_hour_overlap(lo, hi)}
+  AND ifNull(campaign_id, '') != ''
+GROUP BY campaign_id
+ORDER BY spend DESC
+LIMIT {lim}
+FORMAT JSONEachRow
+"""
+    rows = [
+        {
+            "campaign_id": str(r.get("campaign_id") or ""),
+            "name": str(r.get("campaign_name") or r.get("campaign_id") or ""),
+            "spend": float(r.get("spend") or 0),
+        }
+        for r in ch_json_rows(sql)
+        if r.get("campaign_id")
+    ]
+    return {"brand_id": str(brand), "rows": rows, "source": "serve.meta_ads_hourly", "grain": "hour"}

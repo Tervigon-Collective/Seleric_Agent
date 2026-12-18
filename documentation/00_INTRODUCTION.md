@@ -2,42 +2,71 @@
 
 ## 1.1 What this document is
 
-Engineering documentation for **Seleric Agent** (`/opt/seleric/Seleric_Agent`, Python package `seleric-swarm`). It describes what the service does, how it is designed, how a question flows through it, how it is operated and secured, and how to change it.
+This is the product, requirements and engineering documentation for **Seleric Agent** (`/opt/seleric/Seleric_Agent`, Python package `seleric-swarm`), Seleric's AI business analyst. It says what the product does for the people who use it, what it is required to do, how it is built, how a question or a bot run flows through it, how it is operated and secured, and how to change it.
 
-| Chapter | Content |
-|---------|---------|
-| 2. System context | Clients, dependencies, neighbouring systems |
-| 3. High-level design (HLD) | Purpose, architecture, quality attributes, decisions, deployed configuration |
-| 4. Data flow | From question to stored answer; evidence, memory, attachments, email, monitoring |
-| 5. Workflows | Mission lifecycle, durable execution, cancellation, email approval, scheduled jobs, deployment, evaluation |
-| 6. Low-level design (LLD) | The agent loop, tools, grounding, prompts, persistence, durable queue, security middleware, module index |
-| 7. Analytical engines | Diagnosis, exploration, composition, forecasting, domain health, target monitoring |
-| 8. Technology stack and tools | Versions and roles |
-| 9. HTTP API reference | Every route (generated) |
-| 10. Data model | Every table (generated from migrations) |
-| 11. Configuration reference | Every setting and YAML file (generated) |
-| 12. Security | Authentication, tenancy, uploads, email, guardrails, gaps |
-| 13. Operations | Deployment, scheduled jobs, observability, troubleshooting |
-| 14. Development guide | Tests, evaluation, where to change what |
-| 15. Glossary | Terms |
+The set has three parts.
 
-## 1.2 What the service is, in one paragraph
+| Part | Chapter | Content |
+|------|---------|---------|
+| **A. Product** | 2. Product overview | What the product is, who uses it, its surfaces and capabilities, how it earns trust, what it will not do |
+| **B. Requirements** | 3. Product requirements (PRD) | Problem, goals and non-goals, personas, use cases, scope, success measures, decision baseline |
+| | 4. Functional requirements (SRS) | Every functional requirement with an id, priority, status, source decision and the code that meets it |
+| | 5. AI and model requirements | Grounding, model behaviour, autonomy and human approval, model governance, evaluation, AI risk register |
+| | 6. Non-functional requirements | Performance, reliability, security, privacy, observability, operability, usability and accessibility, cost |
+| | 7. Data and interface requirements | Data sources and contracts, data quality rules, retention, external interfaces, user-interface inventory |
+| | 8. Traceability and acceptance | Requirement → module → test → status; acceptance criteria; definition of done; open gaps |
+| **C. Engineering** | 9. System context | Clients, containers, dependencies, neighbouring systems |
+| | 10. High-level design (HLD) | Architecture, deployment, quality mechanisms, design decisions, deployed configuration |
+| | 11. Data flow | Question to stored answer; evidence, memory, attachments, email; bot, monitor and hot-path flows |
+| | 12. Workflows | Run lifecycle, durable execution, cancellation, approvals, voice, scheduled jobs, deployment, evaluation |
+| | 13. Low-level design (LLD) | Loop, tools, grounding, prompts, model chain, persistence, security middleware, module index (generated) |
+| | 14. Analytical engines | Diagnosis, exploration, composition, forecasting, domain health, target and live-ads monitoring, planner |
+| | 15. Bots and campaign automation | Bot model, triggers, run anatomy, proposals and approvals, decision ledger, delivery, hot path |
+| | 16. Technology stack and tools | Versions and roles |
+| | 17. HTTP API reference | Every route (generated) |
+| | 18. Data model | Every table (generated from migrations) |
+| | 19. Configuration reference | Every setting (generated), environment variables (generated), YAML files |
+| | 20. Security | Authentication, tenancy, uploads, email, ad actions, guardrails, gaps |
+| | 21. Operations | Deployment, scheduled jobs, observability, retention, troubleshooting |
+| | 22. Development guide | Tests, evaluation, where to change what, regenerating this documentation |
+| | 23. Glossary | Terms |
 
-Seleric Agent answers business questions in natural language. A user's message is stored as a run; a worker executes one tool-calling language-model loop that fetches governed numbers from Seleric Agent Core (an MCP gateway over Cube), may call analysis helpers (diagnosis, breakdown, forecast, exploration, Python over fetched results), and writes an answer. Every figure in the answer is then checked in code against what the tools returned; one corrective pass runs if a figure fails; the answer ships with KPI cards, a table or a chart chosen from the shape of the data. The service also keeps conversations, memory and attachments, drafts and sends approved emails, serves the Office web UI, takes voice sessions, and runs scheduled health snapshots and target monitoring.
+Readers who want the product should read Part A and chapter 3. Readers who build or review should read Part B, then Part C. Operators should read chapters 9, 12, 20 and 21.
+
+## 1.2 What the product is, in one paragraph
+
+Seleric Agent answers business questions in plain language and runs standing analysis jobs ("bots") for a brand's commerce and marketing teams. A user's message becomes a durable run. A worker executes one tool-calling language-model loop that fetches governed numbers from Seleric Agent Core, an MCP gateway over the Cube semantic layer. The loop can also call analysis helpers: diagnosis, breakdown, forecast, exploration, and sandboxed Python over the fetched rows. It then writes an answer. Code checks every figure in the answer against what the tools returned. If a figure fails, one corrective pass runs; anything still unverified ships with a visible note. Bots run the same loop on a schedule, on a monitoring signal, on a watched change or on a webhook. They read live ad-platform data through the same gateway and file ad changes as proposals that a named person approves. They then measure whether each change worked. Around this the product keeps conversations, memory and attachments; drafts and sends approved email and PDF reports; serves the Seleric Office web UI (chat plus the Marketing pages Today, Campaigns, Bots, Schedules and Live data); takes voice sessions; and runs health snapshots, target monitoring and a five-minute live ads monitor.
 
 ## 1.3 How facts were established
 
 | Kind of statement | Verification |
 |-------------------|-------------|
-| Design and algorithms | Read from the source file named beside the statement |
-| API routes, database tables, settings | Generated by script from `main.py`/`api/*.py`, `migrations/*.sql`, `config/settings.py` |
-| **Deployed** values | Read from the running containers (`docker exec seleric_agent-api-1 env`, `psql` on `seleric_agent-postgres-1`) on 2026-11-11 |
+| Design, algorithms, behaviour | Read from the source file named beside the statement |
+| Routes, tables, settings, environment variables, module index | Generated by `documentation/gen_reference.py` from the code and `migrations/*.sql`. The table list and column counts were checked against the live database (45 tables, identical) |
+| Requirements and their sources | Owner decisions D-242 … D-292 in `/opt/seleric/ssot-docs/docs/DECISIONS.md`, `plans/BOTS.md` (B1–B29), `docs/00_PROJECT_CHARTER.md`, `docs/27_DEFINITION_OF_DONE.md`, the ADRs in `docs/ADR/`. Where a plan and the code disagree, **the code wins** and the difference is listed as a gap (8.6) |
+| **Deployed** values | Read from the running containers (`docker exec … env`, secrets left out) and read-only `psql` on `seleric_agent-postgres-1` on **2026-12-18** |
 
-Where the code default and the deployed value differ, both are given.
+**Which code is documented.** This set describes the working tree of branch `agentic-ai` on 2026-12-18. That is what the containers run, because several deployed changes are not committed yet (overlay deploys, chapter 21). Uncommitted areas at that date: the agent loop (deep turn, keep-going pass), grounding, the sandbox workspace, evidence retention (`persistence/retention.py`), Dashboard sign-in and access scope (`api/dashboard_auth.py`, `api/access_scope.py`), the voice grant (`voice/grant.py`), repeated-recommendation handling (`services/bots/repeats.py`) and parts of the bots worker. A requirement whose status reads "Implemented (uncommitted)" is live but not yet in git history.
+
+Where the code default and the deployed value differ, both are given and labelled "default" and "deployed". Figures that change often (counts, model names) carry the date 2026-12-18.
 
 ## 1.4 Conventions
 
-- **Times.** UTC in storage; the user's calendar is `Asia/Kolkata` unless the request scope says otherwise.
-- **Mission** is the historical name of one execution of the loop; **run** is the conversation-level record that owns attempts. One run has one mission.
-- **Evidence** is a stored tool result (`EvidenceArtifact`) that answers and visuals refer to by id.
-- Paths are relative to `/opt/seleric/Seleric_Agent` unless they start with `/`.
+- **Times.** UTC in storage; the business calendar is `Asia/Kolkata` (IST, UTC + 5:30) unless the request scope says otherwise. Cron triggers carry their own time zone.
+- **Money.** Rupees in text. Live ad-platform budgets arrive in paise (minor units) and are converted by the account's currency (`live_rows.minor_per_major`).
+- **Tenant.** `brand_id` is the tenant key (brand 20 in production). A workspace is a brand.
+- **Mission** is the historical name of one execution of the loop. **Run** is the conversation-level record that owns attempts; one run has one mission. A **bot run** (`bots.runs`) is a separate record that dispatches one mission.
+- **Evidence** is a stored tool result (`EvidenceArtifact`) that answers and visuals refer to by `query_id`.
+- **Requirement ids.** `FR-<area>-<n>` functional, `AI-<n>` AI and model, `NFR-<area>-<n>` non-functional, `DR-`/`IF-` data and interface, `UC-<n>` use case, `GAP-<n>` open gap. "Shall" marks a requirement; "should" a preference.
+- **Status words.** *Implemented* (in code and deployed), *Implemented (uncommitted)* (deployed, not in git), *Partial* (some acceptance criteria met), *Not built*, *Superseded* (replaced by a later decision; the replacement is named).
+- Paths are relative to `/opt/seleric/Seleric_Agent` unless they start with `/`; Python modules are relative to `src/seleric_swarm/`.
+
+## 1.5 Regenerating this documentation
+
+```bash
+cd /opt/seleric/Seleric_Agent
+uv run python documentation/gen_reference.py              # chapters 17, 18 and the generated parts of 13 and 19
+uv run --with markdown python documentation/build_html.py # index.html from every NN_*.md
+```
+
+`index.html` is one self-contained page (navigation, search filter, light and dark theme, Mermaid diagrams loaded from a CDN). `template.html` holds its shell.

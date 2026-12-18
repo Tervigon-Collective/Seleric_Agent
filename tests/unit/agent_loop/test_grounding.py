@@ -133,6 +133,18 @@ def test_short_day_form_binds_to_iso_row():
     assert bad["misbound"] and "2026-10-10" in bad["misbound"][0], bad
 
 
+def test_the_day_before_on_a_line_comparing_two_days_is_not_a_swap():
+    days = {"query_id": "q_s", "columns": ["order_date", "net_sales"],
+            "rows": [{"order_date": f"2026-10-{d:02d}T00:00:00.000", "net_sales": str(v)} for d, v in
+                     [(8, 31000.5), (9, 29500.25), (10, 35000.0), (11, 34376.9), (12, 42177.33)]]}
+    ok = grounding("Net sales were ₹42,177 on 12 Oct, up from ₹34,377 the day before; 8 Oct was ₹31,001.", [days])
+    assert not ok["misbound"] and not ok["unmatched"], ok
+    # not beside either day named: still a swap
+    assert grounding("Net sales were ₹42,177 on 12 Oct, up from ₹35,000 the day before; 8 Oct was ₹31,001.", [days])["misbound"]
+    # one day named: no comparison to read it as, still a swap
+    assert grounding("12 Oct: ₹34,377", [days])["misbound"]
+
+
 def test_metric_name_is_not_an_entity():
     ex = {"provenance": {"query_id": "q6", "metric_ids": ["net_sales", "ad_spend"]},
           "totals": [{"metric_id": "net_sales", "delta": 7800.43, "pct_change": 22.69}, {"metric_id": "ad_spend", "delta": -1419.0, "pct_change": -3.5}]}

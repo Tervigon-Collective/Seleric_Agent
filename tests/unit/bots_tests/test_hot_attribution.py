@@ -17,3 +17,18 @@ def test_fresh_utc_as_of_is_not_stale(monkeypatch):
 
 def test_old_utc_as_of_is_stale(monkeypatch):
     assert _as_of(10, monkeypatch)["stale"] is True
+
+
+def test_parse_window_presets_and_custom():
+    assert hot_attribution.parse_window("today") is None
+    lo, hi = hot_attribution.parse_window("30m")
+    assert abs((hi - lo).total_seconds() - 1800) < 2
+    lo, hi = hot_attribution.parse_window(
+        since="2026-12-15T10:00:00+05:30", until="2026-12-15T11:00:00+05:30",
+    )
+    assert abs((hi - lo).total_seconds() - 3600) < 1
+    try:
+        hot_attribution.parse_window("99m")
+        raise AssertionError("expected ValueError")
+    except ValueError:
+        pass

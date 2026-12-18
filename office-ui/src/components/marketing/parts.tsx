@@ -1,10 +1,10 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
-import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
 import { cn } from "cn";
 import { botsApi, type AdChangeRequest, type Bot, type BotRun, type LedgerDecision, type Verdict } from "../../api/bots";
 import { CreativePreview } from "../bots/PendingChanges";
 import { cronText } from "../bots/BotSettingsPage";
+import { ApproverIdentity } from "../ApproverIdentity";
 import { BotProposalsProvider, matchPending, useApproverStore, useBotProposals } from "../../hooks/useBotProposals";
 import type { DecideGroup, DecideOption } from "../../stores/decisions";
 import { useBotsStore } from "../../stores/bots";
@@ -241,38 +241,28 @@ export function FiledRow({ r, botId, botName, compact = false, inGroup = false, 
   );
 }
 
-/** A bot's chat, where creatives are uploaded and launches are planned from the SOP (D-267, D-269). */
+/** A bot's thread, which is its chat: creatives are uploaded and launches planned there (D-267, D-269). */
 export function openBotChat(botId: string) {
   const url = new URL(location.href);
   url.searchParams.set("bot", botId);
-  url.searchParams.set("settings", "chat");
+  url.searchParams.delete("settings");
   url.searchParams.delete("run");
   history.replaceState(history.state, "", url);
   void useBotsStore.getState().select(botId);
   useShellStore.getState().openOps("bots");
 }
 
-/** Who approves, picked once for the session; the server also says whether ad actions are on. */
+/** Who approves: the signed-in owner. The server also says whether ad actions are on. */
 export function ApproverPicker({ botId }: { botId: string | null }) {
-  const approver = useApproverStore((s) => s.approver);
-  const setApprover = useApproverStore((s) => s.setApprover);
-  const [approvers, setApprovers] = useState<string[]>([]);
   const [enabled, setEnabled] = useState(true);
   useEffect(() => {
     if (!botId) return;
-    botsApi.proposals(botId).then((r) => { setApprovers(r.approvers); setEnabled(r.enabled); }).catch(() => undefined);
+    botsApi.proposals(botId).then((r) => setEnabled(r.enabled)).catch(() => undefined);
   }, [botId]);
   return (
     <>
       {!enabled && <span className="text-xs text-[var(--warning)]">Ad actions are off on this server</span>}
-      {!approver && enabled && <span className="text-xs text-muted-foreground max-md:hidden">Pick your name to turn on Approve</span>}
-      <label className="flex items-center gap-2 text-[12.5px] text-muted-foreground">
-        Approving as
-        <NativeSelect aria-label="Approver" value={approver} onChange={(e) => setApprover(e.target.value)} className="w-auto min-w-[10rem]">
-          <NativeSelectOption value="">Choose your name</NativeSelectOption>
-          {approvers.map((a) => <NativeSelectOption key={a} value={a}>{a}</NativeSelectOption>)}
-        </NativeSelect>
-      </label>
+      <ApproverIdentity />
     </>
   );
 }

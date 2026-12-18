@@ -51,7 +51,14 @@ from seleric_swarm.agent.grounding import (
 )
 from seleric_swarm.agent.local_tools import _tracked, build_local_tools
 from seleric_swarm.agent.mcp_toolset import TurnState, build_mcp_tools
-from seleric_swarm.agent.model import begin_loop_effort, loop_effort
+from seleric_swarm.agent.model import (
+    LOOP_ESCALATED_EFFORT,
+    begin_loop_effort,
+    is_deep_turn,
+    loop_effort,
+    mark_deep_turn,
+    set_loop_effort,
+)
 from seleric_swarm.agent.model_health import LIVE_STREAM, StreamStalled
 from seleric_swarm.agent.progress import (
     AnswerStream,
@@ -61,12 +68,26 @@ from seleric_swarm.agent.progress import (
 )
 from seleric_swarm.agent.prompt_slim import slim_defs
 from seleric_swarm.cancellation import MissionCancelledError
+from seleric_swarm.toolsets import sandbox
 
 _log = logging.getLogger("seleric.agent.loop")
 
 MAX_STEPS = int(os.getenv("AGENT_MAX_STEPS", "10"))  # LLM calls per turn, correction pass excluded
 MAX_TOOL_CALLS = int(os.getenv("AGENT_MAX_TOOL_CALLS", "20"))
 TURN_BUDGET_S = float(os.getenv("AGENT_TURN_BUDGET_S", "150"))  # soft: tools are withdrawn past this
+# After escalate: room for a deep analysis (up to max_python_calls scripts); time stays under the mission's hard timeout.
+DEEP_MAX_STEPS = int(os.getenv("AGENT_DEEP_MAX_STEPS", "60"))
+DEEP_MAX_TOOL_CALLS = int(os.getenv("AGENT_DEEP_MAX_TOOL_CALLS", "50"))
+# One more pass on a deep turn's draft: whatever it leaves unexplained or without an action, while budget remains.
+DEEPEN = os.getenv("AGENT_DEEPEN", "1") == "1"
+KEEP = "KEEP"
+DEEPEN_NOTICE = (
+    "Before this answer goes out, read it as the owner who has to act on it. For each material change or problem it "
+    "names: is it traced to where it sits and to the cause the data supports, and does it end in what to do about it, "
+    "with the money at stake and the check that would confirm it? Where calls to your tools in this turn can close a "
+    "gap, make them now, then write the whole answer again with what they showed. Where the data cannot close it, "
+    "say what would. If nothing material is open, reply with exactly " + KEEP + "."
+)
 VERIFY_NUMBERS = os.getenv("AGENT_VERIFY_NUMBERS", "1") == "1"
 STREAM_ANSWER = os.getenv("AGENT_STREAM_ANSWER", "1") == "1"  # tokens reach the user while the answer is written
 BUDGET_NOTICE = ("Tool budget reached. Write the final answer now from the evidence gathered (no tool calls); "
@@ -202,23 +223,28 @@ class TurnPolicy:
     max_tool_calls: int | None = None
     budget_s: float | None = None
     local_tools: frozenset[str] | None = None  # allowlist of local tool names; None = all
+    deep: bool = False  # start as a deep turn (a bot's standing run is a report), as if escalate had been called
 
     def resolved(self) -> TurnPolicy:
         return TurnPolicy(self.max_steps or MAX_STEPS, self.max_tool_calls or MAX_TOOL_CALLS,
-                          self.budget_s or TURN_BUDGET_S, self.local_tools)
+                          self.budget_s or TURN_BUDGET_S, self.local_tools, self.deep)
 
 
 class _Budget:
     def __init__(self, state: TurnState, *, is_cancelled: Callable[[], bool], started: float,
-                 policy: TurnPolicy | None = None) -> None:
+                 policy: TurnPolicy | None = None, deep_budget_s: float = 0.0) -> None:
         self.state, self.is_cancelled, self.started = state, is_cancelled, started
         self.policy = (policy or TurnPolicy()).resolved()
+        self.deep_budget_s = deep_budget_s
         self.forced = False
 
     def spent(self, usage: RunUsage) -> bool:
         p = self.policy
-        return (usage.requests >= p.max_steps - 1 or self.state.tool_calls >= p.max_tool_calls
-                or time.perf_counter() - self.started > p.budget_s)
+        steps, calls, budget_s = p.max_steps, p.max_tool_calls, p.budget_s
+        if is_deep_turn():
+            steps, calls, budget_s = max(steps, DEEP_MAX_STEPS), max(calls, DEEP_MAX_TOOL_CALLS), max(budget_s, self.deep_budget_s)
+        return (usage.requests >= steps - 1 or self.state.tool_calls >= calls
+                or time.perf_counter() - self.started > budget_s)
 
 
 def _instructions(
@@ -230,6 +256,7 @@ def _instructions(
     thread_summary: str = "",
     workspace_notes: str = "",
     bot_brief: str = "",
+    python_workspace: str = "",
 ) -> list[Any]:
     def memory_block(_: RunContext[SelericDeps]) -> str:
         return ("What the user asked you to remember:\n- " + "\n- ".join(memories)) if memories else ""
@@ -253,7 +280,11 @@ def _instructions(
     def notes_block(ctx: RunContext[SelericDeps]) -> str:
         return ctx.deps.scratchpad.render()
 
-    return [system_prompt, bot_block, summary_block, memory_block, config_block, prior_block, notes_block, budget_block]
+    def workspace_block(_: RunContext[SelericDeps]) -> str:  # read once per turn: the prompt prefix stays cacheable
+        return python_workspace
+
+    return [system_prompt, bot_block, summary_block, memory_block, config_block, prior_block, notes_block,
+            workspace_block, budget_block]
 
 
 async def run_turn(
@@ -278,9 +309,13 @@ async def run_turn(
     on_stream: Callable[[str, str], None] | None = None,
 ) -> LoopResult:
     begin_loop_effort()
+    if policy is not None and policy.deep:
+        set_loop_effort(LOOP_ESCALATED_EFFORT)
+        mark_deep_turn()
     started = time.perf_counter()
     state = TurnState(today=datetime.now(deps.as_of.tzinfo or UTC).date(), prior_queries=list(prior_queries or []))
-    budget = _Budget(state, is_cancelled=is_cancelled, started=started, policy=policy)
+    budget = _Budget(state, is_cancelled=is_cancelled, started=started, policy=policy,
+                     deep_budget_s=deps.limits.max_runtime_seconds - 90)  # 90 s left to write the answer
     policy = budget.policy
     usage = RunUsage()
     mission_id = deps.mission_id
@@ -316,6 +351,7 @@ async def run_turn(
             thread_summary=thread_summary,
             workspace_notes=workspace_notes,
             bot_brief=bot_brief,
+            python_workspace=sandbox.workspace_note(deps),
         ),
         name="seleric_agent",
         tools=tools,
@@ -325,16 +361,20 @@ async def run_turn(
     live = on_stream is not None and STREAM_ANSWER
     answer_stream = AnswerStream(on_stream, clock=time.perf_counter) if on_stream is not None else None
     handler = progress_handler(mission_id, answer_stream) if (answer_stream or has_progress_sink(mission_id)) else None
-    limits = UsageLimits(request_limit=policy.max_steps + 6, tool_calls_limit=policy.max_tool_calls + 8)
+    # hard stops above the soft budget; a deep turn's python calls are local tools, so they count here too
+    limits = UsageLimits(request_limit=max(policy.max_steps, DEEP_MAX_STEPS) + 6,
+                         tool_calls_limit=max(policy.max_tool_calls, DEEP_MAX_TOOL_CALLS) + deps.limits.max_python_calls + 8)
+    quiet_handler = progress_handler(mission_id) if has_progress_sink(mission_id) else None  # tool progress, no text
 
-    async def run(prompt: str, messages: list[ModelMessage]) -> tuple[str, list[ModelMessage]]:
-        streaming = live
+    async def run(prompt: str, messages: list[ModelMessage], quiet: bool = False) -> tuple[str, list[ModelMessage]]:
+        """``quiet``: the user keeps seeing the draft; the result replaces it only when the turn finishes."""
+        streaming = live and not quiet
         while True:
             token = LIVE_STREAM.set(streaming)
             try:
                 result = await agent.run(
                     prompt, deps=deps, message_history=messages, usage=usage, usage_limits=limits,
-                    event_stream_handler=handler,
+                    event_stream_handler=quiet_handler if quiet else handler,
                 )
                 return (result.output or "").strip(), result.all_messages()
             except Exception as exc:
@@ -371,6 +411,16 @@ async def run_turn(
                     answer, limitations = answer + CUT_OFF_NOTE, ["ANSWER_TRUNCATED"]
                 else:
                     answer, limitations = DEGENERATE_ANSWER, ["DEGENERATE_OUTPUT"]
+        if DEEPEN and not limitations and answer.strip() and is_deep_turn() and not budget.spent(usage):
+            emit_progress(mission_id, "agent.revising", "Following up what is still open", {"reason": "deepen"})
+            try:
+                deeper, deeper_messages = await run(DEEPEN_NOTICE, messages, quiet=True)
+            except UsageLimitExceeded:  # out of budget mid-pass: the draft stands
+                deeper, deeper_messages = "", messages
+            if deeper.strip() and deeper.strip().strip(".").upper() != KEEP \
+                    and not degenerate(deeper, _finish_reason(deeper_messages)):
+                answer, messages = deeper, deeper_messages
+                stats["deepened"] = True
     except UsageLimitExceeded as exc:
         _log.info("v3_loop_usage_limit mission=%s detail=%s", mission_id, exc)
         fetched = len(state.evidence)

@@ -126,17 +126,29 @@ def mint_voice_token(body: VoiceTokenRequest, request: Request) -> VoiceTokenRes
     room = f"{room_name_for_thread(thread.id)}-{secrets.token_hex(4)}"
     ttl_s = int(getattr(settings, "voice_token_ttl_s", 900))
 
+    from seleric_swarm.voice.grant import mint_voice_grant
+
+    metadata = {
+        "workspace_id": principal.workspace_id,
+        "user_id": principal.user_id,
+        "thread_id": thread.id,
+    }
+    secret = str(getattr(settings, "livekit_api_secret", "") or "").strip()
+    if secret:
+        metadata["grant"] = mint_voice_grant(
+            secret=secret,
+            workspace_id=principal.workspace_id,
+            user_id=principal.user_id,
+            thread_id=thread.id,
+            ttl_s=ttl_s,
+        )
     token = mint_room_jwt(
         api_key=settings.livekit_api_key,
         api_secret=settings.livekit_api_secret,
         identity=principal.user_id,
         room=room,
         ttl_s=ttl_s,
-        metadata={
-            "workspace_id": principal.workspace_id,
-            "user_id": principal.user_id,
-            "thread_id": thread.id,
-        },
+        metadata=metadata,
     )
     return VoiceTokenResponse(
         url=settings.livekit_url,

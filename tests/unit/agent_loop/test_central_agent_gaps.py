@@ -159,14 +159,14 @@ def test_bot_playbook_is_in_brief_not_chat_preamble() -> None:
     from seleric_swarm.agent import prompt_modules as pm
 
     body = pm.one("playbooks", worker.BOT_PLAYBOOK)
-    assert "submit_run_result" in body and "never change ads yourself" in body
+    assert "submit_run_result" in body and "unless a tool result says it was applied" in body
     brief = worker.brief(
         {"bot_id": "b1", "brand_id": 20, "name": "Marketing", "role": "watcher", "template": "t",
          "instructions": "Watch ads", "instructions_version": 1, "skills": []},
         {"trigger_kind": "cron", "reason": "due", "query": "", "merged": []},
         [],
     )
-    assert "submit_run_result" in brief and "Watch ads" in brief and "never change ads yourself" in brief
+    assert "submit_run_result" in brief and "Watch ads" in brief and "unless a tool result says it was applied" in brief
     # how to read PLAN FIGURES / LIVE STATE is bot-only playbook text, not chat and not worker code
     assert "never retype or invent" in brief and "Live state (only when" in brief
     assert "never retype or invent" not in PREAMBLE and "Live state (only when" not in PREAMBLE
@@ -358,3 +358,47 @@ async def test_user_notification_text_readable_without_llm() -> None:
     assert source == "rule"
     assert "Meta › Prospecting › Camp X" in text
     assert "ROAS 0.8 vs floor 1.2" in text
+
+
+@pytest.mark.asyncio
+async def test_web_search_returns_results_and_survives_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    from ddgs.ddgs import DDGS  # the class pydantic-ai builds its tool from
+
+    monkeypatch.setattr("seleric_swarm.config.settings.get_settings", lambda: SimpleNamespace(langsearch_api_key=""))
+    monkeypatch.setattr(DDGS, "text", lambda self, q, max_results=None: [{"title": "t", "href": "https://x", "body": q}])
+    out = await _tool("web_search")(_ctx(), query="diwali sale dates")
+    assert out["available"] is True and out["results"][0]["body"] == "diwali sale dates"
+
+    def boom(self, q, max_results=None):
+        raise RuntimeError("ratelimit")
+
+    monkeypatch.setattr(DDGS, "text", boom)
+    out = await _tool("web_search")(_ctx(), query="x")
+    assert out == {"available": False, "reason": "web search failed: RuntimeError", "results": []}
+
+
+@pytest.mark.asyncio
+async def test_web_search_uses_langsearch_when_keyed(monkeypatch: pytest.MonkeyPatch) -> None:
+    import httpx
+
+    sent: dict = {}
+
+    async def post(self, url, json=None, headers=None):
+        sent.update(url=url, json=json, auth=headers["Authorization"])
+        page = {"name": "Diwali 2026", "url": "https://t.example/d", "snippet": "Sun, Nov 8, 2026"}
+        return httpx.Response(200, json={"code": 200, "data": {"webPages": {"value": [page]}}},
+                              request=httpx.Request("POST", url))
+
+    monkeypatch.setattr("seleric_swarm.config.settings.get_settings", lambda: SimpleNamespace(langsearch_api_key=" k1 "))
+    monkeypatch.setattr(httpx.AsyncClient, "post", post)
+    out = await _tool("web_search")(_ctx(), query="diwali 2026")
+    assert sent == {"url": "https://api.langsearch.com/v1/web-search", "json": {"query": "diwali 2026", "count": 5},
+                    "auth": "Bearer k1"}
+    assert out["results"] == [{"title": "Diwali 2026", "href": "https://t.example/d", "body": "Sun, Nov 8, 2026"}]
+
+    async def refused(self, url, json=None, headers=None):
+        return httpx.Response(401, json={"code": "401", "message": "Invalid API KEY"}, request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", refused)
+    out = await _tool("web_search")(_ctx(), query="x")
+    assert out == {"available": False, "reason": "web search failed: HTTPStatusError", "results": []}

@@ -8,6 +8,9 @@ from seleric_swarm.observability.tracing import traced_span
 
 def test_docs_show_request_duration():
     page = TestClient(app).get("/docs")
+    if page.status_code == 401:
+        assert page.json()["detail"] == "Authentication required"
+        return
     assert page.status_code == 200
     assert "displayRequestDuration" in page.text
 
@@ -15,9 +18,9 @@ def test_docs_show_request_duration():
 def test_health_and_ping_and_mission(runtime, monkeypatch):
     monkeypatch.setattr(main_mod, "_runtime", runtime)
     client = TestClient(app, raise_server_exceptions=True)
-    index = client.get("/")
-    assert index.status_code == 200
-    assert index.json()["health"] == "/health"
+    index = client.get("/", follow_redirects=False)
+    assert index.status_code == 302
+    assert index.headers["location"] == "/ui/"
     health = client.get("/health")
     assert health.status_code == 200
     ping = client.post("/v1/llm/ping", json={"message": "ping"})

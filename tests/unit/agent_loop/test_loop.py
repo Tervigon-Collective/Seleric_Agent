@@ -13,7 +13,13 @@ from seleric_swarm.agent import loop as loop_mod
 from seleric_swarm.agent.dependencies import ExecutionLimits, NullMcpClient, SelericDeps
 from seleric_swarm.agent.loop import run_turn
 from seleric_swarm.agent.mcp_toolset import tool_defs
-from seleric_swarm.agent.model import EffortModel, begin_loop_effort, loop_effort, set_loop_effort
+from seleric_swarm.agent.model import (
+    LOOP_ESCALATED_EFFORT,
+    EffortModel,
+    begin_loop_effort,
+    loop_effort,
+    set_loop_effort,
+)
 from seleric_swarm.conversations.contracts import ContextBundle, Principal, PrincipalAuthMethod
 from seleric_swarm.state.artifacts import InMemoryArtifactStore
 
@@ -203,7 +209,7 @@ async def test_local_tools_register_and_are_traced():
     result, _, _ = await _turn(FunctionModel(fn), snapshot_loader=snapshot)
     assert {"diagnose_metric_change", "break_down_metric", "forecast_metrics", "explore_data", "run_python",
             "show_chart", "business_snapshot", "escalate", "metrics_query"} <= set(names)
-    assert loop_effort() == "medium"  # escalate ran in a tool task and reached the mission's scope
+    assert loop_effort() == LOOP_ESCALATED_EFFORT  # escalate ran in a tool task and reached the mission's scope
     traced = {s["tool"]: s for s in result.state.steps if s["kind"] == "tool_return"}
     assert traced["escalate"]["ok"] and traced["business_snapshot"]["ok"] and "ms" in traced["escalate"]
     assert result.state.payloads and result.state.payloads[0]["as_of"] == "2026-10-12"

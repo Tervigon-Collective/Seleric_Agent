@@ -63,6 +63,34 @@ def test_roles_are_picked_from_the_catalogue_ids_present():
     assert ea.pick_roles(["product_ad_spend", "net_sales"]).returned == "net_sales"  # type: ignore[union-attr]
 
 
+class _M:
+    def __init__(self, id_: str, label: str) -> None:
+        self.id, self.label = id_, label
+
+
+class _Cat:
+    """The catalogue's labels and units for the ad P&L view (live 2026-12-17) next to the ids the role lists name."""
+
+    _rows = {"ad_spend": ("Ad spend", "INR"), "net_sales": ("Net sales", "INR"), "orders": ("Orders", "count"),
+             "campaign_ad_spend": ("Ad spend by campaign / ad", "INR"), "campaign_net_sales": ("Net sales by campaign / ad", "INR"),
+             "campaign_gross_sales": ("Gross sales by campaign / ad", "INR"), "campaign_orders": ("Placed orders by campaign / ad", "count"),
+             "campaign_net_profit": ("Net profit by campaign / ad", "INR"), "campaign_cancels": ("Cancelled orders by campaign / ad", "INR")}
+
+    metrics = [_M(k, label) for k, (label, _unit) in _rows.items()]
+
+    def unit_for(self, m: str) -> str | None:
+        return self._rows.get(m, ("", None))[1]
+
+
+def test_the_same_concept_at_another_grain_plays_the_role():
+    """Bots audit the ad P&L view, whose ids the role lists do not name: the catalogue's labels say what they are."""
+    got = ea.pick_roles(["campaign_net_profit", "campaign_ad_spend", "campaign_gross_sales", "campaign_net_sales",
+                         "campaign_cancels", "campaign_orders"], _Cat())
+    assert got is not None and (got.spend, got.returned, got.orders) == ("campaign_ad_spend", "campaign_net_sales", "campaign_orders")
+    assert ea.pick_roles(["campaign_ad_spend"]) is None  # without the catalogue only the listed ids count
+    assert ea.pick_roles(["campaign_net_profit", "campaign_gross_sales"], _Cat()) is None  # no spend concept at all
+
+
 def test_an_entity_with_no_spend_is_not_part_of_a_spend_audit():
     rows = [{"campaign_name": "A", "ad_spend": "0", "orders": "4"}, {"campaign_name": "B", "ad_spend": "10", "orders": None}]
     assert [e.name for e in ea.entities_of(rows, "campaign_name", ROLES)] == ["B"]

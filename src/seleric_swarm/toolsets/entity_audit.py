@@ -39,11 +39,28 @@ class Roles:
     roas: str | None = None  # a return-on-spend ratio standing in for a missing revenue measure (return = ratio x spend)
 
 
-def pick_roles(measures: list[str]) -> Roles | None:
-    """The first catalogue measure of each role the fetched result carries; None without a spend measure."""
+def _stem(label: str) -> str:
+    """'Ad spend by campaign / ad' -> 'ad spend'; 'Net sales (P&L basis)' -> 'net sales': the concept, without its grain."""
+    return " ".join(label.lower().split(" by ")[0].split("(")[0].split())
+
+
+def pick_roles(measures: list[str], catalogue: Any = None) -> Roles | None:
+    """The first catalogue measure of each role the fetched result carries; None without a spend measure.
+
+    A measure the role lists do not name still plays a role when the catalogue labels it as one of them at another grain,
+    in the same unit ('Ad spend by campaign / ad' is ad spend, 'Placed orders by campaign / ad' is orders). Live
+    2026-12-03..17: 45 of 48 bot audits of the ad P&L view (campaign_ad_spend, ...) found "nothing to audit"."""
+    stems = {m.id: _stem(m.label) for m in getattr(catalogue, "metrics", ()) or () if getattr(m, "label", "")}
+    unit = getattr(catalogue, "unit_for", None)
+
+    def same(m: str, ref: str, *, loose: bool) -> bool:
+        stem, want = stems.get(m, ""), stems.get(ref, "")
+        return bool(stem and want and (stem == want or (loose and stem.endswith(" " + want)))
+                    and unit is not None and unit(m) == unit(ref))
 
     def first(preferred: tuple[str, ...]) -> str | None:
-        return next((m for m in preferred if m in measures), None)
+        return (next((m for m in preferred if m in measures), None)  # the ids themselves, then the same concept by label
+                or next((m for loose in (False, True) for ref in preferred for m in measures if same(m, ref, loose=loose)), None))
 
     spend = first(P.AUDIT_SPEND_MEASURES)
     if spend is None:

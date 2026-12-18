@@ -21,12 +21,12 @@ interface Recognition extends EventTarget {
  * shortcut: browser SpeechRecognition (Chrome/Edge; Brave blocks it, needs network),
  * swap for an on-device keyword model (Porcupine/openWakeWord) if that is not enough.
  */
-export function useWakeWord() {
+export function useWakeWord(enabled = true) {
   const idle = useVoiceStore((s) => s.status === "idle");
   useEffect(() => {
     const Ctor = (window as unknown as { SpeechRecognition?: new () => Recognition; webkitSpeechRecognition?: new () => Recognition });
     const Recognizer = Ctor.SpeechRecognition ?? Ctor.webkitSpeechRecognition;
-    if (!idle || !Recognizer) return;
+    if (!enabled || !idle || !Recognizer) return;
     const rec = new Recognizer();
     let active = true;
     rec.continuous = true;
@@ -42,8 +42,12 @@ export function useWakeWord() {
     };
     // The browser ends recognition after silence; keep listening until voice starts.
     rec.onend = () => { if (active) try { rec.start(); } catch { /* already running */ } };
-    rec.onerror = (e) => console.warn("[wake] recognition error:", (e as unknown as { error?: string }).error);
+    rec.onerror = (e) => {
+      const code = (e as unknown as { error?: string }).error;
+      console.warn("[wake] recognition error:", code);
+      if (code === "not-allowed" || code === "service-not-allowed") active = false;
+    };
     try { rec.start(); } catch { /* mic permission denied or unavailable */ active = false; }
     return () => { active = false; rec.onend = null; rec.stop(); };
-  }, [idle]);
+  }, [enabled, idle]);
 }

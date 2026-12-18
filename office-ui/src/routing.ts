@@ -7,7 +7,14 @@ export interface AppRoute {
   opsPage: OpsPage;
 }
 
-const OPS_PAGES = new Set(["dashboard", "campaigns", "monitoring", "notifications", "bots", "hot-debug", "live"]);
+const OPS_PAGES = new Set(["dashboard", "campaigns", "notifications", "bots", "schedules", "hot-debug", "live"]);
+
+/** A marketing user who opens the app with no thread, office, or page lands on Today. */
+export function shouldOpenToday(marketing: boolean, url = new URL(location.href)): boolean {
+  if (!marketing) return false;
+  const route = readRoute(url);
+  return route.workspace === "conversation" && !route.threadId;
+}
 
 export function readRoute(url = new URL(location.href)): AppRoute {
   const ops = url.searchParams.get("ops");
@@ -20,9 +27,10 @@ export function readRoute(url = new URL(location.href)): AppRoute {
       : url.searchParams.get("office") === "1" ? "office" : "conversation",
     threadId: url.searchParams.get("thread"),
     missionId: url.searchParams.get("mission"),
-    // ?ops=live is a legacy link to the removed Live ads tab.
+    // ?ops=live is a legacy link to the removed Live ads tab; ?ops=monitoring was Choose metrics.
     opsPage: legacyNotify ? "notifications"
       : ops === "live" || ops === "hot-debug" ? "hot-debug"
+      : ops === "monitoring" ? "dashboard"
       : legacyBots && !ops ? "bots"
       : ops && OPS_PAGES.has(ops) && ops !== "live" ? ops as AppRoute["opsPage"] : "dashboard",
   };

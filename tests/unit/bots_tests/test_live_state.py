@@ -117,3 +117,12 @@ def test_an_ad_live_with_issues_still_counts_as_serving():
     rows = {"campaign_id=111,id=a": {"campaign_id": "111", "effective_status": "WITH_ISSUES"},
             "campaign_id=222,id=b": {"campaign_id": "222", "effective_status": "PAUSED"}}
     assert live_state.delivering(rows) == {"111"}
+
+
+def test_pause_while_no_ad_delivers_is_done_not_left_open():
+    """Waiting for you must clear when Meta already shows no delivery (DOG HARNESS-style stuck pause)."""
+    pause = {"entity": "TH-336-PAWTECH-2DEC-UGC", "field": "status", "proposed": "PAUSED", "action": "pause"}
+    off = live({PAW: dict(ON)}, active_ads=[])
+    assert live_state.verdict(pause, off)["state"] == "done"
+    on = live({PAW: dict(ON)}, active_ads=["111"])
+    assert live_state.verdict(pause, on)["state"] == "open"

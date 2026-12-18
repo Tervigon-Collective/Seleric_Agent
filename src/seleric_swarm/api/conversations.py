@@ -2175,6 +2175,9 @@ async def submit_message(
         max_attempts=_execution_setting(runtime, "run_max_attempts", 3),
     )
     request_id = str(getattr(request.state, "request_id", "") or run.id)
+    from seleric_swarm.api.access_scope import answer_views
+
+    views = answer_views(principal)
     try:
         seeded = seed_running_mission(
             runtime,
@@ -2186,6 +2189,7 @@ async def submit_message(
             owner_user_id=thread.owner_user_id,
             thread_id=thread.id,
             run_id=run.id,
+            data_views=None if views is None else sorted(views),
         )
     except Exception as exc:
         raise HTTPException(

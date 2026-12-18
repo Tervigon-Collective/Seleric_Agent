@@ -7,20 +7,23 @@ import {
 import { Kbd } from "@/components/ui/kbd";
 import { cn } from "cn";
 import { MeterSettingsDialog } from "./marketing/MeterSettings";
+import { TodaySettingsDialog } from "./ops/TodaySettings";
 import { useConversationStore } from "../stores/conversation";
 import { useMonitoringStore } from "../stores/monitoring";
+import { canSeeMarketing, useSessionStore } from "../stores/session";
 import { useBotsStore } from "../stores/bots";
 import { useDecideCount } from "../stores/decisions";
 import { useLedgerStore } from "../stores/ledger";
 import { useNotificationsStore } from "../stores/notifications";
 import { useShellStore, type OpsPage, type Workspace } from "../stores/shell";
 import { useThemeStore, type ThemeMode } from "../stores/theme";
-import { ActivityIcon, BotIcon, CampaignsIcon, MenuIcon, PlusIcon, PromptsIcon, SearchIcon, SettingsIcon, SlidersIcon, SparklesIcon, XIcon } from "./icons";
+import { ActivityIcon, BotIcon, CampaignsIcon, ClockIcon, MenuIcon, PlusIcon, PromptsIcon, SearchIcon, SettingsIcon, SlidersIcon, SparklesIcon, XIcon } from "./icons";
 import { PANEL_BREAKPOINT, ResponsivePanel } from "./ResponsivePanel";
 
 /** Global actions live behind window events so any workspace can open them without prop drilling. */
 export const APP_EVENTS = { search: "seleric:open-search", prompts: "seleric:open-prompts", diagnostics: "seleric:open-diagnostics", models: "seleric:open-models" } as const;
 const fire = (name: string) => window.dispatchEvent(new Event(name));
+const searchShortcut = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.userAgent) ? "⌘K" : "Ctrl+K";
 
 const THEME_LABEL: Record<ThemeMode, string> = { light: "Light", system: "System", dark: "Dark" };
 
@@ -66,18 +69,24 @@ function OfficeIcon() {
   return <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3" /><path d="M4 10h16M10 10v10" /></svg>;
 }
 
-function SettingsMenu() {
+export function SettingsMenu() {
   const mode = useThemeStore((s) => s.mode);
   const setMode = useThemeStore((s) => s.setMode);
+  const user = useSessionStore((s) => s.user);
+  const logout = useSessionStore((s) => s.logout);
   const [meter, setMeter] = useState(false);
+  const [today, setToday] = useState(false);
+  const name = user?.full_name || user?.email || "Settings";
+  const isAdmin = Boolean(user?.is_admin);
   return (
     <>
     <MeterSettingsDialog open={meter} onOpenChange={setMeter} />
+    <TodaySettingsDialog open={today} onOpenChange={setToday} />
     <DropdownMenu>
       {/* No asChild: the Button part is not a forwardRef component under React 18, which would drop the menu's anchor and leave it off-screen. */}
-      <DropdownMenuTrigger aria-label="Settings" className={cn(buttonVariants({ variant: "ghost" }), "h-auto w-full justify-start gap-3 rounded-lg px-2.5 py-2 text-left font-normal lg:group-data-[collapsed=true]/sb:justify-center lg:group-data-[collapsed=true]/sb:px-0")}>
+      <DropdownMenuTrigger aria-label="Settings" data-diagnostics={isAdmin ? "shown" : "hidden"} className={cn(buttonVariants({ variant: "ghost" }), "h-auto w-full justify-start gap-3 rounded-lg px-2.5 py-2 text-left font-normal lg:group-data-[collapsed=true]/sb:justify-center lg:group-data-[collapsed=true]/sb:px-0")}>
         <span className="grid size-8 shrink-0 place-items-center rounded-full bg-[var(--brand-soft)] text-[var(--brand-text)]"><SettingsIcon /></span>
-        <span className={cn("flex min-w-0 flex-col leading-tight", RAIL_HIDE)}><span className="text-sm font-medium">Settings</span><span className="text-xs text-muted-foreground">Theme, models, prompts and tools</span></span>
+        <span className={cn("flex min-w-0 flex-col leading-tight", RAIL_HIDE)}><span className="truncate text-sm font-medium">{name}</span><span className="truncate text-xs text-muted-foreground">{user ? user.email : "Theme, models, prompts and tools"}</span></span>
       </DropdownMenuTrigger>
       <DropdownMenuContent side="top" align="start" className="w-56">
         <DropdownMenuLabel>Theme</DropdownMenuLabel>
@@ -85,10 +94,12 @@ function SettingsMenu() {
           {(Object.keys(THEME_LABEL) as ThemeMode[]).map((m) => <DropdownMenuRadioItem key={m} value={m}>{THEME_LABEL[m]}</DropdownMenuRadioItem>)}
         </DropdownMenuRadioGroup>
         <DropdownMenuSeparator />
-        <DropdownMenuItem onSelect={() => fire(APP_EVENTS.models)}><SparklesIcon />Models</DropdownMenuItem>
         <DropdownMenuItem onSelect={() => fire(APP_EVENTS.prompts)}><PromptsIcon />Prompts</DropdownMenuItem>
-        <DropdownMenuItem onSelect={() => setMeter(true)}><CampaignsIcon />Campaign meter</DropdownMenuItem>
-        <DropdownMenuItem onSelect={() => fire(APP_EVENTS.diagnostics)} aria-label="Open admin diagnostics"><SlidersIcon />Diagnostics</DropdownMenuItem>
+        {isAdmin && <DropdownMenuItem onSelect={() => fire(APP_EVENTS.models)}><SparklesIcon />Models</DropdownMenuItem>}
+        {canSeeMarketing(user) && <DropdownMenuItem onSelect={() => setToday(true)}><ActivityIcon />Today goal</DropdownMenuItem>}
+        {canSeeMarketing(user) && <DropdownMenuItem onSelect={() => setMeter(true)}><CampaignsIcon />Campaign meter</DropdownMenuItem>}
+        {isAdmin && <DropdownMenuItem onSelect={() => fire(APP_EVENTS.diagnostics)} aria-label="Open admin diagnostics"><SlidersIcon />Diagnostics</DropdownMenuItem>}
+        {user && <DropdownMenuItem onSelect={() => void logout()}>Log out</DropdownMenuItem>}
       </DropdownMenuContent>
     </DropdownMenu>
     </>
@@ -127,17 +138,28 @@ export function AppFrame({ workspace, sidebarLabel, toggleLabel, sidebarBody, he
   const setWorkspace = useShellStore((s) => s.setWorkspace);
   const selectedThreadId = useConversationStore((s) => s.selectedThreadId);
   const createThread = useConversationStore((s) => s.createThread);
-  // Today's badge counts the changes waiting for a named approver: the same list as Today › Decide.
-  useEffect(() => { if (!useMonitoringStore.getState().state) void useMonitoringStore.getState().load(); }, []);
+  const user = useSessionStore((s) => s.user);
+  const marketing = canSeeMarketing(user);
+  const logout = useSessionStore((s) => s.logout);
+  useEffect(() => {
+    if (!marketing) return;
+    if (!useMonitoringStore.getState().state) void useMonitoringStore.getState().load();
+  }, [marketing]);
   const monitorDown = useNotificationsStore((s) => s.feed?.tenants.some((t) => t.status === "down" || t.status === "stale") ?? false);
-  useEffect(() => useNotificationsStore.getState().startPolling(), []);
-  useEffect(() => { if (!useBotsStore.getState().inbox.length) void useBotsStore.getState().loadInbox(); }, []);
-  useEffect(() => { if (!useLedgerStore.getState().ledger) void useLedgerStore.getState().load(); }, []);
+  useEffect(() => { if (marketing) useNotificationsStore.getState().startPolling(); }, [marketing]);
+  useEffect(() => {
+    if (!marketing) return;
+    if (!useBotsStore.getState().inbox.length) void useBotsStore.getState().loadInbox();
+  }, [marketing]);
+  useEffect(() => {
+    if (!marketing) return;
+    if (!useLedgerStore.getState().ledger) void useLedgerStore.getState().load();
+  }, [marketing]);
   const waiting = useDecideCount();
   const opsPage = useShellStore((s) => s.opsPage);
-  const onOps = (page: "dashboard" | "campaigns" | "bots") => workspace === "ops" && (
+  const onOps = (page: "dashboard" | "campaigns" | "bots" | "schedules") => workspace === "ops" && (
     page === "campaigns" ? opsPage === "campaigns" || opsPage === "notifications"
-      : page === "dashboard" ? opsPage === "dashboard" || opsPage === "monitoring" : opsPage === page);
+      : page === "dashboard" ? opsPage === "dashboard" : opsPage === page);
 
   // Gesture: a swipe right from the left edge opens the navigation (touch and pen only; the toggle button does the same).
   useEffect(() => {
@@ -167,7 +189,7 @@ export function AppFrame({ workspace, sidebarLabel, toggleLabel, sidebarBody, he
       <ResponsivePanel open={sidebarOpen} onOpenChange={(open) => open !== sidebarOpen && toggleSidebar()} side="left" label={sidebarLabel}>
         <aside aria-label={sidebarLabel} id="app-sidebar" data-slot="app-sidebar" data-collapsed={collapsed} className="group/sb flex h-full min-h-0 w-full flex-col gap-1 border-r bg-sidebar px-2 pt-2 pb-2 animate-in fade-in-0 slide-in-from-left-2 duration-200 lg:w-[272px] lg:shrink-0 lg:transition-[width] lg:duration-200 lg:ease-out lg:data-[collapsed=true]:w-16">
           <div className="flex items-center justify-between px-1 pb-1 lg:group-data-[collapsed=true]/sb:flex-col lg:group-data-[collapsed=true]/sb:gap-1.5">
-            <Button variant="ghost" className="h-8 gap-2 px-1.5" onClick={go(() => setWorkspace("conversation"))} aria-label="Seleric home">
+            <Button variant="ghost" className="h-8 gap-2 px-1.5" onClick={go(() => marketing ? openPageHome("dashboard") : setWorkspace("conversation"))} aria-label="Seleric home">
               <span aria-hidden="true" className="grid size-6 place-items-center rounded-[7px] bg-foreground text-[13px] font-semibold text-background">S</span>
               <strong className={cn("font-serif text-xl font-medium tracking-tight", RAIL_HIDE)}>Seleric</strong>
             </Button>
@@ -175,17 +197,22 @@ export function AppFrame({ workspace, sidebarLabel, toggleLabel, sidebarBody, he
             <Button variant="ghost" size="icon-sm" className="lg:hidden" aria-label="Close navigation" onClick={toggleSidebar}><XIcon /></Button>
           </div>
           <NavItem icon={<PlusIcon />} label="New chat" current={workspace === "conversation" && !selectedThreadId} onClick={go(() => { setWorkspace("conversation"); void createThread(); })} />
-          <NavItem icon={<SearchIcon />} label="Search" onClick={() => fire(APP_EVENTS.search)} trailing={<Kbd>⌘K</Kbd>} />
+          <NavItem icon={<SearchIcon />} label="Search" onClick={go(() => fire(APP_EVENTS.search))} trailing={<Kbd>{searchShortcut}</Kbd>} />
           <nav aria-label="Workspace" className="flex flex-col gap-0.5">
-            <div className={cn("px-2.5 pt-3 pb-1 text-xs font-medium text-muted-foreground", RAIL_HIDE)}>Marketing</div>
-            <NavItem icon={<ActivityIcon />} label="Today" current={onOps("dashboard")} onClick={go(() => openPageHome("dashboard"))}
-              trailing={waiting > 0 ? <NavBadge n={waiting} label={`${waiting} waiting for your approval`} />
-                : monitorDown ? <span className="text-[var(--warning)]" aria-label="Live monitor is not running">!</span> : undefined}
-              badge={waiting > 0 ? railBadge(waiting) : undefined} />
-            <NavItem icon={<CampaignsIcon />} label="Campaigns" current={onOps("campaigns")} onClick={go(() => openPageHome("campaigns"))} />
-            <NavItem icon={<BotIcon />} label="Bots" current={onOps("bots")} onClick={go(() => openPageHome("bots"))} />
-            <NavItem icon={<ActivityIcon />} label="Live data" current={workspace === "ops" && opsPage === "hot-debug"} onClick={go(() => openPageHome("hot-debug"))} />
-            <div aria-hidden className={cn("mx-2.5 my-2 border-t", RAIL_HIDE)} />
+            {marketing && (
+              <>
+                <div className={cn("px-2.5 pt-3 pb-1 text-xs font-medium text-muted-foreground", RAIL_HIDE)}>Marketing</div>
+                <NavItem icon={<ActivityIcon />} label="Today" current={onOps("dashboard")} onClick={go(() => openPageHome("dashboard"))}
+                  trailing={waiting > 0 ? <NavBadge n={waiting} label={`${waiting} waiting for your approval`} />
+                    : monitorDown ? <span className="text-[var(--warning)]" aria-label="Live monitor is not running">!</span> : undefined}
+                  badge={waiting > 0 ? railBadge(waiting) : undefined} />
+                <NavItem icon={<CampaignsIcon />} label="Campaigns" current={onOps("campaigns")} onClick={go(() => openPageHome("campaigns"))} />
+                <NavItem icon={<BotIcon />} label="Bots" current={onOps("bots")} onClick={go(() => openPageHome("bots"))} />
+                <NavItem icon={<ClockIcon />} label="Schedules" current={onOps("schedules")} onClick={go(() => openPageHome("schedules"))} />
+                <NavItem icon={<ActivityIcon />} label="Live data" current={workspace === "ops" && opsPage === "hot-debug"} onClick={go(() => openPageHome("hot-debug"))} />
+                <div aria-hidden className={cn("mx-2.5 my-2 border-t", RAIL_HIDE)} />
+              </>
+            )}
             <NavItem icon={<OfficeIcon />} label="Office" current={workspace === "office"} onClick={go(() => setWorkspace("office"))} />
           </nav>
           <div className={cn("mt-2 flex min-h-0 flex-1 flex-col", RAIL_HIDE)}>{sidebarBody}</div>
@@ -201,6 +228,12 @@ export function AppFrame({ workspace, sidebarLabel, toggleLabel, sidebarBody, he
         )}>
           <Button variant="ghost" size="icon" className={cn("pointer-coarse:size-11", sidebarOpen && "lg:hidden")} aria-label={toggleLabel} aria-expanded={sidebarOpen} onClick={toggleSidebar} title={toggleLabel}><MenuIcon /></Button>
           {header}
+          {user && (
+            <span className={cn("ml-auto flex min-w-0 items-center gap-1.5", sidebarOpen && "lg:hidden")}>
+              <span className="truncate text-sm text-muted-foreground">{user.full_name || user.email}</span>
+              <Button variant="ghost" size="sm" onClick={() => void logout()}>Log out</Button>
+            </span>
+          )}
         </header>
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">{children}</div>
       </div>

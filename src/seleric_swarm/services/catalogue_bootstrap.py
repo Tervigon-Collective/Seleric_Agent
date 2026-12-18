@@ -28,7 +28,7 @@ from __future__ import annotations
 import logging
 import re
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -104,6 +104,16 @@ class CatalogueSnapshot:
     dimension_values: tuple[tuple[str, tuple[str, ...]], ...] = ()
     scope_dimension_ids: tuple[str, ...] = ()
     view_descriptions: tuple[tuple[str, str], ...] = ()
+
+    def limited_to(self, views: frozenset[str]) -> CatalogueSnapshot:
+        """The metrics on these views only, so the prompt cannot offer the rest."""
+        metrics = tuple(metric for metric in self.metrics if metric.view in views)
+        kept = {metric.view for metric in metrics}
+        return replace(
+            self,
+            metrics=metrics,
+            view_descriptions=tuple((name, text) for name, text in self.view_descriptions if name in kept),
+        )
 
     def dimension_fact(self, dimension: str, key: str) -> int:
         """A numeric catalogue fact about a dimension (0 when not declared)."""

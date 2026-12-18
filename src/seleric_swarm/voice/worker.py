@@ -67,6 +67,7 @@ class VoicePrincipal:
     workspace_id: str
     user_id: str
     thread_id: str
+    grant: str = ""
 
 
 def principal_from_metadata(raw: str | None) -> VoicePrincipal | None:
@@ -89,11 +90,12 @@ def principal_from_metadata(raw: str | None) -> VoicePrincipal | None:
     workspace_id = str(payload.get("workspace_id") or "").strip()
     user_id = str(payload.get("user_id") or "").strip()
     thread_id = str(payload.get("thread_id") or "").strip()
+    grant = str(payload.get("grant") or "").strip()
     if not (workspace_id and user_id and thread_id):
         logger.warning("voice participant metadata is missing identity fields")
         return None
     return VoicePrincipal(
-        workspace_id=workspace_id, user_id=user_id, thread_id=thread_id
+        workspace_id=workspace_id, user_id=user_id, thread_id=thread_id, grant=grant
     )
 
 
@@ -703,13 +705,22 @@ class VoiceTurnRunner:
         # where ApiSecurityMiddleware treats an unset API_KEY as no-auth and the
         # literal value is never checked. main() refuses to start the worker
         # with a blank API_KEY outside a dev environment.
-        api_key = (getattr(settings, "api_key", "") or "").strip() or "local-voice-dev-key"
-        self._headers = {
-            "content-type": "application/json",
-            "x-api-key": api_key,
-            "x-workspace-id": principal.workspace_id,
-            "x-user-id": principal.user_id,
-        }
+        grant = (principal.grant or "").strip()
+        if grant:
+            # The grant is the signed-in person. The shared key must not go with it.
+            self._headers = {
+                "content-type": "application/json",
+                "authorization": f"Bearer {grant}",
+            }
+        else:
+            # Dev rooms minted before grants existed. Production login always mints one.
+            api_key = (getattr(settings, "api_key", "") or "").strip() or "local-voice-dev-key"
+            self._headers = {
+                "content-type": "application/json",
+                "x-api-key": api_key,
+                "x-workspace-id": principal.workspace_id,
+                "x-user-id": principal.user_id,
+            }
 
     # -- output ---------------------------------------------------------
 

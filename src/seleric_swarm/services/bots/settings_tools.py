@@ -16,7 +16,7 @@ from typing import Any
 from pydantic_ai import RunContext
 
 from seleric_swarm.agent.dependencies import SelericDeps
-from seleric_swarm.services.bots import hindsight, store
+from seleric_swarm.services.bots import hindsight, schedule, store
 
 TOOL = "bot_settings"
 DOC_CHARS = 12000  # a whole document for the model; long ones are cut and say so (tool payloads over ~14k get compacted)
@@ -175,6 +175,19 @@ def build(bot_id: str, run_id: str, *, mem: hindsight.Memory | None,
         await asyncio.to_thread(_log, f"Deleted schedule {schedule_id}", {"schedule_id": schedule_id})
         return json.dumps({"ok": True, "deleted": schedule_id})
 
+    async def run_schedule_now(ctx: RunContext[SelericDeps], schedule_id: str) -> str:
+        """Run a schedule once now, with its task, format and recipients (its email goes out), when the operator asks
+        for it now ("send it now"). Same as the Run now button; it starts after this chat run ends."""
+        def write() -> dict[str, Any]:
+            with engine().begin() as conn:
+                return schedule.run_now(conn, store.get_bot(conn, bot_id), store.get_trigger(conn, schedule_id) or {}, who=actor)
+        try:
+            queued = await asyncio.to_thread(write)
+        except (store.BotError, KeyError) as exc:
+            return _err(KeyError(f"no schedule {schedule_id!r} on this bot") if isinstance(exc, KeyError) else exc)
+        await asyncio.to_thread(_log, f"Queued schedule {schedule_id} to run now", {"schedule_id": schedule_id, "run_id": queued.get("run_id")})
+        return json.dumps({"ok": True, "schedule_id": schedule_id, "run_id": queued.get("run_id"), "status": queued.get("status")})
+
     async def set_goal(ctx: RunContext[SelericDeps], goal: str) -> str:
         """Replace your goal (what you are for, 1-3 plain sentences) when the operator asks. The old goal is kept as
         an earlier version."""
@@ -193,4 +206,4 @@ def build(bot_id: str, run_id: str, *, mem: hindsight.Memory | None,
         await asyncio.to_thread(_log, f"Changed the goal (version {bot['instructions_version']})", {"goal": goal})
         return json.dumps({"ok": True, "goal_version": bot["instructions_version"]})
 
-    return [bot_settings, save_schedule, pause_schedule, delete_schedule, set_goal]
+    return [bot_settings, save_schedule, run_schedule_now, pause_schedule, delete_schedule, set_goal]

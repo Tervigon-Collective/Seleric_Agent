@@ -358,6 +358,8 @@ async def refresh_brand(client: Any, brand: dict[str, Any], cfg: dict[str, Any])
         except Exception as exc:
             errors["meta_campaigns"] = f"{type(exc).__name__}: {exc}"[:300]
             log.warning("meta_insights_live campaigns failed brand=%s: %s", brand_id, exc)
+    else:
+        errors["meta"] = "no_meta_account_id"
 
     # --- Google Ads (near-live hourly serve table) ---
     try:
@@ -365,8 +367,6 @@ async def refresh_brand(client: Any, brand: dict[str, Any], cfg: dict[str, Any])
     except Exception as exc:
         errors["google_spend"] = f"{type(exc).__name__}: {exc}"[:300]
         log.warning("google_spend failed brand=%s: %s", brand_id, exc)
-    else:
-        errors["meta"] = "no_meta_account_id"
 
     # --- rates + forecast from shared day_forecast (Postgres); Cube fallback for rates ---
     margin = None

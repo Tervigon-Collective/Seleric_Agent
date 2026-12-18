@@ -126,7 +126,7 @@ def test_brief_says_goal_skills_documents_and_loads_the_bot_playbook():
     text = worker.brief(BOT, CRON, [], None, docs)
     assert "Your goal, from the operator (version 2):\nWatch our Meta ads" in text
     assert "Your skills" in text and "### Meta Ads" in text and "format.pdf (this bot, id doc_1)" in text
-    assert "submit_run_result" in text and "never change ads yourself" in text
+    assert "submit_run_result" in text and "unless a tool result says it was applied" in text
     assert "save_schedule" in text  # settings guidance lives in the playbook for every bot run
     assert "RULES =" not in text  # no hardcoded worker string constants in the brief
 
@@ -159,7 +159,7 @@ def test_save_schedule_writes_through_store_and_logs_the_change(monkeypatch):
         "trigger_id": "trg_new", "kind": kind, "enabled": True, "next_run_at": None, "config": store.check_trigger(kind, config)})
     monkeypatch.setattr(store, "add_activity", lambda conn, run_id, bot_id, **row: calls.setdefault("log", (run_id, bot_id, row)))
     tools = {f.__name__: f for f in settings_tools.build("bot_1", "run_9", mem=None, engine=_Engine)}
-    assert set(tools) == {"bot_settings", "save_schedule", "pause_schedule", "delete_schedule", "set_goal"}
+    assert set(tools) == {"bot_settings", "save_schedule", "run_schedule_now", "pause_schedule", "delete_schedule", "set_goal"}
     out = json.loads(asyncio.run(tools["save_schedule"](None, cron="0 9 * * 1", task="Weekly Meta report",
                                                         title="Weekly", email_to=["Asha"])))
     assert out["ok"] and out["saved"]["cron"] == "0 9 * * 1" and out["saved"]["email_to"] == ["Asha"]
@@ -171,6 +171,37 @@ def test_save_schedule_writes_through_store_and_logs_the_change(monkeypatch):
     assert bad["ok"] is False and "cron" in bad["error"]
     nodoc = json.loads(asyncio.run(tools["save_schedule"](None, cron="0 9 * * 1", task="x", format_document_id="doc_x")))
     assert nodoc["ok"] is False and "doc_x" in nodoc["error"]
+
+
+def test_run_schedule_now_queues_this_bots_schedule_only(monkeypatch):
+    class _Conn:
+        def execute(self, *a, **k):  # last_fired_at stamp
+            return None
+
+    @contextmanager
+    def begin():
+        yield _Conn()
+
+    class _Engine:
+        def begin(self):
+            return begin()
+
+    queued, logged = [], []
+    trig = {"trigger_id": "trg_1", "bot_id": "bot_1", "kind": "cron", "config": {"title": "Morning"}}
+    monkeypatch.setattr(store, "get_bot", lambda conn, bot_id: {**BOT, "bot_id": "bot_1", "enabled": True})
+    monkeypatch.setattr(store, "get_trigger", lambda conn, t: {"trg_1": trig, "trg_other": {**trig, "bot_id": "bot_2"}}.get(t))
+    monkeypatch.setattr(store, "enqueue_run", lambda conn, bot_id, **kw: queued.append((bot_id, kw)) or {"run_id": "run_n", "status": "queued"})
+    monkeypatch.setattr(store, "add_activity", lambda conn, run_id, bot_id, **row: logged.append(row))
+    tools = {f.__name__: f for f in settings_tools.build("bot_1", "run_9", mem=None, engine=_Engine)}
+    run = tools["run_schedule_now"]
+    out = json.loads(asyncio.run(run(None, schedule_id="trg_1")))
+    assert out == {"ok": True, "schedule_id": "trg_1", "run_id": "run_n", "status": "queued"}
+    assert queued[0][0] == "bot_1" and queued[0][1]["kind"] == "cron" and queued[0][1]["trigger_id"] == "trg_1"
+    assert "run now" in logged[0]["summary"]
+    for other in ("trg_other", "trg_missing"):  # another bot's schedule, or none: refused, nothing queued
+        bad = json.loads(asyncio.run(run(None, schedule_id=other)))
+        assert bad["ok"] is False and other in bad["error"]
+    assert len(queued) == 1
 
 
 # ---------------------------------------------------------------- Hindsight documents

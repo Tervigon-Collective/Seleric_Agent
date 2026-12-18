@@ -8,6 +8,7 @@ import { type Advice, alertCampaign, useAdvice, useDecideGroups, useOpenCritical
 import { takenChanges, useLedgerStore } from "../../stores/ledger";
 import { useMonitoringStore } from "../../stores/monitoring";
 import { useShellStore } from "../../stores/shell";
+import { useTodaySettingsStore } from "../../stores/todaySettings";
 import { KIND_LABEL, runLine, stamp } from "../bots/BotsWorkspace";
 import { InfoIcon, MessageIcon } from "../icons";
 import { ApproverPicker, card, FollowUpRow, GroupView, openCampaign, openInBots, Pill, SectionHead } from "../marketing/parts";
@@ -194,7 +195,7 @@ function AdviceRow({ a }: { a: Advice }) {
   );
 }
 
-/** The last 28 days of a monitored figure, today's bar hatched because the day is not over. */
+/** Recent days of a monitored figure, today's bar hatched because the day is not over. */
 function DailyBars({ series, goal, label }: { series: { ts: string; value: number }[]; goal: number | null; label: string }) {
   const days = series.slice(-28);
   const top = Math.max(goal ?? 0, ...days.map((d) => d.value), 1);
@@ -221,6 +222,7 @@ function DailyBars({ series, goal, label }: { series: { ts: string; value: numbe
 function OnTrack({ domains, body }: { domains: DomainView[]; body: PlanBody | null }) {
   const critical = useOpenCritical();
   const advice = useAdvice();
+  const today = useTodaySettingsStore((s) => s.value);
   const sales = findPrefer(domains, [
     (text) => text.includes("net sales") && !text.includes("profit") && !text.includes("books"),
     (text) => text.includes("net_sales") && !text.includes("profit"),
@@ -234,7 +236,9 @@ function OnTrack({ domains, body }: { domains: DomainView[]; body: PlanBody | nu
     (text) => text.includes("mer_order") || (text.includes(" mer") && text.includes("order")),
     (text) => text.includes("net roas"),
   ]);
-  const goal = body && body.goal.net_sales > 0 ? body.goal.net_sales : null;
+  // Pace goal from Today settings (Settings → Today goal); plan G1 is the enterprise record, not this bar.
+  const goal = today.daily_goal_net_sales > 0 ? today.daily_goal_net_sales : null;
+  const avgDays = today.avg_days;
   const value = sales?.metric.value ?? null;
   const pct = goal && value != null ? Math.round((value / goal) * 100) : null;
   const share = value && spend?.metric.value != null ? spend.metric.value / value : null;
@@ -260,7 +264,7 @@ function OnTrack({ domains, body }: { domains: DomainView[]; body: PlanBody | nu
                 <div className="mt-2 text-[13px] text-muted-foreground">of {inr(goal)} daily goal</div>
                 <div className="mt-3 h-1.5 rounded-full bg-muted"><div className="h-1.5 rounded-full bg-foreground" style={{ width: `${Math.min(100, pct ?? 0)}%` }} /></div>
               </>}
-              {body && <div className="mt-2 text-[12px] text-muted-foreground">28-day average {inr(body.no_change.sales_per_day.central)} a day</div>}
+              {body && <div className="mt-2 text-[12px] text-muted-foreground">{avgDays}-day average {inr(body.no_change.sales_per_day.central)} a day</div>}
             </div>
             {sales.metric.series.length > 1 && <DailyBars series={sales.metric.series} goal={goal} label={sales.metric.label || "Net sales"} />}
           </div>
@@ -356,12 +360,13 @@ function DidItWork() {
 
 function Why({ domains, view, planError }: { domains: DomainView[]; view: PlanView | null; planError: string | null }) {
   const body = view?.plan?.body ?? null;
+  const avgDays = useTodaySettingsStore((s) => s.value.avg_days);
   const alerts = collectAnomalies(domains).filter((a) => a.metric.status === "alert");
   const goal = body ? goalCopy(body) : null;
   const sales = body?.no_change.sales_per_day;
   const pace = sales ? {
     title: "If nothing changes",
-    text: `Net sales average ${inr(sales.central)} a day over 28 days.${sales.low != null && sales.high != null ? ` Recent weeks ran from ${inr(sales.low)} to ${inr(sales.high)}.` : ""}`,
+    text: `Net sales average ${inr(sales.central)} a day over ${avgDays} days.${sales.low != null && sales.high != null ? ` Recent weeks ran from ${inr(sales.low)} to ${inr(sales.high)}.` : ""}`,
   } : null;
   const young = body?.assumptions.find((item) => /under a month/i.test(item));
   const evidence = body?.any.wanted.replies.find((reply) => reply.reply !== "approve");
@@ -427,6 +432,7 @@ function Why({ domains, view, planError }: { domains: DomainView[]; view: PlanVi
 export function TodayView({ domains }: { domains: DomainView[] }) {
   const view = useMonitoringStore((s) => s.plan);
   const planError = useMonitoringStore((s) => s.planError);
+  useEffect(() => { void useTodaySettingsStore.getState().load(); }, []);
   return (
     <div className="flex flex-col gap-12">
       <OnTrack domains={domains} body={view?.plan?.body ?? null} />

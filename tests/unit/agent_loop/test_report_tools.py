@@ -218,3 +218,27 @@ def test_marker_inside_a_sentence_does_not_insert_twice() -> None:
     out = _insert(["Basis: impact from the [[IMPACT]] marker.", "[[IMPACT]]", "[[IMPACT]]", "[[PLAN_DEMAND]]"],
                   {"[[IMPACT]]": "TABLE", "[[PLAN_DEMAND]]": "DEMAND"})
     assert out == ["Basis: impact from the  marker.", "TABLE", "DEMAND"]
+
+
+def test_markdown_to_pdf_draws_charts_where_placed_and_the_rest_after(tmp_path) -> None:
+    import re
+    import subprocess
+    import zlib
+    from pathlib import Path
+
+    from seleric_swarm.mail.chart import chart_png
+    from seleric_swarm.mail.excel import Column as Col
+    from seleric_swarm.mail.excel import Dataset as Ds
+
+    rows = [{"period_start": f"2026-10-2{d}", "gross_sales": 1000.0 * d} for d in range(1, 8)]
+    png = chart_png(Ds("Gross sales", [Col("period_start", "Date", "date"), Col("gross_sales", "Gross sales", "currency")], rows))
+    assert png
+    plain = markdown_to_pdf("Brief", "## Trend\n\nSales rose.\n\n[[chart:q1]]\n\nEnd.")
+    drawn = markdown_to_pdf("Brief", "## Trend\n\nSales rose.\n\n[[chart:q1]]\n\nEnd.", {"q1": [png], "q2": [png]})
+    assert b"/Subtype /Image" in drawn and b"/Subtype /Image" not in plain
+    pages = [zlib.decompress(m) for m in re.findall(rb"stream\r?\n(.*?)endstream", drawn, re.DOTALL) if m[:2] == b"x\x9c"]
+    assert sum(page.count(b" Do") for page in pages) == 2  # q1 where placed, q2 after the body
+    path = Path(tmp_path) / "brief.pdf"
+    path.write_bytes(drawn)
+    text = subprocess.check_output(["pdftotext", str(path), "-"], text=True)
+    assert "[[chart" not in text and "Sales rose." in text and "End." in text

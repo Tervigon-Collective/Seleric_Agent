@@ -31,29 +31,61 @@ def _client_key(request: Request, *, trust_x_forwarded_for: bool = False) -> str
     return "ip:unknown"
 
 
+_SECRET_PREFIXES = ("/v1/model-settings", "/v1/admin")
+_OPS_PREFIXES = ("/v1/bots", "/v1/monitoring", "/v1/notifications")
+
+
+def _forbidden(principal: Principal, path: str, method: str) -> bool:
+    """Secrets need user-management. Marketing reads need a business page. Ads writes need attribution."""
+    from seleric_swarm.api.access_scope import ADS_MODULES, SCREEN_MODULES
+
+    normalized = path.rstrip("/") or "/"
+    scopes = {scope.lower() for scope in principal.scopes}
+    if normalized.startswith(_SECRET_PREFIXES):
+        return not principal.is_admin
+    if normalized.startswith(_OPS_PREFIXES):
+        if method.upper() in {"GET", "HEAD"}:
+            return not (principal.is_admin or bool(scopes & SCREEN_MODULES))
+        return not (principal.is_admin or bool(scopes & ADS_MODULES))
+    return False
+
+
 def _is_exempt(path: str) -> bool:
     normalized = path.rstrip("/") or "/"
     # Office UI static bundle: public assets only; its /v1 calls stay guarded.
     if normalized == "/ui" or normalized.startswith("/ui/"):
         return True
     # Bot webhooks (D-244): the caller has no API key; the per-trigger secret header is checked by the route.
-    if normalized.startswith("/hooks/bots/") or normalized.startswith("/hooks/hot/"):
+    if normalized.startswith(("/hooks/bots/", "/hooks/hot/")):
         return True
     # D-267 ad creatives for Meta: the route checks the signed, expiring link itself.
     if normalized.startswith("/public/creatives/"):
         return True
     # ChatGPT returns the browser here with no API key. The state value is the secret.
+    if normalized in {"/v1/auth/login", "/v1/auth/refresh", "/v1/auth/logout"}:
+        return True
+    # Schema pages stay open only when nobody has to sign in. With Dashboard
+    # login on, they need the same session as the rest of the API.
+    if normalized in {"/docs", "/openapi.json", "/redoc"}:
+        return _docs_are_public()
     return normalized in {
         "/",
         "/favicon.ico",
         "/health",
         "/readyz",
-        "/docs",
-        "/openapi.json",
-        "/redoc",
+        "/ready",
         "/v1/voice/dev",
         "/auth/callback",
     }
+
+
+def _docs_are_public() -> bool:
+    try:
+        from seleric_swarm.config.settings import get_settings
+
+        return not (get_settings().dashboard_api_url or "").strip()
+    except Exception:
+        return False
 
 
 def _identity_header(request: Request, *names: str, default: str) -> str:
@@ -154,22 +186,43 @@ class ApiSecurityMiddleware(BaseHTTPMiddleware):
         external_authenticated = bool(
             candidate_principal is not None and candidate_principal.authenticated
         )
+        # A room grant is the signed-in person for that voice thread. It is not
+        # the shared key, and it is refused on every other route.
+        if not external_authenticated and bearer:
+            from seleric_swarm.voice.grant import grant_secret, principal_from_grant
+
+            granted = principal_from_grant(
+                bearer, secret=grant_secret(), path=path, method=request.method
+            )
+            if granted is not None:
+                candidate_principal = granted
+                external_authenticated = True
         configured_authenticator = (
             self.principal_provider is not None or self.authenticator is not None
         )
-        authenticated = (
-            external_authenticated
-            or (not api_key and not configured_authenticator)
-            or bool(
+        api_key_ok = bool(
+            api_key
+            and (
                 (provided and compare_digest(provided.encode(), api_key.encode()))
                 or (bearer and compare_digest(bearer.encode(), api_key.encode()))
             )
         )
+        # A configured user login is the only session. The shared key must not
+        # stand in for a person, or anyone who still has the old browser key
+        # skips Dashboard roles and lands as the default user.
+        if configured_authenticator:
+            api_key_ok = False
+        authenticated = external_authenticated or (
+            not configured_authenticator and (not api_key or api_key_ok)
+        )
 
-        # Identity headers are trusted-proxy inputs, not authentication. Require both
-        # the shared key and an explicit trusted-proxy deployment policy.
-        trusted_identity_source = trust_identity_headers and (
-            self.trusted_proxy is None or self.trusted_proxy(request)
+        # Identity headers are trusted-proxy inputs, not authentication. They never
+        # apply once Dashboard login is the session: a header must not rewrite
+        # who that person is or which role they have.
+        trusted_identity_source = (
+            not configured_authenticator
+            and trust_identity_headers
+            and (self.trusted_proxy is None or self.trusted_proxy(request))
         )
         if authenticated and trusted_identity_source:
             workspace_id = _identity_header(
@@ -226,10 +279,19 @@ class ApiSecurityMiddleware(BaseHTTPMiddleware):
                 status_code=401,
                 content={
                     "detail": (
-                        "Missing or invalid API key" if api_key else "Authentication required"
+                        "Authentication required"
+                        if configured_authenticator or not api_key
+                        else "Missing or invalid API key"
                     )
                 },
                 headers={"WWW-Authenticate": "Bearer"},
+            )
+
+        principal = request.state.principal
+        if _forbidden(principal, path, request.method):
+            return JSONResponse(
+                status_code=403,
+                content={"detail": "You don't have permission for that."},
             )
 
         return await self._rate_limited(request, call_next, path=path)

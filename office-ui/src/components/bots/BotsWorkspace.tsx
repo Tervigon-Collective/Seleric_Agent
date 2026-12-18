@@ -1,24 +1,24 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { cn } from "cn";
 import { BotsOverview } from "../marketing/BotsOverview";
-import { BotHealth, card, countKinds, HourGrid, KIND as RUN_KIND, KindLegend, kindOf, PageHeader, ranToday, recipients, scheduleLine, type RunKind } from "../marketing/parts";
-import { AlertIcon, ChevronLeftIcon, MessageIcon, PlayIcon, SettingsIcon, XIcon } from "../icons";
+import { BotHealth, card, countKinds, cronShort, HourGrid, KindLegend, kindOf, PageHeader, ranToday, recipients, scheduleLine } from "../marketing/parts";
+import { AlertIcon, BotIcon, ChevronLeftIcon, MessageIcon, PlayIcon, PlusIcon, SettingsIcon, XIcon } from "../icons";
 import { askSeleric } from "../ops/investigate";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
 import { Switch } from "@/components/ui/switch";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
 import { SafeContent } from "../SafeContent";
-import type { AnswerCheck, BotActivity, BotRun, BotTemplate, EdaCheck, Proposal } from "../../api/bots";
+import type { AnswerCheck, Bot, BotActivity, BotRun, EdaCheck, Proposal } from "../../api/bots";
 import { approvableFromReport, inboxGroups, POLL_MS, stillOpen, useBotsStore } from "../../stores/bots";
 import { useConversationStore } from "../../stores/conversation";
 import { useShellStore } from "../../stores/shell";
+import { ApproverIdentity } from "../ApproverIdentity";
 import { BotProposalsProvider, useBotProposals } from "../../hooks/useBotProposals";
 import { MeterTable } from "./MeterTable";
-import { BotSettingsPage, humanize, SECTIONS, when, type SectionKey } from "./BotSettingsPage";
+import { BotSettingsPage, ChatComposer, humanize, SECTIONS, triggerText, when, type SectionKey } from "./BotSettingsPage";
 import { PendingChanges } from "./PendingChanges";
 
 export { cronText, triggerText } from "./BotSettingsPage";
@@ -187,69 +187,28 @@ function Pill({ tone, children }: { tone: string; children: ReactNode }) {
 
 
 
-/** Short text for the Goal field — never a multi-page playbook (Campaign Execution). */
-const GOAL_CHARS = 280;
-const dialogGoal = (t: BotTemplate) => {
-  const g = t.goal?.trim();
-  if (g) return g;
-  const ins = t.instructions?.trim() ?? "";
-  return ins.length <= GOAL_CHARS ? ins : (t.role || t.name);
-};
-const isPlaybook = (t: BotTemplate) => (t.instructions?.trim().length ?? 0) > GOAL_CHARS;
-/** Prefer the short Marketing goal as the default; campaign_execution sorts first alphabetically. */
-const defaultTemplate = (templates: BotTemplate[]) =>
-  templates.find((t) => t.template === "marketing") ?? templates[0];
-
-/** Prefills from the chosen template; Create sends name, goal and role in one shot. */
-export function NewBotDialog({ open, onOpenChange, templates }: {
-  open: boolean; onOpenChange: (open: boolean) => void; templates: BotTemplate[];
-}) {
+/** A clean bot: no template presets. Skills, schedules, tools and email are all set later in Settings. */
+export function NewBotDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
   const create = useBotsStore((s) => s.create);
   const busy = useBotsStore((s) => s.busy);
-  const first = defaultTemplate(templates);
-  const [template, setTemplate] = useState(first?.template ?? "");
-  const [name, setName] = useState(first?.name ?? "");
-  const [role, setRole] = useState(first?.role ?? "");
-  const [goal, setGoal] = useState(first ? dialogGoal(first) : "");
-  const pick = (key: string) => {
-    const t = templates.find((x) => x.template === key) ?? defaultTemplate(templates);
-    if (!t) return;
-    setTemplate(t.template);
-    setName(t.name);
-    setRole(t.role);
-    setGoal(dialogGoal(t));
-  };
-  useEffect(() => { if (open && first) pick(first.template); }, [open, templates]); // eslint-disable-line react-hooks/exhaustive-deps
-  const chosen = templates.find((t) => t.template === template);
-  const playbook = !!chosen && isPlaybook(chosen);
-  const canCreate = !!template && !!name.trim() && (playbook || !!goal.trim()) && !busy;
+  const [name, setName] = useState("");
+  const [role, setRole] = useState("");
+  const [goal, setGoal] = useState("");
+  useEffect(() => { if (open) { setName(""); setRole(""); setGoal(""); } }, [open]);
+  const canCreate = !!name.trim() && !!goal.trim() && !busy;
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>New bot</DialogTitle>
-          <DialogDescription>Say what this bot is for. The template only sets skills and schedules; you can change those later in Settings.</DialogDescription>
+          <DialogDescription>Say what this bot is for. It starts with no skills or schedules; add them in Settings.</DialogDescription>
         </DialogHeader>
         <div className="flex flex-col gap-3">
-          {templates.length > 1 && (
-            <label className="flex flex-col gap-1.5 text-sm font-medium">Template
-              <NativeSelect aria-label="Template" value={template} onChange={(e) => pick(e.target.value)}>
-                {templates.map((t) => <NativeSelectOption key={t.template} value={t.template}>{t.name}</NativeSelectOption>)}
-              </NativeSelect>
-            </label>
-          )}
-          {playbook ? (
-            <p className="m-0 rounded-md border bg-muted/40 px-3 py-2 text-sm text-muted-foreground">
-              <span className="font-medium text-foreground">{dialogGoal(chosen!)}. </span>
-              This template installs a full brief playbook — edit it later in Settings if you need to.
-            </p>
-          ) : (
-            <label className="flex flex-col gap-1.5 text-sm font-medium">Goal
-              <Textarea value={goal} onChange={(e) => setGoal(e.target.value)} rows={4} className="text-base leading-relaxed font-normal"
-                placeholder="Watch our Meta ads and tell me when money is being wasted." />
-              <span className="text-xs font-normal text-muted-foreground">One to three plain sentences. Skills handle how.</span>
-            </label>
-          )}
+          <label className="flex flex-col gap-1.5 text-sm font-medium">Goal
+            <Textarea value={goal} onChange={(e) => setGoal(e.target.value)} rows={4} className="text-base leading-relaxed font-normal"
+              placeholder="Watch our Meta ads and tell me when money is being wasted." />
+            <span className="text-xs font-normal text-muted-foreground">One to three plain sentences. Skills handle how.</span>
+          </label>
           <div className="grid grid-cols-2 gap-3 max-md:grid-cols-1">
             <label className="flex flex-col gap-1.5 text-sm font-medium">Name
               <Input value={name} onChange={(e) => setName(e.target.value)} maxLength={80} />
@@ -262,11 +221,7 @@ export function NewBotDialog({ open, onOpenChange, templates }: {
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
           <Button disabled={!canCreate} onClick={async () => {
-            // Playbook templates: omit instructions so create() keeps the YAML playbook (not the short goal).
-            const opts = playbook
-              ? { name: name.trim(), role: role.trim() }
-              : { name: name.trim(), role: role.trim(), instructions: goal.trim() };
-            if (await create(template, opts)) onOpenChange(false);
+            if (await create("blank", { name: name.trim(), role: role.trim(), instructions: goal.trim() })) onOpenChange(false);
           }}>Create bot</Button>
         </DialogFooter>
       </DialogContent>
@@ -295,55 +250,91 @@ function BotActions({ onSettings }: { onSettings: () => void }) {
   );
 }
 
-type RunFilter = RunKind | "all";
+const dayLabel = (iso: string) => {
+  const d = istDay(iso);
+  if (d === istDay(new Date().toISOString())) return "Today";
+  if (d === istDay(new Date(Date.now() - 864e5).toISOString())) return "Yesterday";
+  return new Date(iso).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", weekday: "short", day: "numeric", month: "short" });
+};
 
-/** The open bot's runs, newest first, one row each; flagged ones first by default. */
-function RunsTable({ onOpen }: { onOpen: (runId: string) => void }) {
-  const inbox = useBotRuns();
+type ThreadItem = { kind: "run" | "chat"; run: BotRun } | { kind: "skips"; runs: BotRun[] };
+
+function BotSays({ name, children, at }: { name: string; children: ReactNode; at: string }) {
+  return (
+    <div className="flex gap-3">
+      <span aria-hidden className="mt-0.5 grid size-7 shrink-0 place-items-center rounded-full bg-[var(--brand-soft)] text-[var(--brand-text)]"><BotIcon className="size-3.5" /></span>
+      <div className="min-w-0 flex-1">
+        <p className="m-0 mb-0.5 text-[12.5px] text-muted-foreground"><span className="font-medium text-foreground">{name}</span> · <span className="tabular-nums">{clock(at)}</span></p>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+/** One bot's day as a chat, oldest first: what it reported and what you asked it, in the order they happened.
+ *  A chat turn is a run too (trigger_kind "chat"); runs in a row skipped by the daily limit read as one line. */
+function BotThread({ name, onOpen }: { name: string; onOpen: (runId: string) => void }) {
+  const all = useBotRuns();
+  const chat = useBotsStore((s) => s.chat);
   const days = useBotsStore((s) => s.inboxDays);
   const loadInbox = useBotsStore((s) => s.loadInbox);
-  const g = useMemo(() => inboxGroups(inbox), [inbox]);
-  const counts = useMemo(() => countKinds(inbox), [inbox]);
-  const [only, setOnly] = useState<RunFilter | null>(null);
-  const filter: RunFilter = only ?? (counts.flag > 0 ? "flag" : "all");
-  const runs = filter === "all" ? inbox : inbox.filter((r) => kindOf(r) === filter);
-  const chips = (["flag", "calm", "unv", "fail", "skip", "all"] as const).filter((k) => k === "all" || k === "flag" || counts[k] > 0);
+  const runs = useMemo(() => all.filter((r) => r.trigger_kind !== "chat"), [all]);
+  const g = useMemo(() => inboxGroups(runs), [runs]);
+  const items = useMemo(() => {
+    const out: ThreadItem[] = [];
+    const merged = [...runs, ...chat.filter((c) => !runs.some((r) => r.run_id === c.run_id))];
+    for (const r of merged.sort((a, b) => a.created_at.localeCompare(b.created_at))) {
+      const last = out[out.length - 1];
+      if (r.trigger_kind !== "chat" && kindOf(r) === "skip") {
+        if (last?.kind === "skips") last.runs.push(r); else out.push({ kind: "skips", runs: [r] });
+      } else out.push({ kind: r.trigger_kind === "chat" ? "chat" : "run", run: r });
+    }
+    return out;
+  }, [runs, chat]);
+  const at = (i: ThreadItem) => (i.kind === "skips" ? i.runs[0] : i.run).created_at;
   return (
-    <section aria-label="Bot runs">
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
-        <h2 className="m-0 text-[15px] font-semibold">Runs {days === 1 ? "today" : `in the last ${days} days`}</h2>
-        {days === 1 && <Button variant="ghost" size="sm" className="text-muted-foreground" onClick={() => void loadInbox(7)}>Show the last 7 days</Button>}
-      </div>
-      <div role="group" aria-label="Show runs" className="mb-3 inline-flex flex-wrap rounded-lg bg-muted p-1">
-        {chips.map((k) => (
-          <Button key={k} size="sm" variant="ghost" aria-pressed={filter === k} onClick={() => setOnly(k)}
-            className={cn("h-8 rounded-md px-3 font-normal text-muted-foreground hover:bg-transparent", filter === k && "bg-card font-medium text-foreground shadow-sm hover:bg-card")}>
-            {k === "all" ? "All" : RUN_KIND[k].label} <span className="tabular-nums text-muted-foreground">{k === "all" ? inbox.length : counts[k]}</span>
-          </Button>
-        ))}
-      </div>
-      {runs.length === 0 ? <p className={cn(card, "m-0 px-[22px] py-5 text-[13.5px] text-muted-foreground")}>No runs here yet.</p> : (
-        <ul className={cn(card, "m-0 list-none overflow-hidden p-0")}>
-          {runs.map((r) => {
-            const k = kindOf(r);
-            const replaced = g.older.includes(r);
-            return (
-              <li key={r.run_id} className="border-t first:border-t-0">
-                <Button variant="ghost" onClick={() => onOpen(r.run_id)} disabled={k === "skip"}
-                  className="grid h-auto w-full grid-cols-[52px_130px_110px_minmax(0,1fr)] items-start gap-3 rounded-none px-[22px] py-3 text-left font-normal whitespace-normal disabled:opacity-100 max-md:grid-cols-[48px_minmax(0,1fr)] max-md:px-4">
-                  <span className="text-[13px] text-muted-foreground tabular-nums">{stamp(r.created_at)}</span>
-                  <span className="flex items-center gap-2 text-[13px] max-md:hidden"><i aria-hidden className={cn("size-2 rounded-[2px]", RUN_KIND[k].fill)} />{RUN_KIND[k].label}</span>
-                  <span className="text-[12.5px] text-muted-foreground max-md:hidden">{KIND_LABEL[r.trigger_kind] ?? r.trigger_kind}</span>
-                  <span className="min-w-0 text-[13.5px]">
-                    {k === "skip" ? <span className="text-muted-foreground">Skipped: the daily run limit was reached.</span> : runLine(r)}
-                    {(replaced || r.dismissed_at) && <span className="ml-2 text-xs text-muted-foreground">{replaced ? "Replaced by a later brief" : "Dismissed"}</span>}
-                  </span>
-                </Button>
-              </li>
-            );
-          })}
-        </ul>
-      )}
+    <section aria-label="Bot runs" className="flex flex-col gap-6">
+      {days === 1 && <Button variant="ghost" size="sm" className="self-center text-muted-foreground" onClick={() => void loadInbox(7)}>Load the last 7 days</Button>}
+      {items.length === 0 && <p className="m-0 text-center text-[13.5px] text-muted-foreground">Nothing yet today. Ask {name} anything below, or attach a creative.</p>}
+      <ol className="m-0 flex list-none flex-col gap-6 p-0">
+        {items.map((i, n) => {
+          const day = dayLabel(at(i));
+          const sep = (n === 0 || dayLabel(at(items[n - 1])) !== day) && <li aria-hidden className="self-center text-xs font-medium text-muted-foreground">{day}</li>;
+          if (i.kind === "skips") {
+            const first = i.runs[0], last = i.runs[i.runs.length - 1];
+            return <Fragment key={first.run_id}>{sep}<li className="self-center text-xs text-muted-foreground tabular-nums">
+              {i.runs.length === 1 ? `${clock(first.created_at)} · 1 run skipped` : `${clock(first.created_at)}–${clock(last.created_at)} · ${i.runs.length} runs skipped`}: the daily run limit was reached
+            </li></Fragment>;
+          }
+          const r = i.run;
+          if (i.kind === "chat") {
+            return <Fragment key={r.run_id}>{sep}<li className="flex flex-col gap-6">
+              <div className="max-w-[80%] self-end rounded-3xl bg-muted px-4 py-2.5 text-[15px] leading-relaxed whitespace-pre-wrap">{r.query}</div>
+              <BotSays name={name} at={r.finished_at ?? r.created_at}>
+                <div className="text-[15px] leading-relaxed">
+                  {live(r) ? <span className="text-muted-foreground">Thinking…</span>
+                    : r.answer ? <SafeContent text={r.answer} /> : <span className="whitespace-pre-wrap">{r.error || "No answer."}</span>}
+                </div>
+              </BotSays>
+            </li></Fragment>;
+          }
+          const k = kindOf(r);
+          const stale = g.older.includes(r) || !!r.dismissed_at;
+          return <Fragment key={r.run_id}>{sep}<li>
+            <BotSays name={name} at={r.created_at}>
+              <p className={cn("m-0 text-[15px] leading-relaxed", stale && "text-muted-foreground")}>
+                {k === "flag" && <span className="mr-2 rounded-md bg-[var(--brand-soft)] px-1.5 py-0.5 align-middle text-[11.5px] font-medium text-[var(--brand-text)]">Needs you</span>}
+                {runLine(r)}
+              </p>
+              <Button variant="link" className="mt-1 h-auto p-0 text-[13px] font-normal text-muted-foreground" onClick={() => onOpen(r.run_id)}
+                aria-label={`Open: ${runLine(r)}`}>
+                {live(r) ? "Running…" : "Open report"} · {KIND_LABEL[r.trigger_kind] ?? r.trigger_kind}
+                {stale && ` · ${g.older.includes(r) ? "replaced by a later brief" : "dismissed"}`}
+              </Button>
+            </BotSays>
+          </li></Fragment>;
+        })}
+      </ol>
     </section>
   );
 }
@@ -408,7 +399,7 @@ function openThread(id: string) {
 
 /** The bot's recommendations, one row each. Approve runs the change on Meta; the MCP re-checks guardrails first. */
 function Recommendations({ run }: { run: BotRun }) {
-  const { approvers, enabled, approver, setApprover, busy, message, approveDecision, rejectDecision, matchFor } = useBotProposals();
+  const { enabled, approver, busy, message, approveDecision, rejectDecision, matchFor } = useBotProposals();
   const needsAction = run.outcome === "action_needed" && !run.dismissed_at;
   const rows = (run.report?.proposals ?? []).map((p, index) => {
     const pending = needsAction ? matchFor(run.run_id, p) : null;
@@ -425,10 +416,7 @@ function Recommendations({ run }: { run: BotRun }) {
         {approvable && (
           <div className="flex flex-wrap items-center gap-2">
             {!enabled && <span className="text-xs text-[var(--warning)]">Ad actions off (ADS_ACTIONS_ENABLED)</span>}
-            <NativeSelect aria-label="Approver" value={approver} onChange={(e) => setApprover(e.target.value)} className="w-auto min-w-[10rem]">
-              <NativeSelectOption value="">Approve as…</NativeSelectOption>
-              {approvers.map((a) => <NativeSelectOption key={a} value={a}>{a}</NativeSelectOption>)}
-            </NativeSelect>
+            <ApproverIdentity />
           </div>
         )}
       </div>
@@ -584,6 +572,89 @@ function writeUrl(name: "run" | "settings", value: string | null, push: boolean)
 }
 const writeUrlRun = (key: string | null, push: boolean) => writeUrl("run", key, push);
 
+/** The left rail: every bot as a conversation, its newest line under its name, a dot when today flagged something. */
+function BotList({ onOpen, onNew }: { onOpen: (id: string) => void; onNew?: () => void }) {
+  const bots = useBotsStore((s) => s.bots);
+  const inbox = useBotsStore((s) => s.inbox);
+  const selectedId = useBotsStore((s) => s.selectedId);
+  return (
+    <nav aria-label="Bot list" className="hidden w-[280px] shrink-0 flex-col border-r bg-muted/30 lg:flex">
+      <div className="flex h-14 shrink-0 items-center justify-between px-4">
+        <h2 className="m-0 text-[15px] font-semibold">Bots</h2>
+        {onNew && <Button variant="ghost" size="icon" aria-label="New bot" onClick={onNew}><PlusIcon /></Button>}
+      </div>
+      <ul className="m-0 flex min-h-0 flex-1 list-none flex-col gap-0.5 overflow-y-auto px-2 pb-3">
+        {bots.map((b) => {
+          const runs = inbox.filter((r) => r.bot_id === b.bot_id); // newest first
+          const flagged = countKinds(ranToday(runs)).flag > 0;
+          return (
+            <li key={b.bot_id}>
+              <Button variant="ghost" aria-label={`Open ${b.name}`} aria-current={b.bot_id === selectedId || undefined} onClick={() => onOpen(b.bot_id)}
+                className={cn("h-auto w-full justify-start gap-3 rounded-lg px-2 py-2.5 text-left font-normal whitespace-normal", b.bot_id === selectedId && "bg-accent")}>
+                <span aria-hidden className={cn("grid size-9 shrink-0 place-items-center rounded-full bg-[var(--brand-soft)] text-[var(--brand-text)]", !b.enabled && "opacity-50")}><BotIcon className="size-4" /></span>
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-[14px] font-medium">{b.name}</span>
+                  <span className="block truncate text-[12.5px] text-muted-foreground">{runs[0] ? runLine(runs[0]) : b.enabled ? scheduleLine(b) : "Paused"}</span>
+                </span>
+                {flagged && <span role="img" aria-label="Flagged today" className="size-2 shrink-0 rounded-full bg-[var(--brand)]" />}
+              </Button>
+            </li>
+          );
+        })}
+      </ul>
+    </nav>
+  );
+}
+
+/** The right panel: who the bot is, how today is going, and its routines with an on/off each. */
+function BotProfile({ bot, runs, onSettings }: { bot: Bot; runs: BotRun[]; onSettings: () => void }) {
+  const setTrigger = useBotsStore((s) => s.setTrigger);
+  const to = recipients(bot);
+  const label = "m-0 mb-2 text-[12.5px] font-medium text-muted-foreground";
+  return (
+    <aside aria-label="About this bot" className="hidden w-[320px] shrink-0 flex-col gap-6 overflow-y-auto border-l px-5 py-6 xl:flex">
+      <div className="flex flex-col items-center gap-1.5 text-center">
+        <span aria-hidden className="grid size-16 place-items-center rounded-full bg-[var(--brand-soft)] text-[var(--brand-text)]"><BotIcon className="size-7" /></span>
+        <h2 className="m-0 mt-1 text-lg font-semibold">{bot.name}</h2>
+        {bot.role && <p className="m-0 text-[13px] text-muted-foreground">{bot.role}</p>}
+        <div className="mt-2 flex flex-wrap items-center justify-center gap-2"><BotActions onSettings={onSettings} /></div>
+      </div>
+      <section aria-label="Today">
+        <h3 className={label}>Today</h3>
+        <BotHealth bot={bot} runs={runs} />
+        <div className={cn(card, "mt-2 px-3 pt-3 pb-3")}>
+          <div className="mb-2 flex justify-between text-[12.5px] text-muted-foreground"><span>By hour</span><span className="tabular-nums">{runs.length} runs</span></div>
+          <HourGrid runs={runs} />
+          <KindLegend runs={runs} />
+        </div>
+      </section>
+      <section aria-label="Routines">
+        <h3 className={label}>Routines</h3>
+        <ul className="m-0 flex list-none flex-col gap-2 p-0">
+          {(bot.triggers ?? []).map((t) => {
+            const sched = t.kind === "cron" ? cronShort(String(t.config.cron), String(t.config.timezone)) : triggerText(t);
+            const name = t.config.title || sched;
+            return (
+              <li key={t.trigger_id} className={cn(card, "flex items-center gap-3 px-3 py-2.5")}>
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-[13.5px]">{name}</span>
+                  {t.config.title && <span className="block truncate text-xs text-muted-foreground">{sched}</span>}
+                </span>
+                <Switch checked={t.enabled} onCheckedChange={(v) => void setTrigger(t.trigger_id, v)} aria-label={`${name}: on`} />
+              </li>
+            );
+          })}
+          {!bot.triggers?.length && <li className="text-[13px] text-muted-foreground">No routines. It runs on Run now and chat.</li>}
+        </ul>
+      </section>
+      <section aria-label="Sends to">
+        <h3 className={label}>Sends to</h3>
+        <p className="m-0 text-[13px]" title={to.join(", ")}>{to.length ? `Email to ${to.length} ${to.length === 1 ? "person" : "people"}` : "In the app"}</p>
+      </section>
+    </aside>
+  );
+}
+
 /** Monitoring's Bots tab: pick a bot, read its runs, change its settings. Decisions themselves wait on Today. */
 export function BotsPanel() {
   const loadList = useBotsStore((s) => s.loadList);
@@ -596,6 +667,10 @@ export function BotsPanel() {
   const select = useBotsStore((s) => s.select);
   const [sel, setSel] = useState<string | null>(urlRun);
   const [settings, setSettings] = useState<SectionKey | null>(urlSettings);
+  const bots = useBotsStore((s) => s.bots);
+  const chat = useBotsStore((s) => s.chat);
+  const [creating, setCreating] = useState(false);
+  const feed = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     void loadList(false);
@@ -633,40 +708,67 @@ export function BotsPanel() {
   const closeSettings = () => { if (history.state?.bots === "settings") history.back(); else { writeUrl("settings", null, false); setSettings(null); } };
   const toOverview = () => { setSel(null); writeUrlRun(null, false); void select(null); };
 
-  if (!selectedId && !selRun) {
-    return <BotsOverview onOpen={openBot} onSettings={(id) => { void select(id); openSettings("goal"); }} />;
-  }
-  const listed = useBotsStore.getState().bots.find((b) => b.bot_id === selectedId);
+  const listed = bots.find((b) => b.bot_id === selectedId);
   const full = bot && { ...bot, next_run_at: bot.next_run_at ?? listed?.next_run_at ?? null };
   const today = ranToday(mine);
+  const name = bot?.name ?? listed?.name ?? "Bot";
+  const thread = !!selectedId && !item;
+  // A new run or chat turn lands at the bottom, like a message.
+  useEffect(() => { if (thread && feed.current) feed.current.scrollTop = feed.current.scrollHeight; }, [thread, selectedId, mine.length, chat.length]);
+
+  const scroll = (body: ReactNode) => <div className="min-h-0 flex-1 overflow-y-auto px-5 py-6 md:px-8"><div className="mx-auto w-full max-w-[1100px]">{body}</div></div>;
+  let center: ReactNode;
+  if (!selectedId && !selRun) {
+    center = scroll(<BotsOverview onOpen={openBot} onSettings={(id) => { void select(id); openSettings("goal"); }} />);
+  } else if (item) {
+    center = scroll(<>
+      <PageHeader title={runLine(item)} crumb={{ label: name, onClick: back }}
+        sub={`${stamp(item.created_at)} · ${KIND_LABEL[item.trigger_kind] ?? item.trigger_kind}`} />
+      <section aria-label="Run" className={cn(card, "@container/detail min-w-0 overflow-hidden")}>
+        {selectedId && <PendingChanges botId={selectedId} />}
+        <RunDetail key={item.run_id} run={item} onAsk={() => void askSeleric(`${item.bot_name ?? "Bot"} · ${runLine(item)}`, askPrompt(item))} />
+      </section>
+    </>);
+  } else {
+    center = <>
+      <header className="flex h-14 shrink-0 items-center gap-2 border-b px-4">
+        <Button variant="ghost" size="sm" className="text-muted-foreground" onClick={toOverview}><ChevronLeftIcon />Bots</Button>
+        <h1 className="m-0 min-w-0 truncate text-[15px] font-semibold">{name}</h1>
+        {full && <span className="min-w-0 truncate text-[12.5px] text-muted-foreground max-md:hidden">{scheduleLine(full)}</span>}
+        <div className="ml-auto flex shrink-0 items-center gap-2 xl:hidden"><BotActions onSettings={() => openSettings("goal")} /></div>
+      </header>
+      <div ref={feed} className="min-h-0 flex-1 overflow-y-auto">
+        <div className="mx-auto flex w-full max-w-[720px] flex-col gap-6 px-5 py-8">
+          {selectedId && <div className={cn(card, "overflow-hidden empty:hidden")}><PendingChanges botId={selectedId} /></div>}
+          <BotThread name={name} onOpen={open} />
+        </div>
+      </div>
+      {selectedId && <div className="shrink-0"><div className="mx-auto w-full max-w-[720px] px-5 pt-1 pb-4"><ChatComposer botId={selectedId} name={name} /></div></div>}
+    </>;
+  }
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-4">
-      {error && <p role="alert" className="m-0 shrink-0 rounded-md bg-[var(--danger-soft)] px-4 py-2 text-sm text-destructive">{error}</p>}
-      {bot && settings ? <BotSettingsPage bot={bot} section={settings} onSection={openSettings} onBack={closeSettings}
-        onDeleted={() => { writeUrl("settings", null, false); setSettings(null); }} /> : (
-        <BotProposalsProvider botId={selectedId}>
-          {item ? <>
-            <PageHeader title={runLine(item)} crumb={{ label: bot?.name ?? "Bot", onClick: back }}
-              sub={`${stamp(item.created_at)} · ${KIND_LABEL[item.trigger_kind] ?? item.trigger_kind}`} />
-            <section aria-label="Run" className={cn(card, "@container/detail min-w-0 overflow-hidden")}>
-              {selectedId && <PendingChanges botId={selectedId} />}
-              <RunDetail key={item.run_id} run={item} onAsk={() => void askSeleric(`${item.bot_name ?? "Bot"} · ${runLine(item)}`, askPrompt(item))} />
-            </section>
-          </> : <>
-            <PageHeader title={bot?.name ?? listed?.name ?? "Bot"} crumb={{ label: "Bots", onClick: toOverview }}
-              sub={full ? [scheduleLine(full), recipients(full).length ? `email to ${recipients(full).length}` : "in the app"].join(" · ") : undefined}
-              actions={<BotActions onSettings={() => openSettings("goal")} />} />
-            {full && <BotHealth bot={full} runs={today} />}
-            <div className={cn(card, "px-[22px] pt-4 pb-4 max-md:px-4")}>
-              <div className="mb-2 flex justify-between text-[12.5px] text-muted-foreground"><span>Today by hour</span><span className="tabular-nums">{today.length} runs</span></div>
-              <HourGrid runs={today} tall />
-              <KindLegend runs={today} />
+    <div className="flex h-full min-h-0 bg-background text-foreground tabular-nums">
+      <BotList onOpen={openBot} onNew={() => setCreating(true)} />
+      <div className="flex min-w-0 flex-1 flex-col">
+        {error && selectedId && <p role="alert" className="m-0 shrink-0 bg-[var(--danger-soft)] px-4 py-2 text-sm text-destructive">{error}</p>}
+        <BotProposalsProvider botId={selectedId}>{center}</BotProposalsProvider>
+      </div>
+      {thread && full && <BotProfile bot={full} runs={today} onSettings={() => openSettings("goal")} />}
+      {bot && settings && (
+        <Dialog open onOpenChange={(next) => { if (!next) closeSettings(); }}>
+          <DialogContent className="flex max-h-[min(88vh,920px)] flex-col gap-4 overflow-hidden sm:max-w-6xl">
+            <DialogHeader className="shrink-0 pr-8">
+              <DialogTitle className="font-serif text-2xl leading-tight font-normal tracking-tight">Settings</DialogTitle>
+              <DialogDescription>{bot.name} · changes apply from its next run</DialogDescription>
+            </DialogHeader>
+            <div className="min-h-0 flex-1 overflow-y-auto">
+              <BotSettingsPage bot={bot} section={settings} onSection={openSettings}
+                onDeleted={() => { writeUrl("settings", null, false); setSettings(null); }} />
             </div>
-            {selectedId && <div className={cn(card, "overflow-hidden empty:hidden")}><PendingChanges botId={selectedId} /></div>}
-            <RunsTable onOpen={open} />
-          </>}
-        </BotProposalsProvider>
+          </DialogContent>
+        </Dialog>
       )}
+      <NewBotDialog open={creating} onOpenChange={setCreating} />
     </div>
   );
 }

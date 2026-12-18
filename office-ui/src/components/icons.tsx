@@ -9,7 +9,7 @@ import { ChartColumnIcon as ChartColumn, InfoIcon as Info,
   SquareIcon as Square, SunIcon as Sun, ThumbsDownIcon as ThumbsDown, ThumbsUpIcon as ThumbsUp, XIcon as X,
   BellIcon as Bell, BellRingIcon as BellRing, SettingsIcon as Settings, PlayIcon as Play, FileTextIcon as FileText,
   MessageCircleIcon as MessageCircle, TriangleAlertIcon as TriangleAlert, ChevronLeftIcon as ChevronLeft,
-  type LucideIcon,
+  ClockIcon as Clock, type LucideIcon,
 } from "lucide-react";
 
 export interface IconProps {
@@ -64,3 +64,4 @@ export const AlertIcon = wrap(TriangleAlert);
 export const ChevronLeftIcon = wrap(ChevronLeft);
 export const CampaignsIcon = wrap(ChartColumn);
 export const InfoIcon = wrap(Info);
+export const ClockIcon = wrap(Clock);

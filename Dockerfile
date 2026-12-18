@@ -46,6 +46,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 RUN mkdir -p /app/.data/attachments \
         /app/.data/domain_health_snapshots \
         /app/.data/reports \
+        /app/.data/sandbox \
     && chown -R seleric:seleric /app/.data
 
 ENV PATH="/app/.venv/bin:$PATH" \

@@ -8,6 +8,7 @@ How the model reads each block lives in prompt_library/playbooks (86-bot-plan-fi
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from dataclasses import dataclass, field
@@ -15,7 +16,7 @@ from typing import Any
 
 from seleric_swarm.agent import report_tools
 from seleric_swarm.services.bots import decisions as ledger
-from seleric_swarm.services.bots import pilot_state, plan, proposals, report
+from seleric_swarm.services.bots import pilot_state, plan, proposals, repeats, report
 
 _log = logging.getLogger("seleric.bots")
 
@@ -46,6 +47,11 @@ class Context:
         """Written by code from data, after the model's text and before the OUTCOME line."""
         return []
 
+    def restate(self, run_report: dict[str, Any], ctx_report: dict[str, Any], outcome: str | None,
+                why: str) -> tuple[str | None, str]:
+        """The verdict, restated from data this context read (before the blocks and the email are written)."""
+        return outcome, why
+
     async def after(self, bot: dict[str, Any], run: dict[str, Any], run_report: dict[str, Any]) -> None:
         """After the run is recorded."""
 
@@ -60,7 +66,7 @@ class PlanFigures(Context):
         return ((trig or {}).get("config") or {}).get("plan")
 
     async def prepare(self, runtime, bot, run, cfg, live):
-        from seleric_swarm.services.bots import day_forecast, store
+        from seleric_swarm.services.bots import day_forecast
 
         try:
             brand = str(bot["brand_id"])
@@ -71,22 +77,32 @@ class PlanFigures(Context):
             return Prepared(text=f"PLAN FIGURES: could not be computed ({type(exc).__name__}: {str(exc)[:200]}).")
         cut = (figs.get("today") or {}).get("cut")
         need = figs.get("settled_pending")
-        # Decision at checkpoint H needs settled (H−1)–H data (cut through H:00): wait rather than email early.
-        if need and int(run.get("attempt") or 0) < store.BOT_LLM_MAX_REQUEUES:
-            # 10 min: coverage usually lands shortly after the hour settles
-            return Prepared(wait={"why": f"{need:02d}:00 decision waiting for settled data through {need:02d}:00 "
-                                         f"(have through {cut})", "delay_s": 600.0, "cut": cut, "need": need})
         report_tools.PDF_INSERTS.set({**report_tools.PDF_INSERTS.get(), **blocks})
         src = figs.get("forecast_source") or "forecast_metrics"
         text = (f"PLAN DAY: {plan.title_date(figs['day'], cut)}\n\nPLAN FIGURES (shared forecast [{src}]):\n\n"
                 + "\n\n".join(f"{k}\n{v}" for k, v in blocks.items())
                 + "\n\nALL CAMPAIGNS:\n" + plan.campaign_list(figs))
+        # Owner 2026-12-17: decide on the last complete hour, no requeue. The checkpoint hour settles ~75 min after it
+        # ends (commerce lag + paid-media settle), so the 20-min wait never got it; the next hourly run has it.
         if need:
-            text += (f"\n\nNOTE: {need:02d}:00 decision data (through {need:02d}:00) was still incomplete after "
-                     f"retries; this is not the {need:02d}:00 review pack.")
+            text += (f"\n\nNOTE: the {need:02d}:00 check's last hour is not settled yet; these figures run to "
+                     f"{plan._hhmm(cut) if cut is not None else 'no full hour today'} (the last complete hour). Decide on "
+                     f"them; the first update with data to {need:02d}:00 confirms the {need:02d}:00 check.")
+        try:
+            rep = await asyncio.to_thread(repeats.read, bot.get("bot_id") or "", run["run_id"], figs.get("margin"),
+                                          figs.get("return_rate"), bot["brand_id"])
+        except Exception:  # the brief still goes out; repeats just aren't recognised this hour
+            _log.warning("bot_repeats_failed run=%s", run["run_id"], exc_info=True)
+            rep = {}
+        if extra := repeats.note(rep):
+            text += "\n\n" + extra
         # D-281: Today › On track shows the tool-backed forecast
         return Prepared(text=text, campaigns=figs.get("campaigns") or [],
-                        report={"plan": json.loads(json.dumps(plan.summary(figs), default=str))})
+                        report={"plan": json.loads(json.dumps(plan.summary(figs), default=str)),
+                                "repeats": json.loads(json.dumps(rep, default=str))})
+
+    def restate(self, run_report, ctx_report, outcome, why):
+        return repeats.restate(ctx_report.get("repeats"), run_report, outcome, why)
 
     def blocks(self, run, run_report):
         if run_report and run_report.get("proposals"):

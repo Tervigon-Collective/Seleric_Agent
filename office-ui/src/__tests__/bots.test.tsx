@@ -7,6 +7,7 @@ import { useShellStore } from "../stores/shell";
 import { useConversationStore } from "../stores/conversation";
 import { readRoute, writeRoute } from "../routing";
 import { useBotsStore } from "../stores/bots";
+import { useSessionStore } from "../stores/session";
 
 const bot: Bot = {
   bot_id: "bot_1", brand_id: 20, name: "Marketing", template: "marketing", role: "Paid media watch (Meta)", enabled: true,
@@ -35,7 +36,13 @@ beforeEach(() => {
   root = createRoot(container);
   useBotsStore.setState({ bots: [], templates: [], readTools: [], selectedId: null, bot: null, runs: [], chat: [], activity: [], inbox: [], inboxDays: 1, error: null, busy: false });
 });
-afterEach(() => { act(() => root.unmount()); container.remove(); vi.restoreAllMocks(); history.replaceState({}, "", "/"); });
+afterEach(() => {
+  act(() => root.unmount());
+  container.remove();
+  vi.restoreAllMocks();
+  history.replaceState({}, "", "/");
+  useSessionStore.setState({ status: "loading", user: null });
+});
 
 describe("bots routing", () => {
   it("opens old Bots links on Monitoring's Bots tab, keeps its run there, and drops it on leaving", () => {
@@ -148,7 +155,7 @@ const button = (label: string) => [...document.body.querySelectorAll("button")].
 const settle = async () => { await act(async () => { await Promise.resolve(); await Promise.resolve(); }); };
 /** D-278: the bot page lists runs; one opens full width from its row. */
 const openRun = async (headline: string) => {
-  const row = [...container.querySelectorAll('[aria-label="Bot runs"] li button')].find((b) => b.textContent?.includes(headline)) as HTMLButtonElement;
+  const row = [...container.querySelectorAll('[aria-label="Bot runs"] li button')].find((b) => b.getAttribute("aria-label")?.includes(headline)) as HTMLButtonElement;
   await act(async () => { row.click(); });
   await settle();
 };
@@ -229,8 +236,7 @@ describe("bots page", () => {
     const start = vi.spyOn(botsApi, "run").mockResolvedValue({ run_id: "run_new", status: "queued" });
     await act(async () => root.render(<BotsPanel />));
     await settle();
-    expect(container.textContent).toContain("Runs today");
-    expect(container.querySelector('[aria-label="Show runs"]')!.textContent).toBe("Flagged 1Calm 1All 2"); // flagged first
+    expect(container.textContent).toContain("Needs you"); // a chat: every run shows, the flagged one is marked
     expect(location.search).not.toContain("run=");
     await openRun("Two budgets raised.");
     expect(location.search).toContain("run=run_b");
@@ -259,14 +265,14 @@ describe("bots page", () => {
     mockBots([bot, other], [action, calm, theirs]);
     await act(async () => root.render(<BotsPanel />));
     await settle();
-    expect(container.querySelector('[aria-label="Bot runs"]')!.textContent).toContain("All 2");
+    expect(container.querySelectorAll('[aria-label="Bot runs"] li button')).toHaveLength(2);
     await act(async () => { button("Bots").click(); }); // the crumb back to every bot
     await settle();
     expect(useBotsStore.getState().selectedId).toBeNull();
     await act(async () => { button("Open Marketing 2").click(); });
     await settle();
     expect(useBotsStore.getState().selectedId).toBe("bot_2");
-    expect(container.querySelector('[aria-label="Bot runs"]')!.textContent).toContain("All 1");
+    expect(container.querySelectorAll('[aria-label="Bot runs"] li button')).toHaveLength(1);
     expect(container.textContent).not.toContain("TH-149-SCRATCHLOUNGE-6OCT");
   });
 
@@ -301,15 +307,13 @@ describe("bots page", () => {
 
   it("Approve on a Needs action card files-from-report when nothing is pending", async () => {
     mockBots();
+    useSessionStore.setState({ status: "ready", user: { full_name: "Ada", email: "a@x.com", company_name: "Acme", is_admin: true } });
     const approve = vi.spyOn(botsApi, "approveReportProposal").mockResolvedValue({ status: "executed" });
     vi.spyOn(window, "confirm").mockReturnValue(true);
     await act(async () => root.render(<BotsPanel />));
     await settle();
     await openRun("Two budgets raised.");
     expect(container.textContent).toContain("Approve runs the change on Meta now");
-    expect(button("Approve").disabled).toBe(true);
-    const select = [...container.querySelectorAll("select")].find((s) => s.getAttribute("aria-label") === "Approver")!;
-    await act(async () => { select.value = "a@x.com"; select.dispatchEvent(new Event("change", { bubbles: true })); });
     expect(button("Approve").disabled).toBe(false);
     await act(async () => { button("Approve").click(); });
     await settle();
@@ -326,12 +330,11 @@ describe("bots page", () => {
       }],
       approvers: ["a@x.com"], enabled: true,
     });
+    useSessionStore.setState({ status: "ready", user: { full_name: "Ada", email: "a@x.com", company_name: "Acme", is_admin: true } });
     const decide = vi.spyOn(botsApi, "decideProposal").mockResolvedValue({ status: "executed" });
     vi.spyOn(window, "confirm").mockReturnValue(true);
     await act(async () => root.render(<BotsPanel />));
     await settle();
-    const select = [...container.querySelectorAll("select")].find((s) => s.getAttribute("aria-label") === "Approver")!;
-    await act(async () => { select.value = "a@x.com"; select.dispatchEvent(new Event("change", { bubbles: true })); });
     await act(async () => { button("Approve").click(); });
     await settle();
     expect(decide).toHaveBeenCalledWith("bot_1", "lar_9", true, "a@x.com");
@@ -358,8 +361,8 @@ describe("bots page", () => {
 
     await act(async () => { button("Bot settings").click(); });
     expect(location.search).toContain("settings=goal");
-    expect(container.textContent).toContain("What this bot is for, in your words.");
-    await act(async () => { [...container.querySelectorAll("nav button")].find((b) => b.textContent?.startsWith("Advanced"))!.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
+    expect(document.body.textContent).toContain("What this bot is for, in your words.");
+    await act(async () => { [...document.body.querySelectorAll("nav button")].find((b) => b.textContent?.startsWith("Advanced"))!.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
     expect(location.search).toContain("settings=advanced");
     await act(async () => { button("Delete bot").click(); });
     await settle();
@@ -383,12 +386,14 @@ describe("bots page", () => {
     await act(async () => { button("New bot").click(); });
     const dialog = document.body;
     expect(dialog.textContent).toContain("Say what this bot is for");
-    expect(dialog.textContent).toContain("Watch our Meta ads every day");
+    expect(dialog.querySelector('[data-slot="dialog-content"] select')).toBeNull(); // no template picker
     const goal = dialog.querySelector('[data-slot="dialog-content"] textarea') as HTMLTextAreaElement;
     const inputs = [...dialog.querySelectorAll('[data-slot="dialog-content"] input')].filter((el): el is HTMLInputElement =>
       el instanceof HTMLInputElement && el.type !== "checkbox");
     const setArea = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
     const setInput = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    expect(goal.value).toBe(""); // clean: nothing prefilled
+    expect(inputs.every((i) => i.value === "")).toBe(true);
     await act(async () => {
       setArea.call(goal, "Flag Meta spend that looks wasted.");
       goal.dispatchEvent(new Event("input", { bubbles: true }));
@@ -399,48 +404,10 @@ describe("bots page", () => {
     });
     await act(async () => { [...dialog.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Create bot")!.click(); });
     await settle();
-    expect(create).toHaveBeenCalledWith("marketing", {
+    expect(create).toHaveBeenCalledWith("blank", {
       name: "Spend watch", role: "Paid media", instructions: "Flag Meta spend that looks wasted.",
     });
     expect(useBotsStore.getState().selectedId).toBe("bot_new");
-  });
-
-  it("does not dump a playbook into New bot — shows a short summary and keeps the YAML playbook on create", async () => {
-    const playbook = "Page 1 — ## Weekday result\n" + "x".repeat(400);
-    vi.spyOn(botsApi, "list").mockResolvedValue({ bots: [bot] });
-    vi.spyOn(botsApi, "templates").mockResolvedValue({
-      templates: [
-        { template: "campaign_execution", name: "Campaign Execution", role: "Daily brief (PDF)", tools: [],
-          goal: "Write the Tilting Heads campaign execution brief as a PDF.", instructions: playbook },
-        { template: "marketing", name: "Marketing", role: "Paid media watch (Meta)", tools: [],
-          instructions: "Watch our Meta ads every day and tell me when money is being wasted." },
-      ],
-      read_tools: [],
-    });
-    vi.spyOn(botsApi, "inbox").mockResolvedValue({ runs: [] });
-    const made: Bot = { ...bot, bot_id: "bot_ce", name: "Campaign Execution", template: "campaign_execution",
-      instructions: playbook };
-    const create = vi.spyOn(botsApi, "create").mockResolvedValue(made);
-    useBotsStore.setState({ templates: [] }); // force reload
-    history.replaceState({}, "", "/?ops=bots"); // New bot is on the page of every bot
-    await act(async () => root.render(<BotsPanel />));
-    await settle();
-    await act(async () => { button("New bot").click(); });
-    const content = document.body.querySelector('[data-slot="dialog-content"]')!;
-    expect(content.textContent).toContain("Watch our Meta ads every day"); // marketing is the default
-    expect(content.textContent).not.toContain("Page 1 — ## Weekday result");
-    const select = content.querySelector("select") as HTMLSelectElement;
-    await act(async () => {
-      select.value = "campaign_execution";
-      select.dispatchEvent(new Event("change", { bubbles: true }));
-    });
-    expect(content.textContent).toContain("Write the Tilting Heads campaign execution brief");
-    expect(content.textContent).toContain("full brief playbook");
-    expect(content.textContent).not.toContain("Page 1 — ## Weekday result");
-    expect(content.querySelector("textarea")).toBeNull();
-    await act(async () => { [...content.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Create bot")!.click(); });
-    await settle();
-    expect(create).toHaveBeenCalledWith("campaign_execution", { name: "Campaign Execution", role: "Daily brief (PDF)" });
   });
 
   it("shows a version conflict and reloads the bot", async () => {

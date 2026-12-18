@@ -1,0 +1,116 @@
+ML-ready metrics: complete daily since 1 June 2026 (D-263)
+Brand 20, one row per day, 2026-06-01 .. 2026-12-14 (197 days). Checked 2026-12-15 by querying every
+catalogue metric per day on the live Cube (:4003). 67 metrics, no duplicates (one version per quantity).
+
+PAID MEDIA - VOLUMES (5)
+ad_spend
+impressions
+clicks
+link_clicks
+thruplays
+
+PAID MEDIA - RATES (7)   [empty on the 8 ads-off days 2026-09-15..22: recompute from volumes or mask]
+cpm
+ctr
+cpc
+cost_per_link_click
+hook_rate   (filter creative_type = VIDEO for the true rate)
+hold_rate_15s   (filter creative_type = VIDEO)
+video_completion_rate
+
+WEBSITE (5)
+sessions
+conversion_rate
+checkout_rate
+checkout_to_purchase_rate
+session_bounce_rate
+
+ATTRIBUTION (2)
+touches
+avg_touch_count
+
+SALES - VOLUMES (11)
+orders
+sale_orders
+units
+gross_sales
+discounts
+cancels
+returns_closed
+net_sales
+shipping_charged
+new_customers
+new_customer_gross_sales
+
+ORDERS BY TYPE (7)
+cod_orders
+prepaid_orders
+cancelled_orders
+returned_orders
+rto_orders
+refund_count   (no row = 0)
+exchange_refund_count   (no row = 0)
+
+COSTS (11)
+cost_product
+cost_courier
+cost_packaging
+cost_gateway
+cost_cod
+cost_checkout
+rto_cost
+exchange_cost
+marketplace_fees
+product_cost_credit
+net_cogs
+
+PROFIT (3)
+contribution_before_ads
+gross_profit
+net_profit
+
+RATIOS (13)
+aov
+net_aov
+units_per_order
+discount_rate
+cancel_rate
+return_rate
+contribution_margin_pct
+net_margin_pct
+gross_roas
+net_roas
+mer
+cost_per_order
+pnl_cac
+
+CUSTOMERS (3)   [dated by last order date in the customers view: use weekly / monthly, not as a daily driver]
+customers
+repeat_customers
+repeat_rate
+
+ALSO COMPLETE, NOT YET DEPLOYED (branch d263/a06-metrics)
+link_ctr
+active_creatives
+campaign_contribution_per_order
+
+RULES FOR ML USE
+1. Zero-fill counts and money on days with no rows; do not zero-fill ratios.
+2. Ratios are empty when the denominator is 0 (no ad spend 2026-09-15..22); recompute ratios from the volumes at
+   the window you model.
+3. Mark 2026-09-15..22 as an event (ads paused), do not drop it silently.
+4. returns_closed, cancels and net_sales are on the event date; bulk closures on 2026-09-28 (Rs 10.8 L),
+   2026-10-15 (Rs 1.2 L) and 2026-12-01 (Rs 3.6 L) make net sales negative: winsorise or model gross sales.
+5. Return / RTO rates by order date are not final for the last ~45 days (median lag 2-4 weeks).
+6. Same quantity, use one: orders vs sale_orders (sale_orders excludes exchange replacements) - pick one per model.
+7. Do not add campaign_*, channel_*, order_pnl_*, product_*, product_order_*, event_*, *_events or funnel_*
+   versions: they are the same numbers split another way or counted by another system.
+
+NOT COMPLETE SINCE JUNE (excluded)
+Product-view and add-to-cart funnel, avg page depth, landing page views, cost per LPV - from 2026-07-22
+Budget / bid / status changes - from 2026-07-02
+PDP metrics (pdp_*, section_*) - from 2026-10-27
+Stock, purchase orders, QC, vendors, sampling - from Aug 2026 and sparse
+ltv_90d, ltv90_* - need 90 days to mature
+Listing card events - no data
+Always zero for brand 20: weight_discrepancy_cost, cost_weight, cost_amz_other

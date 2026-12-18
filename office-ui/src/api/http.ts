@@ -19,29 +19,40 @@ export class HttpClient {
 
   constructor(options: HttpClientOptions = {}) {
     this.baseUrl = options.baseUrl ?? "";
-    this.fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
-  }
-
-  private getApiKey(): string {
-    if (typeof window !== "undefined") {
-      return (window as any).__SELERIC_API_KEY__ || "";
-    }
-    return "";
+    this.fetchImpl = options.fetchImpl ?? ((input, init) => globalThis.fetch(input, init));
   }
 
   headers(extra?: HeadersInit): Headers {
-    const headers = new Headers(extra);
-    const apiKey = this.getApiKey();
-    if (apiKey && !headers.has("Authorization")) {
-      headers.set("Authorization", `Bearer ${apiKey}`);
-    }
-    return headers;
+    return new Headers(extra);
   }
 
-  async request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  /** One in-flight refresh so a burst of 401s does not stampede the Dashboard. */
+  private refreshInflight: Promise<boolean> | null = null;
+
+  refreshSession(): Promise<boolean> {
+    if (!this.refreshInflight) {
+      const pending = this.fetchImpl(`${this.baseUrl}/v1/auth/refresh`, {
+        method: "POST",
+        credentials: "include",
+      }).then((response) => response.ok);
+      this.refreshInflight = pending.finally(() => {
+        this.refreshInflight = null;
+      });
+    }
+    return this.refreshInflight;
+  }
+
+  async request<T>(path: string, init: RequestInit = {}, allowRefresh = true): Promise<T> {
     const headers = this.headers(init.headers);
     if (init.body && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
-    const response = await this.fetchImpl(`${this.baseUrl}${path}`, { ...init, headers });
+    const response = await this.fetchImpl(`${this.baseUrl}${path}`, {
+      ...init,
+      headers,
+      credentials: "include",
+    });
+    if (response.status === 401 && allowRefresh && !path.startsWith("/v1/auth/")) {
+      if (await this.refreshSession()) return this.request(path, init, false);
+    }
     if (!response.ok) {
       let detail = `${response.status} ${response.statusText}`.trim();
       try {

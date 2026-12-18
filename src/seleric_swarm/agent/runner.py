@@ -481,6 +481,7 @@ async def run_v3_mission(
     local_tools: tuple[Any, ...] = (),
     brand_id: str | None = None,
     meta_account_id: str | None = None,
+    data_views: frozenset[str] | None = None,
     **_ignored: Any,
 ) -> dict[str, Any]:
     """Execute the reasoning loop and persist for conversations + Office UI.
@@ -526,6 +527,8 @@ async def run_v3_mission(
             catalogue, defs, guide = await asyncio.gather(
                 _catalogue_snapshot(runtime), _tool_definitions(mcp, tuple(sorted(extra_tools))), _server_guide(mcp)
             )
+            if data_views is not None:
+                catalogue = catalogue.limited_to(data_views)
             prior_queries, prior_payloads, prior_payload_refs = _thread_memory(
                 artifact_store, workspace_id, thread_id
             )
@@ -546,7 +549,7 @@ async def run_v3_mission(
             )
             stages["context_ms"] = round((time.perf_counter() - started) * 1000)
             from seleric_swarm.agent.prompt import system_prompt
-
+            from seleric_swarm.api.access_scope import scope_note
             from seleric_swarm.exploration.space import default_brand_id, default_meta_account_id
 
             scoped_brand = (brand_id or default_brand_id() or "").strip() or None
@@ -562,10 +565,10 @@ async def run_v3_mission(
                     agent_retries=int(getattr(runtime.settings, "agent_retries", 2)),
                 ),
                 catalogue=catalogue, metrics=getattr(runtime, "metrics", None), date_axis=date_axis,
-                brand_id=scoped_brand, meta_account_id=scoped_account,
+                brand_id=scoped_brand, meta_account_id=scoped_account, data_views=data_views,
             )
             if not bot_brief and not str(owner_user_id or "").startswith("bot:"):
-                ad_tools = await _chat_ad_tools(thread_id, owner_user_id, scoped_brand)
+                ad_tools = () if data_views is not None and "paid_media" not in data_views else await _chat_ad_tools(thread_id, owner_user_id, scoped_brand)
                 if ad_tools:
                     from seleric_swarm.agent.loop import TurnPolicy
                     from seleric_swarm.services.creatives import UPLOADS
@@ -581,7 +584,8 @@ async def run_v3_mission(
                     model=resolve_loop_model(runtime.settings),
                     gateway=mcp,
                     tool_defs=defs,
-                    system_prompt=system_prompt(catalogue, datetime.now(as_of_dt.tzinfo or UTC), guide),
+                    system_prompt=system_prompt(catalogue, datetime.now(as_of_dt.tzinfo or UTC), guide)
+                    + (f"\n\n{scope_note(data_views)}" if data_views is not None else ""),
                     question=query,
                     history=history_messages(history_turns),
                     memories=memory_lines,
