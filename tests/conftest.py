@@ -21,6 +21,9 @@ os.environ["V3_AGENT_ENABLED"] = "true"
 # A real API_KEY in .env would make every API test require the header; tests
 # that care about auth configure the middleware explicitly.
 os.environ["API_KEY"] = ""
+# Same for Dashboard login: with DASHBOARD_API_URL set the app refuses unsigned calls;
+# tests that cover login set it themselves.
+os.environ["DASHBOARD_API_URL"] = ""
 # Voice is opt-in per test. Leaving a developer's live LiveKit credentials in
 # play would make the suite depend on their .env.
 os.environ["VOICE_ENABLED"] = "false"

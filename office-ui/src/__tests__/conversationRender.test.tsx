@@ -7,6 +7,7 @@ import { DetailPanel } from "../components/DetailPanel";
 import { useOffice } from "../store";
 import { useConversationStore } from "../stores/conversation";
 import { useShellStore } from "../stores/shell";
+import { useSessionStore } from "../stores/session";
 
 let container: HTMLDivElement;
 let root: Root;
@@ -18,6 +19,7 @@ beforeEach(() => {
   useShellStore.getState().setWorkspace("conversation");
   useShellStore.setState({ sidebarOpen: true, detailsOpen: true, detailTab: "Debug" });
   useConversationStore.setState({ demoMode: true, error: null });
+  useSessionStore.setState({ status: "ready", user: { full_name: "Test", email: "test@example.com", company_name: "Acme", is_admin: false }, load: async () => {} });
 });
 afterEach(() => {
   act(() => root.unmount());

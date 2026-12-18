@@ -11,6 +11,7 @@ import App from "../App";
 import { isWalkable } from "../office/navmesh";
 import { blankAgents, blankLegacyAgents } from "../office/agents";
 import { useShellStore } from "../stores/shell";
+import { useSessionStore } from "../stores/session";
 
 // --- minimal 2D context stub ------------------------------------------------
 function stubCtx(): CanvasRenderingContext2D {
@@ -36,6 +37,7 @@ const errors: string[] = [];
 
 beforeEach(() => {
   useShellStore.getState().setWorkspace("office");
+  useSessionStore.setState({ status: "ready", user: { full_name: "Test", email: "test@example.com", company_name: "Acme", is_admin: false }, load: async () => {} });
   errors.length = 0;
   vi.spyOn(console, "error").mockImplementation((...a: unknown[]) => {
     errors.push(a.map((x) => String(x)).join(" "));

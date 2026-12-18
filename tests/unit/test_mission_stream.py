@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from seleric_swarm import main
+from seleric_swarm.conversations.contracts import PrincipalAuthMethod
 from seleric_swarm.main import MissionRequest, _sse_frame, _stream_mission_response
 
 
@@ -58,7 +59,7 @@ async def test_stream_emits_deltas_then_completed(monkeypatch) -> None:
         as_of=None,
         session_id="s1",
         request_id="r1",
-        principal=SimpleNamespace(workspace_id="ws", user_id="u"),
+        principal=SimpleNamespace(workspace_id="ws", user_id="u", auth_method=PrincipalAuthMethod.SHARED_API_KEY),
         req=MissionRequest(query="how many orders", stream=True),
     )
 
@@ -86,7 +87,7 @@ async def test_stream_surfaces_error_frame(monkeypatch) -> None:
         as_of=None,
         session_id="s1",
         request_id="r1",
-        principal=SimpleNamespace(workspace_id="ws", user_id="u"),
+        principal=SimpleNamespace(workspace_id="ws", user_id="u", auth_method=PrincipalAuthMethod.SHARED_API_KEY),
         req=MissionRequest(query="q", stream=True),
     )
 
