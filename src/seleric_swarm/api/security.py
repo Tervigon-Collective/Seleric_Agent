@@ -32,7 +32,7 @@ def _client_key(request: Request, *, trust_x_forwarded_for: bool = False) -> str
 
 
 _SECRET_PREFIXES = ("/v1/model-settings", "/v1/admin")
-_OPS_PREFIXES = ("/v1/bots", "/v1/monitoring", "/v1/notifications")
+_OPS_PREFIXES = ("/v1/bots", "/v1/monitoring", "/v1/notifications", "/v1/causal")
 
 
 def _forbidden(principal: Principal, path: str, method: str) -> bool:

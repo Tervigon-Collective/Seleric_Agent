@@ -140,3 +140,13 @@ def test_the_causal_routes_need_a_signed_in_user() -> None:
     app.include_router(router)
     for path in ("/v1/causal/today",):
         assert TestClient(app).get(path).status_code == 401
+
+
+def test_todays_sales_need_a_marketing_page_like_the_other_business_reads() -> None:
+    from seleric_swarm.api.security import _forbidden
+    from seleric_swarm.api.access_scope import SCREEN_MODULES
+    from seleric_swarm.conversations.contracts import Principal
+
+    nobody = Principal(principal_id="u", workspace_id="w", user_id="u", authenticated=True)
+    marketer = Principal(principal_id="u", workspace_id="w", user_id="u", authenticated=True, scopes=frozenset({next(iter(SCREEN_MODULES))}))
+    assert _forbidden(nobody, "/v1/causal/today", "GET") and not _forbidden(marketer, "/v1/causal/today", "GET")
