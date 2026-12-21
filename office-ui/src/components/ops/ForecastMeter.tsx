@@ -120,7 +120,8 @@ function CampaignMeter() {
   );
 }
 
-export function ForecastMeter() {
+/** ``forecast={false}`` when the page shows today's forecast and figures itself (the Today tab with live causal numbers). */
+export function ForecastMeter({ forecast = true }: { forecast?: boolean }) {
   const hot = useMeterStore((s) => s.hot);
   useEffect(() => {
     const load = () => {
@@ -135,10 +136,10 @@ export function ForecastMeter() {
     return () => window.clearInterval(id);
   }, []);
   return (
-    <div className="grid gap-x-10 gap-y-4 border-t px-[22px] py-3.5 md:grid-cols-2 max-md:px-4">
-      <Forecast />
+    <div className={cn("grid gap-x-10 gap-y-4 border-t px-[22px] py-3.5 max-md:px-4", forecast && "md:grid-cols-2")}>
+      {forecast && <Forecast />}
       <CampaignMeter />
-      {hot && (
+      {forecast && hot && (
         <p className="m-0 text-[11.5px] text-muted-foreground md:col-span-2">
           Hot path{hot.provisional ? " · provisional" : ""}
           {hot.attribution_engine ? ` · ${hot.attribution_engine}` : ""}

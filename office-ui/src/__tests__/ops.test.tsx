@@ -102,7 +102,7 @@ describe("screens", () => {
   it("says plainly when nothing has been read yet instead of an all-clear", () => {
     useMonitoringStore.setState({ state: stateWith(domain({ snapshot: null })) });
     act(() => root.render(<OpsDashboard />));
-    expect(container.textContent).toContain("No numbers yet");
+    expect(container.textContent).toContain("No monitored metrics yet");
   });
 
   it("each Marketing page stands on its own; the Alert log is one button from Campaigns and leads back", async () => {

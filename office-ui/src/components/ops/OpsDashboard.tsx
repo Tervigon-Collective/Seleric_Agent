@@ -95,7 +95,7 @@ export function OpsDashboard() {
       <Button type="button" variant="ghost" size="sm" className="font-normal text-muted-foreground" onClick={() => setGoalOpen(true)}>Daily goal</Button>
       {ask}
     </>} />
-    {live.length === 0 && <p role="status" className="m-0 mb-6 text-sm text-muted-foreground">No numbers yet. They appear after the first scheduled run, or press Refresh.</p>}
+    {live.length === 0 && <p role="status" className="m-0 mb-6 text-sm text-muted-foreground">No monitored metrics yet. They appear after the first scheduled run, or press Refresh.</p>}
     <TodayView domains={state.domains} />
   </>);
 }

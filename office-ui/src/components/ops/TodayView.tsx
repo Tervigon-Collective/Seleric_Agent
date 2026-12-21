@@ -12,6 +12,8 @@ import { useTodaySettingsStore } from "../../stores/todaySettings";
 import { KIND_LABEL, runLine, stamp } from "../bots/BotsWorkspace";
 import { InfoIcon, MessageIcon } from "../icons";
 import { ApproverPicker, card, FollowUpRow, GroupView, openCampaign, openInBots, Pill, SectionHead } from "../marketing/parts";
+import { Basis, gapSplit, GraphNotes, nowItems, Rest, Stand, useTodayStory, weekday, Where, Why as WhyCard } from "../causal/Today";
+import type { TodayStory } from "../../api/causal";
 import { collectAnomalies, type Anomaly } from "./anomalies";
 import { ForecastMeter } from "./ForecastMeter";
 import { formatValue } from "./format";
@@ -219,7 +221,7 @@ function DailyBars({ series, goal, label }: { series: { ts: string; value: numbe
   );
 }
 
-function OnTrack({ domains, body }: { domains: DomainView[]; body: PlanBody | null }) {
+function OnTrack({ domains, body, live }: { domains: DomainView[]; body: PlanBody | null; live: TodayStory | null }) {
   const critical = useOpenCritical();
   const advice = useAdvice();
   const today = useTodaySettingsStore((s) => s.value);
@@ -244,16 +246,18 @@ function OnTrack({ domains, body }: { domains: DomainView[]; body: PlanBody | nu
   const share = value && spend?.metric.value != null ? spend.metric.value / value : null;
   const campaigns = [...new Set(critical.map(alertCampaign).filter((c): c is string => !!c))];
   const since = critical.map((i) => i.opened_at).sort()[0];
+  // with today's live figures shown above, profit and ad spend come from there only
   const tiles = [
-    profit && { label: profit.metric.label || profit.metric.name || "Net profit", value: formatValue(profit.metric.value, profit.metric.unit, profit.metric.display),
+    !live && profit && { label: profit.metric.label || profit.metric.name || "Net profit", value: formatValue(profit.metric.value, profit.metric.unit, profit.metric.display),
       tone: profit.metric.value == null ? "" : profit.metric.value < 0 ? "text-destructive" : "text-[var(--success)]" },
-    spend && { label: spend.metric.label || spend.metric.name || "Ad spend", value: formatValue(spend.metric.value, spend.metric.unit, spend.metric.display), tone: "" },
+    !live && spend && { label: spend.metric.label || spend.metric.name || "Ad spend", value: formatValue(spend.metric.value, spend.metric.unit, spend.metric.display), tone: "" },
     roas && { label: roas.metric.label || roas.metric.name || "Net ROAS", value: formatValue(roas.metric.value, roas.metric.unit, "multiple"), tone: "" },
     share != null && { label: "Ads share of sales", value: `${Math.round(share * 100)}%`, tone: "", note: "ad spend ÷ net sales" },
   ].filter((t): t is { label: string; value: string; tone: string; note?: string } => !!t);
   return (
     <section aria-label="On track">
       <SectionHead step={1} title="On track?" right={pct != null && <Pill tone={pct >= 100 ? "green" : "muted"}>{pct}% of today's goal so far</Pill>} />
+      {live && <div className="mb-4"><Stand d={live} wd={weekday(live.day)} /></div>}
       <div data-slot="ops-state" className={cn(card, "overflow-hidden")}>
         {sales && (
           <div className="grid gap-x-10 gap-y-6 px-[22px] pt-6 pb-5 md:grid-cols-[minmax(240px,300px)_minmax(0,1fr)] max-md:px-4">
@@ -269,7 +273,7 @@ function OnTrack({ domains, body }: { domains: DomainView[]; body: PlanBody | nu
             {sales.metric.series.length > 1 && <DailyBars series={sales.metric.series} goal={goal} label={sales.metric.label || "Net sales"} />}
           </div>
         )}
-        <ForecastMeter />
+        <ForecastMeter forecast={!live} />
         {tiles.length > 0 && (
           <div data-slot="ops-headline" className="grid border-t sm:grid-cols-2 lg:grid-cols-4">
             {tiles.map((t, i) => (
@@ -358,7 +362,8 @@ function DidItWork() {
 
 /* ------------------------------------------------------------------ 3 · why it is happening */
 
-function Why({ domains, view, planError }: { domains: DomainView[]; view: PlanView | null; planError: string | null }) {
+function Why({ domains, view, planError, today }: { domains: DomainView[]; view: PlanView | null; planError: string | null; today: TodayStory | null }) {
+  const g = today ? gapSplit(today) : null;
   const body = view?.plan?.body ?? null;
   const avgDays = useTodaySettingsStore((s) => s.value.avg_days);
   const alerts = collectAnomalies(domains).filter((a) => a.metric.status === "alert");
@@ -375,12 +380,13 @@ function Why({ domains, view, planError }: { domains: DomainView[]; view: PlanVi
   const cards = [pace, goal, third].filter((card): card is { title: string; text: string } => !!card);
   const goalsMissing = planError != null && /goal records/i.test(planError);
   const next = body?.any.next;
-  const rows: { key: string; tone: "alert" | "watch"; title: string; text: string; tag: string; act: ReactNode }[] = [
+  const rows: { key: string; tone: "alert" | "watch"; title: string; text: string; tag: string; act?: ReactNode }[] = [
     ...alerts.slice(0, 3).map((anomaly) => ({
       key: anomaly.id, tone: "alert" as const, tag: "Outside its normal range",
       title: anomaly.metric.label || anomaly.metric.name || anomaly.metric.metric_id, text: anomalyText(anomaly),
       act: <Button size="sm" variant="outline" onClick={() => void investigate(anomaly)}>Find the cause</Button>,
     })),
+    ...(today && g ? nowItems(today, g).map((x) => ({ key: x.key, tone: "watch" as const, tag: x.tag, title: x.title, text: x.text })) : []),
     ...(next ? [{
       key: "next", tone: "watch" as const, tag: "Goal gap", title: `${next.owner} is the next lever`, text: ended(next.why),
       act: <Button size="sm" variant="outline" onClick={() => void askSeleric(`${next.owner} · ${next.why}`, `Draft a test brief for ${next.owner}: ${ended(next.why)} Nothing goes live. I will review it before anything changes.`)}>Draft a brief</Button>,
@@ -389,8 +395,10 @@ function Why({ domains, view, planError }: { domains: DomainView[]; view: PlanVi
   return (
     <section aria-label="Diagnosis">
       <Kicker>Why it's happening</Kicker>
+      {today && g && <div className="mt-3"><WhyCard d={today} g={g} wd={weekday(today.day)} /></div>}
       {rows.length === 0 ? (
-        <p className="m-0 mt-3 text-[13px] text-muted-foreground">Nothing is outside its normal range the wrong way.</p>
+        // with today's graph above, a red share and "nothing outside its range" would read as a contradiction
+        !today && <p className="m-0 mt-3 text-[13px] text-muted-foreground">Nothing is outside its normal range the wrong way.</p>
       ) : (
         <div className="mt-3">
           {rows.map((row, index) => (
@@ -402,6 +410,18 @@ function Why({ domains, view, planError }: { domains: DomainView[]; view: PlanVi
               </div>
               {row.act}
             </div>
+          ))}
+        </div>
+      )}
+      {today && g && (
+        <div className="mt-4 grid gap-2">
+          {([["Where today’s sales came from: by hour, by source, by campaign", <Where d={today} />],
+            ["The rest of today, and what today’s data can’t say", <Rest d={today} g={g} />],
+            ["How these are worked out", <div className="grid max-w-[80ch] gap-2 text-[12.5px] leading-relaxed text-muted-foreground"><p className="m-0"><GraphNotes d={today} wd={weekday(today.day)} /></p><Basis d={today} /></div>]] as const).map(([label, body]) => (
+            <details key={label} className="group">
+              <summary className="cursor-pointer py-1 text-[13.5px] font-medium">{label}</summary>
+              <div className="mt-2">{body}</div>
+            </details>
           ))}
         </div>
       )}
@@ -433,12 +453,13 @@ export function TodayView({ domains }: { domains: DomainView[] }) {
   const view = useMonitoringStore((s) => s.plan);
   const planError = useMonitoringStore((s) => s.planError);
   useEffect(() => { void useTodaySettingsStore.getState().load(); }, []);
+  const { data: today } = useTodayStory(); // today's live figures and cause-and-effect; the tab stands without them
   return (
     <div className="flex flex-col gap-12">
-      <OnTrack domains={domains} body={view?.plan?.body ?? null} />
+      <OnTrack domains={domains} body={view?.plan?.body ?? null} live={today} />
       <Decide />
       <DidItWork />
-      <Why domains={domains} view={view} planError={planError} />
+      <Why domains={domains} view={view} planError={planError} today={today} />
     </div>
   );
 }

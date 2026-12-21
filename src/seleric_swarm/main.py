@@ -25,6 +25,7 @@ from seleric_swarm.api.bots import hooks_router as bot_hooks_router
 from seleric_swarm.api.bots import hot_hooks_router as hot_hooks_router
 from seleric_swarm.api.bots import router as bots_router
 from seleric_swarm.api.business_state import router as business_state_router
+from seleric_swarm.api.causal_graph import router as causal_graph_router
 from seleric_swarm.api.conversations import router as conversations_router
 from seleric_swarm.api.dashboard_auth import authenticate_request as dashboard_authenticate_request
 from seleric_swarm.api.dashboard_auth import router as dashboard_auth_router
@@ -190,6 +191,7 @@ app.include_router(bots_router)
 app.include_router(bot_hooks_router)
 app.include_router(hot_hooks_router)
 app.include_router(bot_creatives_router)
+app.include_router(causal_graph_router)
 
 # Load repo .env before anything reads settings (CWD-independent): the voice
 # route's voice_enabled check below and the middleware further down.
